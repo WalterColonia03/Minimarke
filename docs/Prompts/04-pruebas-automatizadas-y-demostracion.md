@@ -1,0 +1,42 @@
+# 04 · Automatizar las pruebas y demostrar la entrega
+
+**Encargo para el equipo de QA e implementación.** Lee `AGENTS.md` y las entregas 01–03. Implementa los diseños de prueba de la revisión de negocio sobre la infraestructura de CI ya creada. Empieza por el primer cambio elegible de `docs/revision/plan-de-correccion.md`. Trabaja en incrementos pequeños; cada uno entra por PR, ejecuta pruebas y deja sus reportes. Un cambio funcional se implementa cuando forma parte del incremento autorizado.
+
+## Convertir diseños en evidencia
+
+| Capa | Qué comprobar | Evidencia mínima |
+|---|---|---|
+| Unitaria | Reglas y validaciones de una unidad identificada, con datos frontera y fallos. Usa el runner compatible más sencillo. Aísla reloj, red y servicios externos cuando influyan. | ID de PU y CP, test y símbolo, entradas, resultado y reporte JUnit. |
+| Integración | Entradas públicas de la API con roles y PostgreSQL efímero. Verifica estado antes/después, persistencia, respuesta y ausencia de escrituras parciales en errores. Usa transacciones reales para los casos que dependan de atomicidad o concurrencia. | CP y CA, fixtures, respuesta esperada y observada, comprobaciones sobre BD y JUnit. |
+| E2E | Completa los procesos ofrecidos a cada uno de los cinco roles en navegador real contra la app y la API del entorno aislado. Incluye éxito, excepción y permisos; da prioridad de ejecución a venta, caja e inventario. Verifica el efecto final desde una consulta independiente. | Rol, flujo, ID del CP, Playwright HTML y JUnit, traza o captura saneada del fallo. |
+| Aceptación de usuario (UAT) | Ejecuta los guiones diseñados en la fase 02. Automatiza los pasos verificables mediante Playwright donde aporte evidencia. Registra quién evalúa la utilidad del resultado cuando se requiera juicio humano. | ID UAT, rol, evidencia visible, ejecución automática o simulada, decisión humana si existe y fecha. |
+
+- Reutiliza la primera prueba del CI. Usa nombres de test que incluyan IDs estables. Para cada caso indica si caracteriza el sistema actual, protege una regla aceptada o valida una corrección. Un defecto previo se registra con su CP y decisión. Si infringe un criterio obligatorio de entrega, su prueba debe bloquear la promoción. Conserva los CP pendientes de decisión en el informe con responsable y condición para resolverlos.
+- Si el escenario de ventas sin turno sigue vigente en el SHA, prueba con solicitud válida y vendedor autorizado sin turno. Verifica el 400 y que ventas, movimientos y stock conserven su estado. Para el error temporal de consulta usa una respuesta simulada en el navegador dentro del entorno de pruebas. Verifica el criterio de recuperación acordado en la fase 02. El primer caso exige API y BD; el segundo aísla el comportamiento del cliente.
+- Emplea datos sintéticos deterministas, un esquema o BD por ejecución y aislamiento por trabajador cuando escriban en paralelo. Separa pruebas de funciones puras de las que consultan la BD. Usa dobles para correo y consultas externas. Inspecciona qué tareas están realmente activas antes de aislarlas. En Playwright prefiere roles y nombres accesibles, esperas por condiciones observables y una URL explícita. Prueba smoke exclusivamente sobre destinos permitidos con operaciones de lectura verificadas.
+
+## Scripts, reportes y criterio de publicación
+
+1. Expón desde la raíz `npm run test:unit`, `test:integration`, `test:e2e`, `test:smoke`, `test:all` y `test:ci`. Documenta precondiciones, servicios y variable de URL objetivo. Una instalación limpia debe reproducir los comandos. Integra estos scripts en los jobs reales de la fase 03.
+2. Genera `reports/unit/`, `reports/integration/`, `reports/e2e/` y `reports/coverage/`. Incluye JUnit por capa, HTML de Playwright y cobertura HTML/LCOV de las unidades medidas. Configura la subida aun si fallan las pruebas, con retención razonable y datos sintéticos. Excluye reportes y secretos de Git. Cada resumen cita SHA, entorno, ejecución, duración, aprobadas, fallidas, inestables, omitidas y pendientes.
+3. Mide cobertura inicial con rutas incluidas y excluidas. Combina esa línea base con cobertura de los CA críticos. Un porcentaje redondeado, un reintento exitoso, `skip`, `test.fails` o una suite vacía nunca acreditan un CA obligatorio. Incorpora un control que compare los IDs de casos obligatorios con resultados efectivamente ejecutados y aprobados. Valida el propio control retirando una prueba obligatoria en una rama de ensayo.
+4. Ejecuta la suite completa sobre una base nueva y repítela desde un estado limpio para detectar dependencia del orden o del estado. Registra cada intento, incluido el primero. Corrige fallos de aislamiento y publica el resultado real. Si faltan motor Docker, destino remoto o credenciales, distingue las capas verificadas y los pasos pendientes. Usa la Definition of Done de la fase 02 para decidir la publicación.
+
+## Demostración comercial y cierre de brechas
+
+Ejecuta la ronda de `docs/prompts/revision-qa-mensajes-y-excepciones.md` por rol y recorre sus tres hallazgos iniciales en el SHA candidato. Diseña y ejecuta casos adicionales por módulo. En las pruebas de interfaz comprueba tanto lo que aparece como lo que debe estar ausente; en las operaciones con escritura contrasta con el estado persistido. Adjunta a la planificación evidencia de casos negativos y de recuperación, incidencias abiertas y regresiones corregidas.
+
+Ejecuta `docs/prompts/guion-aceptacion-minimarket.md` con cuentas separadas y datos compartidos de la tienda de ensayo. Reproduce los resultados de la venta desde UI, API y persistencia. Por cada proceso ofrecido registra la ejecución E2E; verifica también cada control y cada campo del catálogo en la capa adecuada. Publica en `docs/pruebas/` el índice consultable por rol, las matrices completas y el acta con los dos dictámenes. Como comprobación final, recorre la interfaz desplegada buscando elementos que falten en el índice y recorre el índice buscando prestaciones que falten en la interfaz.
+
+Si una comprobación falla, enlaza el hallazgo y la decisión de la fase 02. Implementa las correcciones seleccionadas y autorizadas en pequeños incrementos con prueba de regresión. Repite el proceso afectado y los recorridos que compartan sus datos. Si el comportamiento comercial sigue pendiente de decisión o falta un servicio real, deja visible su efecto sobre la apertura. Cada evidencia debe identificar el mismo SHA evaluado o explicar cómo se revalidó en él.
+
+## Cambio solicitado por el profesor y ciclo CI/CD
+
+1. **Punto de partida.** Identifica el SHA y el ID del despliegue estable del equipo. Abre el reporte de la última ejecución y el CA del cambio pedido. Anota cómo se reconoce el cambio en la interfaz o API.
+2. **Camino rojo.** En rama de ensayo introduce una discrepancia controlada entre ese CA y la implementación. Haz push y abre PR en el repositorio autorizado. Muestra el check obligatorio fallido, el ID de prueba y el reporte. Verifica que el PR no se pueda integrar por la vía normal y que el SHA del entorno final siga siendo el anterior. Si el push produjo otro despliegue por fuera del pipeline, registra y corrige esa configuración antes de continuar.
+3. **Camino verde.** Corrige el cambio con su prueba en la misma rama y haz push. Tras CI verde, integra por el mecanismo acordado. Muestra que el SHA integrado pasó CI, que se publicó Preview, que sus smoke pasaron y que el entorno final recibió el SHA correcto. Abre el cambio visible y el reporte de smoke final. Así se demuestra el recorrido desde el push hasta el despliegue sin lanzar pruebas ni publicar a mano.
+4. **Recuperación.** Ensaya en el entorno de demostración una restauración al despliegue conocido y comprueba el resultado. Identifica por separado la recuperación de esquema o datos si aplica. Registra URL de ejecución, SHA anterior/nuevo/restaurado, ID de despliegue y evidencia antes/después. Deja el entorno de demostración en la versión acordada.
+
+Entrega `docs/pruebas/entrega.md` con la matriz actualizada, resultados por capa, enlaces a artefactos y estado de cada condición de la Definition of Done. Una tabla final debe distinguir «verificado localmente», «verificado en Actions», «verificado en preproducción», «verificado tras publicación» y «pendiente». Los ensayos simulados llevan esa etiqueta.
+
+Referencias de implementación. [Reportes de Playwright](https://playwright.dev/docs/test-reporters) · [Trazas, capturas y video](https://playwright.dev/docs/test-use-options)

@@ -1,0 +1,23 @@
+# Acuerdos de trabajo del minimarket
+
+Coloca este archivo en la raíz de tu copia de trabajo. Guarda los cuatro prompts numerados en `docs/prompts/` y ejecútalos en orden. El primer chat levanta la línea base. El segundo la revisa independientemente y diseña las pruebas. Un tercer chat instala CI/CD. El cuarto implementa las pruebas acordadas y verifica el ciclo completo. Selecciona GPT‑6.2 Astra en Alto en los chats para los que pediste ese perfil. Cada chat debe poder continuar con los archivos versionados aunque nunca haya visto los chats anteriores.
+
+Guarda también `guion-aceptacion-minimarket.md` en `docs/prompts/`. Es el encargo transversal del empresario y el criterio de aceptación de la entrega. Cada fase debe producir la parte que le corresponde. Todo lo que ofrece la versión candidata desde la interfaz debe poder localizarse en la planificación y demostrarse con el rol correcto. Todo lo que la planificación declare disponible debe poder encontrarse en la aplicación.
+
+## Qué cuenta como evidencia
+
+Guarda también `revision-qa-mensajes-y-excepciones.md` en `docs/prompts/`. Aplícalo en las cuatro fases. Todo texto o valor visible debe tener un significado comprobable en su contexto, también ante fallo o recuperación. Toda promesa sin respaldo se registra con las pantallas afectadas y su estado real.
+
+- Identifica el repositorio, rama y SHA completo con Git. Registra los cambios locales que afecten una observación. Usa enlaces permanentes al SHA o `SHA + ruta:líneas + símbolo`. Para pruebas registra además entorno, comando, resultado y reporte. Distingue el commit estudiado del commit donde se añade documentación o pruebas.
+- Describe por separado el **estado actual**, el **resultado observado al ejecutar** y la **decisión de negocio**. Emplea estados de evidencia «leído en código», «observado en ejecución», «inferido» o «desconocido». Para decisiones usa «propuesta», «aceptada» o «pendiente», con responsable y fuente. Una misma regla puede estar leída, sin ejecutar y pendiente de validación comercial.
+- Conserva `PROYECTO_CONTEXTO.md`, `binary-exploring-narwhal.md`, los autores y el historial. Contrasta las notas después del inventario independiente. Los commits pueden explicar el origen de un cambio. Una nota antigua, una dependencia instalada y un comentario de código requieren corroboración.
+- Usa IDs estables por módulo, por ejemplo `FL-VEN-01`, `RN-VEN-01`, `HU-VEN-01`, `CA-VEN-01`, `CU-VEN-01`, `CP-VEN-01`, `PU-VEN-01`, `UAT-VEN-01`, `H-VEN-01`, `DEC-VEN-01`. Conserva los IDs entre fases. Etiqueta los criterios como actuales u objetivo y versiona los cambios. Registra relaciones de muchos a muchos. Una regla transversal o una operación técnica puede carecer de HU si se explica.
+- Mantén las entregas en español. Al cierre de cada fase deja `entrega.md` en su carpeta con SHA, alcance, archivos, comandos y resultados reales, riesgos, decisiones pendientes y entrada de la siguiente fase. Indica qué parte quedó bloqueada y continúa con el trabajo independiente. Evita esperas por cada tabla o módulo.
+
+## Límites del trabajo
+
+- Los prompts 01 y 02 autorizan lectura, documentación y diseño de pruebas. Los prompts 03 y 04 autorizan cambios de infraestructura y pruebas en la copia destinada al proyecto. Una mejora funcional necesita una tarea seleccionada y criterios acordados. Mantén cada cambio en un diff pequeño y verificable. Trabaja en la copia o fork autorizado para el curso y conserva el historial Git.
+- No abras valores secretos ni copies datos personales a ejemplos, reportes, trazas o mensajes. Enumera nombres de variables a partir del código. Usa datos sintéticos y dependencias externas simuladas para las pruebas. No uses el dominio publicado del proyecto original como entorno de ensayo.
+- Antes de iniciar la aplicación, importar el servidor o preparar datos, inspecciona los efectos de arranque y la conexión efectiva. Prueba con infraestructura desechable bajo control del proyecto. Cualquier publicación o cambio de configuración remota requiere que el propietario haya autorizado el destino concreto. Nunca reescribas el historial compartido.
+- No declares éxito por cantidad de documentos, cobertura de líneas, mayoría de agentes ni por un check que omitió una suite. Un defecto conserva su evidencia hasta que exista verificación de la corrección. Documenta siempre los resultados fallidos, parciales, omitidos y pendientes.
+- El alcance académico incluye flujos, casos de uso, HU, reglas, criterios, pruebas, Definition of Done y CI/CD. Organiza las correcciones por dependencia y riesgo. Excluye planificación de sprints, backlog Scrum, puntos, estimaciones y costos.

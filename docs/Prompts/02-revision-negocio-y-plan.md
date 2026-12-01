@@ -1,0 +1,33 @@
+# 02 · Revisar el negocio y diseñar la corrección
+
+**Encargo para un GPT‑6.2 Astra nuevo, en Alto.** Recibe la entrega 01, el SHA y el código. Actúa como equipo revisor independiente. Conserva la línea base de `docs/ingenieria-inversa/actual/` y escribe en `docs/revision/`. El resultado debe permitir que otra persona elija un cambio, lo implemente y sepa cómo aceptarlo.
+
+## Dos perspectivas, con atribución explícita
+
+- Simula una mesa de usuarios de un minimarket peruano. Parte de las tareas de vendedor/cajero, almacén, administrador y gerente, y verifica qué actor real y qué permisos tiene cada uno en el sistema. Un puesto propuesto puede aportar preguntas aunque no exista como rol en la aplicación. Para cada flujo pregunta qué necesita conocer el trabajador, qué ocurre en una excepción y cómo comprueba el resultado al cierre del turno.
+- Simula una empresa de desarrollo con análisis funcional de retail, arquitectura y datos, frontend/UX, backend, QA y DevOps. Distribuye los puntos de vista entre subagentes de lectura cuando estén disponibles. Identifica qué perfil aporta cada observación. Presenta estos dictámenes como revisión simulada. Reserva nombres, experiencia laboral, testimonios y aprobación humana para personas que realmente hayan participado.
+- Contrasta ejemplos relevantes para el proyecto, como turno y vuelto en soles, pago digital y conciliación, venta y anulación, unidades y lotes, recepción parcial o devolución. Primero comprueba si el proceso existe y si aplica al comercio. Si una propuesta depende de una obligación peruana, verifica la fuente oficial vigente y el supuesto de aplicación. Un comprobante visual generado por la app requiere evidencia adicional para atribuirle efectos tributarios. Registra la duda si falta esa evidencia.
+
+## Dictamen y planificación revisada
+
+1. Comprueba exhaustividad y fidelidad **del mapa** frente al inventario. Recorre cada flujo crítico y una muestra declarada de los demás hasta código o ejecución. Revisa roles, resultados negativos, escrituras y evidencia. Registra por separado errores del documento y problemas del sistema. Si el mapa omite una rama, corrige mediante una fe de erratas versionada vinculada al SHA de origen.
+2. Emite `dictamen.md`. Para cada capacidad indica evidencia, beneficio o problema, consecuencia observable, perspectiva de usuario y técnica, severidad razonada y dictamen («conservar», «corregir», «investigar» o «fuera de alcance»). Incluye lo que funciona bien y la prueba que debe protegerlo. Para fallos distingue reproducido, sustentado solo por lectura o hipótesis. Anota desacuerdos entre perfiles.
+3. Escribe `objetivo.md` y `decisiones.md`. Por cada cambio muestra H → DEC → regla/flujo/CA actual → versión propuesta → motivo → consecuencia en otros módulos → estado y quién puede decidir. Si la conducta esperada está documentada y autorizada, enlaza esa fuente. Si requiere criterio del comercio, deja una pregunta concreta y las opciones con sus efectos. Una simulación por IA no firma un acuerdo comercial. Una corrección puramente documental puede avanzar con evidencia del código.
+4. En `plan-de-correccion.md`, ordena tareas pequeñas por riesgo y dependencias. Por fila indica IDs, resultado verificable, qué se preserva, archivos o módulos afectados, pruebas requeridas, condición de cierre y mecanismo de reversión si afecta software o datos. Distingue actualizar la documentación, cambiar funcionalidad y verificar en un entorno. Escoge un primer cambio demostrable con decisión resuelta y datos sintéticos. Excluye sprints y estimaciones.
+
+## Especificaciones de pruebas para entregar a QA
+
+Trabaja desde `docs/prompts/revision-qa-mensajes-y-excepciones.md`. Para cada promesa dudosa compara el sentido que entendería el empleado, el hecho que el sistema conoce y la consecuencia de una interpretación errónea. Decide si corresponde ajustar lógica, redacción o ambas. Añade escenarios negativos, recuperación y efectos persistidos. Prioriza dinero, stock y permisos e incluye las correcciones de texto de todas las pantallas afectadas.
+
+Incorpora al plan el encargo de `docs/prompts/guion-aceptacion-minimarket.md`. Escribe recorridos E2E para los cinco roles detectados y un recorrido comercial que enlace cuentas mediante el mismo producto, venta y turno. Para cada operación y campo expuesto, acuerda resultados, mensajes y permisos contra el catálogo de la fase 01. Registra qué errores puede corregir el empleado y cómo continúa su tarea. Define en la Definition of Done las condiciones de demostración y de apertura comercial por separado. Asigna los bloqueos a cambios pequeños con su prueba de aceptación y una condición observable de cierre.
+
+| Entregable | Qué debe poder hacer quien lo recibe |
+|---|---|
+| `pruebas-de-usuario.md` | Ejecutar cada UAT desde el puesto de trabajo. Incluye rol, objetivo, estado inicial, datos, acciones en lenguaje del usuario, resultado visible, efecto en registros relacionados, evidencia que guardar y CA. Distingue guion diseñado, ensayo simulado y aceptación por usuario real con fecha y responsable. |
+| `pruebas-unitarias.md` | Implementar cada PU. Indica RN/CA/CP, función y ruta, entradas, dobles, salida o error, efectos que deben o no ocurrir y casos frontera. Si la garantía depende de transacciones o concurrencia, diseña también una prueba de integración con PostgreSQL. |
+| `trazabilidad-objetivo.md` | Ir del hallazgo a la decisión y de allí al CA, CP, PU/UAT y prueba de integración/E2E si corresponde. Registra si se caracteriza el comportamiento actual, se protege algo correcto o se exige una nueva conducta. |
+| `definition-of-done.md` | Aplicar una lista común y condiciones por cambio. Incluye decisión resuelta, CA cubiertos, pruebas requeridas ejecutadas, evidencia del SHA, reportes revisables, documentación actualizada y tratamiento de errores. Define además cuándo puede publicarse la versión. |
+
+**Ejemplo de decisión pendiente.** Ante un error temporal al consultar la caja, ¿qué debe ver el vendedor y cómo reintenta la operación sin duplicar una venta? Antes de decidir, conserva la regla del turno abierto en la API. Diseña un UAT con turno abierto y fallo temporal simulado, y una prueba de integración independiente para una venta intentada sin turno. El UAT solo adquiere un resultado exigible para el nuevo mensaje cuando se resuelve la decisión.
+
+En `entrega.md` enumera capacidades preservadas, defectos priorizados, errores del mapa, decisiones aceptadas y pendientes, primer cambio elegible, CA que bloquearán una entrega y enlaces a sus especificaciones. Los cambios sin decisión pueden seguir documentados mientras avanza el resto.
