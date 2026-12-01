@@ -14,7 +14,7 @@
 | **SHA de línea base Fase 01 (`fase-01`)** | `120bc270b77333d8702fcfd493f48e769217429f` | `leído en código` |
 | **SHA de entrega Fase 02 (`codex/fase-02-revision`)** | `ec097201eee6f8d9ad7c8c8cf97cb11b596ccaf5` | `observado en ejecución` |
 | **Rama y SHA de implementación Fase 03 (`Commit 1`)** | Rama `fase-03-cicd` · `e613f2207bae566876b250001f4ae785db7a5449` (`54` archivos de CI/CD, Docker, aislamiento de arranque, guardia BD y pruebas base) | `observado en ejecución` |
-| **Commits documentales de cierre Fase 03 (`docs/operaciones/`)** | Commit inicial de `docs/operaciones/`: `6f6b655b4263d27a09f8b702a4423e76e9a7114c` (7 archivos); commit documental final consultable con `git log -1 --format=%H -- docs/operaciones/entrega.md` | `observado en ejecución` |
+| **SHA publicado y verificado en GitHub Actions remoto (`curso/main`)** | `ac7d09f56d5b6fcc17c861a74041f90b4bee3c9e` (sobre commit documental previo `6f6b655b4263d27a09f8b702a4423e76e9a7114c`); el commit documental final que incorpora los enlaces de las corridas remotas es consultable con `git log -1 --format=%H -- docs/operaciones/entrega.md` | `observado en ejecución` |
 | **Carpetas preservadas intactas** | `docs/ingenieria-inversa/actual/`, `docs/origen/`, `docs/Prompts/`, `docs/revision/`, `PROYECTO_CONTEXTO.md`, `binary-exploring-narwhal.md` e historial Git original | `observado en ejecución` |
 | **Seguridad y límites de alcance** | Cero valores de secretos o `.env` reales abiertos/publicados (`SEC-HYGIENE-01` verde); cero datos personales reales; sin cambios funcionales de negocio pendientes de `DEC-*`; sin sprints, backlog Scrum, puntos, estimaciones ni costos (`AGENTS.md`) | `observado en ejecución` |
 
@@ -72,19 +72,22 @@ Entorno verificado: `Node v24.13.0`, `npm 11.6.2`, `Git 2.56.0.windows.2`, `Dock
 
 ### 4.2 Qué se observó realmente en remoto vs ajustes pendientes del propietario
 
+#### Evidencia real observada en GitHub Actions (`WalterColonia03/Minimarke`, SHA `ac7d09f56d5b6fcc17c861a74041f90b4bee3c9e`)
+
+Tras el intento inicial en sesión no interactiva (`exit 128`), el propietario ejecutó ambos `git push curso` desde su sesión autenticada publicando las ramas `main`, `fase-01`, `codex/fase-02-revision` y `fase-03-cicd` en `https://github.com/WalterColonia03/Minimarke.git` (`origin` `BeennSn/minimarket` intacto). Se observaron vía GitHub REST API las siguientes corridas reales sobre `ubuntu-latest`:
+
+| Workflow / comprobación remota | Run / Recurso | Resultado real observado | Duración y artefactos |
+| --- | --- | --- | --- |
+| **Workflow `CI`** (`push` a `main`) | Run [`46721194941`](https://github.com/WalterColonia03/Minimarke/actions/runs/46721194941) | `completed` / **`success`** · **`6/6` jobs en verde**: `docs-and-qa` (`6 s`), `unit-tests` (`17 s`), `client-build` (`28 s`), `integration-pg` (`32 s`), `e2e-playwright` (`50 s`), `ci-gate` (`13 s`) | **`98 s`** (`18:59:48Z → 19:01:26Z`) · **`7` artefactos conservados** (`report-docs-qa` `1833 B`, `report-client-build` `959 B`, `dist-client` `885288 B`, `report-unit` `171526 B`, `report-integration` `4473 B`, `report-e2e` `202661 B`, `report-release-gate` `5150 B`) |
+| **Workflow `CD`** (`workflow_run` tras `CI` verde en `main`) | Run [`46721543407`](https://github.com/WalterColonia03/Minimarke/actions/runs/46721543407) | `completed` / **`failure` esperado (bloqueo Fase 03)**: `release-gate` falló (`37 s`) en el paso `Enforce strict Release Gate (closed until Phase 04 & Acta SHA are complete)`; `deploy-preview` y `deploy-production` quedaron `skipped` (**cero publicación en Vercel**) | **`40 s`** (`19:01:30Z → 19:02:10Z`) · **`1` artefacto conservado incluso al fallar (`if: always()`)**: `report-cd-release-gate-ac7d09f56d5b6fcc17c861a74041f90b4bee3c9e-46721543407` (`5151 B`) |
+| **Protección de rama `main`** | `GET /repos/WalterColonia03/Minimarke/branches/main` | `sha: ac7d09f56d5b6fcc17c861a74041f90b4bee3c9e`, **`protected: false`** | Pendiente de activar Ruleset / Branch Protection por el propietario |
+
+#### Tabla resumen de destinos remotos y ajustes pendientes del propietario
+
 | Destino remoto | Estado observado realmente en Fase 03 | Acción exacta pendiente del propietario |
 | --- | --- | --- |
-| **GitHub `WalterColonia03/Minimarke`** | - `git ls-remote https://github.com/WalterColonia03/Minimarke.git` → `exit 0`, `0` refs (vacío).<br>- `GET https://api.github.com/repos/WalterColonia03/Minimarke` → **`HTTP 200`** (repositorio **público**).<br>- `GET https://api.github.com/repos/WalterColonia03/Minimarke/actions/runs?per_page=5` → **`HTTP 200`**, `total_count: 0`, `[]` (sin ejecuciones todavía).<br>- Intento real `git push curso fase-03-cicd:refs/heads/main` en sesión no interactiva (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`) → **`exit 128`** (`fatal: could not read Username for 'https://github.com': terminal prompts disabled`); además `gh` CLI no está instalado en este equipo. **Parte bloqueada:** falta credencial interactiva de escritura del propietario en el entorno local (`origin` `BeennSn/minimarket` permanece intocable). | 1. Ejecutar los 2 comandos de push a `curso` desde una terminal autenticada (ver bloque inferior).<br>2. Observar en GitHub Actions la ejecución remota de `CI` (6 jobs en verde con aviso `NO HABILITADA PARA DESPLIEGUE`) y `CD` (`release-gate` bloqueado en rojo mientras Fase 04 está pendiente).<br>3. Configurar Ruleset/Branch Protection en `main` exigiendo el check `ci-gate` (`GitHub Actions`) ([`cicd-y-entornos.md`](cicd-y-entornos.md) §5 y §7).<br>4. Crear los GitHub Environments `preview` y `production` (limitados a `main`) con los nombres de secretos y variables listados en [`cicd-y-entornos.md`](cicd-y-entornos.md) §4.2 y §7. |
-| **Vercel (`waltercolonia03s-projects`, plan `hobby`)** | Vercel CLI `66.5.0` autenticado; se listaron proyectos previos no vinculados a `Minimarke` y **ninguno fue vinculado ni modificado**. El despliegue remoto a Preview/Production **no se ejecutó** intencionalmente porque (1) falta autorización explícita de proyecto/BD/dominio del curso y (2) `release-gate` mantiene cerrado el despliegue hasta completar Fase 04. | 1. Crear o designar el proyecto Vercel específico del curso y provisionar BD PostgreSQL independientes para `preview` y `production`.<br>2. Confirmar que `git.deploymentEnabled: false` (ya en `vercel.json`) impide despliegues paralelos por push y cargar `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`, `VERCEL_AUTOMATION_BYPASS_SECRET` (en `preview`), `PREVIEW_ALLOWED_HOSTS`, `PRODUCTION_ALLOWED_HOSTS` y `PRODUCTION_PUBLIC_URL` en GitHub Environments.<br>3. Tras completar Fase 04 y aprobar el Acta del SHA, verificar el flujo remoto completo con esta misma configuración. |
-
-#### Comandos exactos para el propietario (push inicial a `curso`, sin tocar `origin`)
-
-```bash
-git push curso fase-03-cicd:refs/heads/main
-git push curso fase-01 codex/fase-02-revision fase-03-cicd
-```
-
-Tras ejecutar estos dos comandos en una sesión autenticada de GitHub, comprobar `CI` y `CD` en `https://github.com/WalterColonia03/Minimarke/actions` y aplicar la protección de rama sobre `main` exigiendo `ci-gate`.
+| **GitHub `WalterColonia03/Minimarke`** | Push completado por el propietario (`main`, `fase-01`, `codex/fase-02-revision`, `fase-03-cicd`); **`CI` remoto `6/6` verde** (Run [`46721194941`](https://github.com/WalterColonia03/Minimarke/actions/runs/46721194941), `7` artefactos) y **`CD` remoto bloqueado en `release-gate`** (Run [`46721543407`](https://github.com/WalterColonia03/Minimarke/actions/runs/46721543407), artefacto preservado en fallo). En `GET /branches/main`, **`protected: false`**. (`origin` `BeennSn/minimarket` intocable). | 1. Activar Ruleset/Branch Protection en `main` exigiendo el check **`ci-gate`** (`GitHub Actions`, ya disponible tras el Run `46721194941`) ([`cicd-y-entornos.md`](cicd-y-entornos.md) §5 y §7).<br>2. Crear los GitHub Environments `preview` y `production` (limitados a `main`) con los nombres de secretos y variables listados en [`cicd-y-entornos.md`](cicd-y-entornos.md) §4.2 y §7.<br>3. Publicar el commit documental final de cierre en `curso` (`git push curso fase-03-cicd:refs/heads/main && git push curso fase-03-cicd`) si se desea sincronizar este registro remoto en GitHub. |
+| **Vercel (`waltercolonia03s-projects`, plan `hobby`)** | Vercel CLI `66.5.0` autenticado; se listaron proyectos previos no vinculados a `Minimarke` y **ninguno fue vinculado ni modificado**. El despliegue remoto a Preview/Production **permaneció bloqueado** tanto por `release-gate` (verificado en Run `46721543407`) como por falta de designación explícita de proyecto/BD/dominio del curso. | 1. Crear o designar el proyecto Vercel específico del curso y provisionar BD PostgreSQL independientes para `preview` y `production`.<br>2. Confirmar que `git.deploymentEnabled: false` (ya en `vercel.json`) impide despliegues paralelos por push y cargar `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`, `VERCEL_AUTOMATION_BYPASS_SECRET` (en `preview`), `PREVIEW_ALLOWED_HOSTS`, `PRODUCTION_ALLOWED_HOSTS` y `PRODUCTION_PUBLIC_URL` en GitHub Environments.<br>3. Tras completar Fase 04 y aprobar el Acta del SHA, verificar el flujo remoto completo con esta misma configuración. |
 
 ---
 
@@ -92,8 +95,8 @@ Tras ejecutar estos dos comandos en una sesión autenticada de GitHub, comprobar
 
 ### 5.1 Estado de los dos dictámenes independientes al cierre de Fase 03 ([`acta-de-apertura.md`](acta-de-apertura.md))
 
-- **CI del incremento (`ci.yml` / `ci-gate`):** **`PASS` en local (`5/5` capas críticas verdes, `0` fallos, `0` omitidos, `0` inestables)**.
-- **Control final de publicación (`release-gate --mode=release`):** **`NO HABILITADA PARA DESPLIEGUE`** (`exit 1` en ambos perfiles mientras falte Fase 04).
+- **CI del incremento (`ci.yml` / `ci-gate`):** **`PASS` verificado en local (`5/5` capas críticas) y en remoto GitHub Actions (`6/6` jobs en verde en `98 s`, Run [`46721194941`](https://github.com/WalterColonia03/Minimarke/actions/runs/46721194941), `7` artefactos conservados)**.
+- **Control final de publicación (`release-gate --mode=release`):** **`NO HABILITADA PARA DESPLIEGUE`** (`exit 1` verificado en local y en remoto Run [`46721543407`](https://github.com/WalterColonia03/Minimarke/actions/runs/46721543407), manteniendo `deploy-preview` y `deploy-production` en `skipped`).
 - **Dictamen 1 · Demostración académica:** **`no_apto`** (`7` bloqueadores: `3/22` CP negativos, `0/6` E2E roles, `0/13` UAT-QA, `2/17` pantallas UI, `candidateSha` Acta, Dictamen 1 `no_apto` y falta `signedBy` humano en Dictamen 1).
 - **Dictamen 2 · Apertura comercial / producción:** **`no_apto`** (`18` bloqueadores: los `7` académicos más `ACTA-01..ACTA-07`, Dictamen 2 `no_apto`, falta `signedBy` en Dictamen 2, `23 DEC-*` pendientes y `4` servicios externos sin acreditación real).
 
@@ -102,7 +105,7 @@ Tras ejecutar estos dos comandos en una sesión autenticada de GitHub, comprobar
 1. **Fase 04 pendiente (bloquea publicación):** faltan `28 PU-*`, `19 PI-*`, `E2E-ROL-01..05`, `E2E-COM-01`, `UAT-QA-01..13`, `19/22` CP negativos obligatorios, `CHG-01` (`H-QA-03`) y la remediación de defectos técnicos críticos de Fase 02.
 2. **Decisiones de negocio pendientes (`23 DEC-*` en [`decisiones.md`](../revision/decisiones.md)):** continúan bajo responsabilidad humana (fondo mínimo `DEC-CAJ-01`, UX `/caja/activo` `DEC-CAJ-02`, Yape `DEC-VEN-01`, rotulación/OSE SUNAT `DEC-DOC-01`, sesión `DEC-AUT-01`, `/clientes` `DEC-CLI-01`, configuración RUC/series `DEC-CFG-01`, entre otras).
 3. **Límite de plan Hobby en Vercel:** `vercel rollback` en el plan `hobby` solo permite revertir al despliegue de producción inmediatamente anterior (detallado en [`despliegue-vercel-y-rollback.md`](despliegue-vercel-y-rollback.md) §4.2).
-4. **Validación remota pendiente de permisos/destino:** las pruebas de CI remoto en GitHub Actions y el despliegue Preview/Production en Vercel se verificarán sobre esta misma configuración en cuanto el propietario autorice el push y los destinos remotos y Fase 04 complete las compuertas.
+4. **Configuración administrativa remota pendiente:** la CI remota en GitHub Actions ya se verificó en verde (`Run 46721194941`) y el bloqueo CD en `release-gate` se verificó en rojo esperado (`Run 46721543407`); quedan pendientes por parte del propietario activar la protección de rama en `main` (`protected: false`), crear los Environments `preview`/`production` y designar el proyecto/BD de Vercel del curso para verificar el despliegue completo tras Fase 04.
 
 ---
 

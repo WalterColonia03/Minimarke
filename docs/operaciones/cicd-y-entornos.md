@@ -149,15 +149,37 @@ Ejecutado localmente en `fase-03-cicd` (sobre base `ec097201eee6f8d9ad7c8c8cf97c
 | `ci-gate` (`ci-increment`) | `node scripts/ci/release-gate.mjs --mode=ci-increment` | `< 1 s` | **`exit 0`** (`CI del incremento: PASS`, `5/5` capas verdes; veredicto explícito **`NO HABILITADA PARA DESPLIEGUE`**) | `reports/release-gate/summary.json`, `summary.md`, `junit.xml` |
 | `release-gate` (`release`) | `node scripts/ci/release-gate.mjs --mode=release --target=academic\|commercial` | `< 1 s` | **`exit 1`** esperado (`academic`: `7` bloqueadores; `commercial`: `18` bloqueadores) | `reports/release-gate/summary.json`, `summary.md` |
 
+### Duraciones y reportes observados en remoto — GitHub Actions (`WalterColonia03/Minimarke`, SHA `ac7d09f56d5b6fcc17c861a74041f90b4bee3c9e`)
+
+Tras el `git push curso` del propietario (`main`, `fase-01`, `codex/fase-02-revision`, `fase-03-cicd`), se observaron vía GitHub REST API las dos corridas remotas reales sobre `ubuntu-latest` (`observado en ejecución`):
+
+#### 1. Workflow `CI` (`push` a `main`, Run [`46721194941`](https://github.com/WalterColonia03/Minimarke/actions/runs/46721194941)) — `completed` / **`success`** (`98 s`, `2026-12-01T18:59:48Z → 19:01:26Z`)
+
+| Job en `ci.yml` | Estado / Conclusión | Ventana UTC | Duración remota | Artefacto conservado (`if: always()`) |
+| --- | --- | :---: | :---: | --- |
+| `docs-and-qa` | `success` | `18:59:51Z → 18:59:57Z` | **`6 s`** | `report-docs-qa-ac7d09f56d5b6fcc17c861a74041f90b4bee3c9e-46721194941` (`1833 B`) |
+| `unit-tests` | `success` | `18:59:51Z → 19:00:08Z` | **`17 s`** | `report-unit-ac7d09f56d5b6fcc17c861a74041f90b4bee3c9e-46721194941` (`171526 B`) |
+| `client-build` | `success` | `18:59:51Z → 19:00:19Z` | **`28 s`** | `report-client-build-...-46721194941` (`959 B`) + `dist-client-...-46721194941` (`885288 B`) |
+| `integration-pg` | `success` | `18:59:52Z → 19:00:24Z` | **`32 s`** | `report-integration-ac7d09f56d5b6fcc17c861a74041f90b4bee3c9e-46721194941` (`4473 B`) |
+| `e2e-playwright` | `success` | `19:00:21Z → 19:01:11Z` | **`50 s`** | `report-e2e-ac7d09f56d5b6fcc17c861a74041f90b4bee3c9e-46721194941` (`202661 B`) |
+| `ci-gate` | `success` | `19:01:13Z → 19:01:26Z` | **`13 s`** | `report-release-gate-ac7d09f56d5b6fcc17c861a74041f90b4bee3c9e-46721194941` (`5150 B`) |
+
+#### 2. Workflow `CD` (`workflow_run` tras `CI` verde en `main`, Run [`46721543407`](https://github.com/WalterColonia03/Minimarke/actions/runs/46721543407)) — `completed` / **`failure` esperado** (`40 s`, `2026-12-01T19:01:30Z → 19:02:10Z`)
+
+| Job en `cd.yml` | Estado / Conclusión | Duración remota | Comportamiento observado | Artefacto conservado (`if: always()`) |
+| --- | --- | :---: | --- | --- |
+| `release-gate` | **`failure`** *(bloqueo esperado)* | **`37 s`** | Falló en el paso `Enforce strict Release Gate (closed until Phase 04 & Acta SHA are complete)` manteniendo cerrada la publicación | `report-cd-release-gate-ac7d09f56d5b6fcc17c861a74041f90b4bee3c9e-46721543407` (`5151 B`) |
+| `deploy-preview` | `skipped` | — | Detenido automáticamente por el fallo de `release-gate` (cero despliegue Preview) | — |
+| `deploy-production` | `skipped` | — | Detenido automáticamente (cero publicación en Vercel) | — |
+
 ---
 
 ## 7. Ajustes exactos pendientes del propietario en GitHub remoto
 
-Si al cerrar Fase 03 el repositorio `WalterColonia03/Minimarke` requiere configuración administrativa en la cuenta del propietario (`gh` CLI no está instalado en este equipo), el propietario debe ejecutar exactamente estos pasos:
+Verificado vía `GET /repos/WalterColonia03/Minimarke/branches/main` sobre `ac7d09f56d5b6fcc17c861a74041f90b4bee3c9e`: la rama `main` ya existe en remoto y `ci-gate` ya fue reportado por GitHub Actions, pero **`protected: false`** sigue pendiente de configuración administrativa en la cuenta del propietario:
 
-1. **Confirmar rama por defecto `main`** en `Settings → Branches` (tras publicar el historial de la copia del curso en `WalterColonia03/Minimarke`).
-2. **Crear Ruleset en `Settings → Rules → Rulesets`** (o Branch Protection en `Settings → Branches`) sobre `main` aplicando la tabla de la sección 5, seleccionando el check `ci-gate` (fuente `GitHub Actions`) tras la primera ejecución de `ci.yml`.
-3. **Crear dos Environments en `Settings → Environments`:**
+1. **Activar Ruleset en `Settings → Rules → Rulesets`** (o Branch Protection en `Settings → Branches`) sobre `main` aplicando la tabla de la sección 5 y seleccionando el check **`ci-gate`** (fuente `GitHub Actions`, ya disponible tras el Run `46721194941`).
+2. **Crear dos Environments en `Settings → Environments`:**
    - `preview`: limitar despliegue a `main`; cargar **Secrets** `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` (y `VERCEL_AUTOMATION_BYPASS_SECRET` si Deployment Protection está activa en Vercel) y **Variable** `PREVIEW_ALLOWED_HOSTS`.
    - `production`: limitar despliegue a `main`; cargar **Secrets** `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`, **Variables** `PRODUCTION_ALLOWED_HOSTS` y `PRODUCTION_PUBLIC_URL`, y si el curso lo exige configurar `Required reviewers`.
-4. **No habilitar despliegue automático sin completar Fase 04:** `cd.yml` permanecerá bloqueado en `release-gate` hasta que Fase 04 complete las pruebas requeridas y el Acta de apertura esté actualizada para el SHA candidato.
+3. **No habilitar despliegue automático sin completar Fase 04:** como demostró el Run remoto `46721543407`, `cd.yml` permanece bloqueado en `release-gate` hasta que Fase 04 complete las pruebas requeridas y el Acta de apertura esté actualizada para el SHA candidato.
