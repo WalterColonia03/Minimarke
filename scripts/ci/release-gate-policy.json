@@ -1,0 +1,84 @@
+{
+  "schemaVersion": "1.0.0",
+  "criticalLayers": [
+    "docs-qa",
+    "client-build",
+    "unit",
+    "integration",
+    "e2e"
+  ],
+  "incrementRequirements": {
+    "failOnMissingLayer": true,
+    "failOnEmptyLayer": true,
+    "failOnFailedOrCancelledOrSkippedJob": true,
+    "failOnShaMismatch": true,
+    "failOnAnyTestFailure": true,
+    "failOnAnySkippedTest": true,
+    "failOnAnyFlakyTest": true,
+    "requiredInitialIds": {
+      "unit": ["PU-CAJ-01", "PU-AUT-01", "PU-USU-01"],
+      "integration": ["PI-TEC-01", "PI-VEN-02", "PI-AUT-01", "PI-VEN-01"],
+      "e2e": ["UAT-VEN-01"]
+    }
+  },
+  "releaseRequirements": {
+    "mandatoryNegativeCpsFallback": [
+      "CP-AUT-21",
+      "CP-AUT-22",
+      "CP-CAJ-22",
+      "CP-CFG-21",
+      "CP-CLI-21",
+      "CP-EVI-04",
+      "CP-EVI-05",
+      "CP-EVI-06",
+      "CP-INV-21",
+      "CP-INV-22",
+      "CP-REP-21",
+      "CP-SOL-21",
+      "CP-VEN-21",
+      "CP-VEN-22",
+      "CP-VEN-23",
+      "CP-VEN-26",
+      "CP-VEN-27",
+      "CP-VEN-28",
+      "CP-VEN-29",
+      "CP-VEN-30",
+      "CP-VEN-31",
+      "CP-VEN-32"
+    ],
+    "requiredE2eRoles": [
+      "E2E-ROL-01",
+      "E2E-ROL-02",
+      "E2E-ROL-03",
+      "E2E-ROL-04",
+      "E2E-ROL-05",
+      "E2E-COM-01"
+    ],
+    "requiredUatQa": [
+      "UAT-QA-01",
+      "UAT-QA-02",
+      "UAT-QA-03",
+      "UAT-QA-04",
+      "UAT-QA-05",
+      "UAT-QA-06",
+      "UAT-QA-07",
+      "UAT-QA-08",
+      "UAT-QA-09",
+      "UAT-QA-10",
+      "UAT-QA-11",
+      "UAT-QA-12",
+      "UAT-QA-13"
+    ],
+    "requiredUiScreensCount": 17,
+    "actaFilePath": "docs/operaciones/acta-de-apertura.md",
+    "requiredCommercialConditions": [
+      "ACTA-01",
+      "ACTA-02",
+      "ACTA-03",
+      "ACTA-04",
+      "ACTA-05",
+      "ACTA-06",
+      "ACTA-07"
+    ]
+  }
+}

@@ -1,0 +1,511 @@
+name: CD
+
+# Despliegue continuo separado de PRs sin secretos.
+# Solo se dispara tras completar `CI` sobre `main` o mediante disparo controlado.
+on:
+  workflow_run:
+    workflows:
+      - CI
+    types:
+      - completed
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      release_profile:
+        description: 'Perfil de compuerta de publicación (academic o commercial)'
+        required: true
+        default: academic
+        type: choice
+        options:
+          - academic
+          - commercial
+      ci_run_id:
+        description: 'Run ID de CI en main del cual descargar reportes (obligatorio en workflow_dispatch)'
+        required: false
+        type: string
+      target_sha:
+        description: 'SHA de 40 caracteres a evaluar (por defecto HEAD actual de main)'
+        required: false
+        type: string
+
+permissions: {}
+
+# Serialización estricta: nunca cancela un despliegue en curso y mantiene
+# como máximo 1 ejecución pendiente (evita encolar SHAs obsoletos).
+concurrency:
+  group: cd-vercel-production
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: '24'
+  VERCEL_CLI_VERSION: '66.5.0'
+
+jobs:
+  release-gate:
+    name: release-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      target_sha: ${{ steps.resolve.outputs.target_sha }}
+      ci_run_id: ${{ steps.resolve.outputs.ci_run_id }}
+      release_profile: ${{ steps.resolve.outputs.release_profile }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Resolve target SHA and guard against stale commits
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          WORKFLOW_RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
+          INPUT_TARGET_SHA: ${{ inputs.target_sha }}
+          GITHUB_SHA_VAL: ${{ github.sha }}
+          INPUT_CI_RUN_ID: ${{ inputs.ci_run_id }}
+          INPUT_RELEASE_PROFILE: ${{ inputs.release_profile }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            TARGET_SHA="$WORKFLOW_RUN_SHA"
+            CI_RUN_ID="$WORKFLOW_RUN_ID"
+            PROFILE="academic"
+          else
+            TARGET_SHA="${INPUT_TARGET_SHA:-$GITHUB_SHA_VAL}"
+            CI_RUN_ID="$INPUT_CI_RUN_ID"
+            PROFILE="${INPUT_RELEASE_PROFILE:-academic}"
+          fi
+
+          if ! [[ "$TARGET_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "::error::TARGET_SHA inválido (se exige SHA hexadecimal de 40 caracteres): '$TARGET_SHA'"
+            exit 1
+          fi
+
+          if ! [[ "$CI_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::Se requiere ci_run_id numérico para recuperar los reportes verificados del mismo SHA: '$CI_RUN_ID'"
+            exit 1
+          fi
+
+          if [ "$PROFILE" != "academic" ] && [ "$PROFILE" != "commercial" ]; then
+            echo "::error::Perfil release_profile inválido (solo 'academic' o 'commercial'): '$PROFILE'"
+            exit 1
+          fi
+
+          MAIN_HEAD=$(git ls-remote origin refs/heads/main | awk '{print $1}')
+          if [ -z "$MAIN_HEAD" ] || [ "$TARGET_SHA" != "$MAIN_HEAD" ]; then
+            echo "::error::SHA obsoleto bloqueado: target=$TARGET_SHA != HEAD(main)=$MAIN_HEAD"
+            exit 1
+          fi
+
+          echo "target_sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
+          echo "ci_run_id=$CI_RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "release_profile=$PROFILE" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout exact verified target SHA
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ steps.resolve.outputs.target_sha }}
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Download CI docs-qa report for target SHA
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: report-docs-qa-${{ steps.resolve.outputs.target_sha }}-${{ steps.resolve.outputs.ci_run_id }}
+          run-id: ${{ steps.resolve.outputs.ci_run_id }}
+          github-token: ${{ github.token }}
+          path: reports/docs-qa
+
+      - name: Download CI client-build report for target SHA
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: report-client-build-${{ steps.resolve.outputs.target_sha }}-${{ steps.resolve.outputs.ci_run_id }}
+          run-id: ${{ steps.resolve.outputs.ci_run_id }}
+          github-token: ${{ github.token }}
+          path: reports/client-build
+
+      - name: Download CI unit report for target SHA
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: report-unit-${{ steps.resolve.outputs.target_sha }}-${{ steps.resolve.outputs.ci_run_id }}
+          run-id: ${{ steps.resolve.outputs.ci_run_id }}
+          github-token: ${{ github.token }}
+          path: reports
+
+      - name: Download CI integration report for target SHA
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: report-integration-${{ steps.resolve.outputs.target_sha }}-${{ steps.resolve.outputs.ci_run_id }}
+          run-id: ${{ steps.resolve.outputs.ci_run_id }}
+          github-token: ${{ github.token }}
+          path: reports/integration
+
+      - name: Download CI e2e report for target SHA
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: report-e2e-${{ steps.resolve.outputs.target_sha }}-${{ steps.resolve.outputs.ci_run_id }}
+          run-id: ${{ steps.resolve.outputs.ci_run_id }}
+          github-token: ${{ github.token }}
+          path: reports/e2e
+
+      - name: Enforce strict Release Gate (closed until Phase 04 & Acta SHA are complete)
+        env:
+          RELEASE_PROFILE: ${{ steps.resolve.outputs.release_profile }}
+          TARGET_SHA: ${{ steps.resolve.outputs.target_sha }}
+        run: |
+          node scripts/ci/release-gate.mjs \
+            --mode=release \
+            --target="$RELEASE_PROFILE" \
+            --expected-sha="$TARGET_SHA"
+
+      - name: Upload CD release-gate verdict
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: report-cd-release-gate-${{ steps.resolve.outputs.target_sha }}-${{ github.run_id }}
+          path: reports/release-gate/
+          retention-days: 30
+          if-no-files-found: warn
+
+  deploy-preview:
+    name: deploy-preview
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs:
+      - release-gate
+    permissions:
+      contents: read
+    environment:
+      name: preview
+      url: ${{ steps.vercel_preview.outputs.url }}
+    steps:
+      - name: Checkout exact target SHA
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.release-gate.outputs.target_sha }}
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Verify Preview environment secrets and single-path vercel.json
+        env:
+          HAS_TOKEN: ${{ secrets.VERCEL_TOKEN != '' }}
+          HAS_ORG: ${{ secrets.VERCEL_ORG_ID != '' }}
+          HAS_PROJECT: ${{ secrets.VERCEL_PROJECT_ID != '' }}
+        run: |
+          if [ "$HAS_TOKEN" != "true" ] || [ "$HAS_ORG" != "true" ] || [ "$HAS_PROJECT" != "true" ]; then
+            echo "::error::Faltan secretos obligatorios en el entorno GitHub 'preview' (VERCEL_TOKEN, VERCEL_ORG_ID, VERCEL_PROJECT_ID)."
+            exit 1
+          fi
+          node -e "const v = require('./vercel.json'); if (v.git?.deploymentEnabled !== false) { console.error('vercel.json debe fijar git.deploymentEnabled: false'); process.exit(1); }"
+
+      - name: Install pinned Vercel CLI globally
+        run: npm install -g "vercel@${VERCEL_CLI_VERSION}"
+
+      - name: Pull Preview configuration, build and deploy prebuilt artifact
+        id: vercel_preview
+        env:
+          TARGET_SHA: ${{ needs.release-gate.outputs.target_sha }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          vercel pull --yes --environment=preview --token="$VERCEL_TOKEN"
+          vercel build --token="$VERCEL_TOKEN"
+          DEPLOY_JSON=$(vercel deploy --prebuilt --yes --json --token="$VERCEL_TOKEN")
+          PARSED=$(printf '%s' "$DEPLOY_JSON" | node -e "
+            const raw = require('fs').readFileSync(0, 'utf8').trim();
+            let obj = null;
+            try { obj = JSON.parse(raw); } catch {
+              const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).reverse();
+              for (const l of lines) { try { obj = JSON.parse(l); break; } catch {} }
+            }
+            const rawUrl = obj?.url || obj?.deployment?.url || '';
+            const url = rawUrl ? (rawUrl.startsWith('http') ? rawUrl : 'https://' + rawUrl) : '';
+            const id = obj?.id || obj?.uid || obj?.deploymentId || obj?.deployment?.id || '';
+            process.stdout.write(url + '\n' + id + '\n');
+          ")
+          PREVIEW_URL=$(printf '%s\n' "$PARSED" | sed -n '1p' | tr -d '\r')
+          PREVIEW_ID=$(printf '%s\n' "$PARSED" | sed -n '2p' | tr -d '\r')
+
+          if [ -z "$PREVIEW_URL" ]; then
+            echo "::error::Vercel CLI no devolvió una URL de despliegue Preview."
+            exit 1
+          fi
+
+          if [ -z "$PREVIEW_ID" ]; then
+            INSPECT_JSON=$(vercel inspect "$PREVIEW_URL" --json --token="$VERCEL_TOKEN" || true)
+            PREVIEW_ID=$(printf '%s' "$INSPECT_JSON" | node -e "
+              const raw = require('fs').readFileSync(0, 'utf8').trim();
+              try {
+                const obj = JSON.parse(raw);
+                process.stdout.write(String(obj?.id || obj?.uid || ''));
+              } catch {}
+            " | tr -d '\r')
+          fi
+
+          if [ -z "$PREVIEW_ID" ]; then
+            echo "::error::No se pudo obtener el ID de despliegue Preview desde Vercel CLI."
+            exit 1
+          fi
+
+          echo "url=$PREVIEW_URL" >> "$GITHUB_OUTPUT"
+          echo "deployment_id=$PREVIEW_ID" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Despliegue Preview (Preproducción)"
+            echo "- **SHA:** \`$TARGET_SHA\`"
+            echo "- **Entorno:** \`preview\`"
+            echo "- **ID de despliegue:** \`$PREVIEW_ID\`"
+            echo "- **URL desplegada:** $PREVIEW_URL"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run origin-validated read-only smoke test on Preview URL
+        env:
+          TARGET_SHA: ${{ needs.release-gate.outputs.target_sha }}
+          PREVIEW_URL: ${{ steps.vercel_preview.outputs.url }}
+          DEPLOYMENT_ID: ${{ steps.vercel_preview.outputs.deployment_id }}
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+          PREVIEW_ALLOWED_HOSTS: ${{ vars.PREVIEW_ALLOWED_HOSTS }}
+        run: |
+          ALLOWED="*.vercel.app"
+          if [ -n "$PREVIEW_ALLOWED_HOSTS" ]; then
+            ALLOWED="${ALLOWED},${PREVIEW_ALLOWED_HOSTS}"
+          fi
+          node scripts/ci/smoke-test.mjs \
+            --url="$PREVIEW_URL" \
+            --env=preview \
+            --allowed-hosts="$ALLOWED" \
+            --out=reports/smoke/preview-summary.json
+
+      - name: Upload Preview smoke report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: report-cd-preview-${{ needs.release-gate.outputs.target_sha }}-${{ github.run_id }}
+          path: reports/smoke/
+          retention-days: 30
+          if-no-files-found: warn
+
+  deploy-production:
+    name: deploy-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs:
+      - release-gate
+      - deploy-preview
+    permissions:
+      contents: read
+    environment:
+      name: production
+      url: ${{ steps.vercel_prod.outputs.url }}
+    steps:
+      - name: Checkout exact target SHA
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.release-gate.outputs.target_sha }}
+
+      - name: Re-validate target SHA is still HEAD of main before production deploy
+        env:
+          TARGET_SHA: ${{ needs.release-gate.outputs.target_sha }}
+        run: |
+          MAIN_HEAD=$(git ls-remote origin refs/heads/main | awk '{print $1}')
+          if [ -z "$MAIN_HEAD" ] || [ "$TARGET_SHA" != "$MAIN_HEAD" ]; then
+            echo "::error::Se detiene promoción a producción: SHA obsoleto ($TARGET_SHA != $MAIN_HEAD)."
+            exit 1
+          fi
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Verify Production environment secrets
+        env:
+          HAS_TOKEN: ${{ secrets.VERCEL_TOKEN != '' }}
+          HAS_ORG: ${{ secrets.VERCEL_ORG_ID != '' }}
+          HAS_PROJECT: ${{ secrets.VERCEL_PROJECT_ID != '' }}
+        run: |
+          if [ "$HAS_TOKEN" != "true" ] || [ "$HAS_ORG" != "true" ] || [ "$HAS_PROJECT" != "true" ]; then
+            echo "::error::Faltan secretos obligatorios en el entorno GitHub 'production' (VERCEL_TOKEN, VERCEL_ORG_ID, VERCEL_PROJECT_ID)."
+            exit 1
+          fi
+
+      - name: Install pinned Vercel CLI globally
+        run: npm install -g "vercel@${VERCEL_CLI_VERSION}"
+
+      - name: Pull Production project configuration
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: vercel pull --yes --environment=production --token="$VERCEL_TOKEN"
+
+      - name: Record previous stable Production deployment for rollback
+        id: prev_prod
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          LIST_JSON=$(vercel ls --environment production --status READY --yes --json --token="$VERCEL_TOKEN" || echo "[]")
+          PREV_PARSED=$(printf '%s' "$LIST_JSON" | node -e "
+            const raw = require('fs').readFileSync(0, 'utf8').trim();
+            let list = [];
+            try {
+              const parsed = JSON.parse(raw);
+              list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.deployments) ? parsed.deployments : []);
+            } catch {}
+            const first = list.find((d) => d && (d.url || d.id || d.uid)) || null;
+            const rawUrl = first?.url ? String(first.url) : '';
+            const url = rawUrl ? (rawUrl.startsWith('http') ? rawUrl : 'https://' + rawUrl) : '';
+            const id = first?.id || first?.uid || '';
+            process.stdout.write(url + '\n' + id + '\n');
+          ")
+          PREV_URL=$(printf '%s\n' "$PREV_PARSED" | sed -n '1p' | tr -d '\r')
+          PREV_ID=$(printf '%s\n' "$PREV_PARSED" | sed -n '2p' | tr -d '\r')
+          echo "previous_url=$PREV_URL" >> "$GITHUB_OUTPUT"
+          echo "previous_id=$PREV_ID" >> "$GITHUB_OUTPUT"
+          echo "Despliegue de producción estable previo registrado: url=${PREV_URL:-ninguno} id=${PREV_ID:-ninguno}"
+
+      - name: Build --prod and deploy prebuilt artifact
+        id: vercel_prod
+        env:
+          TARGET_SHA: ${{ needs.release-gate.outputs.target_sha }}
+          PREVIOUS_URL: ${{ steps.prev_prod.outputs.previous_url }}
+          PREVIOUS_ID: ${{ steps.prev_prod.outputs.previous_id }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          vercel build --prod --token="$VERCEL_TOKEN"
+          DEPLOY_JSON=$(vercel deploy --prebuilt --prod --yes --json --token="$VERCEL_TOKEN")
+          PARSED=$(printf '%s' "$DEPLOY_JSON" | node -e "
+            const raw = require('fs').readFileSync(0, 'utf8').trim();
+            let obj = null;
+            try { obj = JSON.parse(raw); } catch {
+              const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).reverse();
+              for (const l of lines) { try { obj = JSON.parse(l); break; } catch {} }
+            }
+            const rawUrl = obj?.url || obj?.deployment?.url || '';
+            const url = rawUrl ? (rawUrl.startsWith('http') ? rawUrl : 'https://' + rawUrl) : '';
+            const id = obj?.id || obj?.uid || obj?.deploymentId || obj?.deployment?.id || '';
+            process.stdout.write(url + '\n' + id + '\n');
+          ")
+          PROD_URL=$(printf '%s\n' "$PARSED" | sed -n '1p' | tr -d '\r')
+          PROD_ID=$(printf '%s\n' "$PARSED" | sed -n '2p' | tr -d '\r')
+
+          if [ -z "$PROD_URL" ]; then
+            echo "::error::Vercel CLI no devolvió una URL de despliegue Production."
+            exit 1
+          fi
+
+          if [ -z "$PROD_ID" ]; then
+            INSPECT_JSON=$(vercel inspect "$PROD_URL" --json --token="$VERCEL_TOKEN" || true)
+            PROD_ID=$(printf '%s' "$INSPECT_JSON" | node -e "
+              const raw = require('fs').readFileSync(0, 'utf8').trim();
+              try {
+                const obj = JSON.parse(raw);
+                process.stdout.write(String(obj?.id || obj?.uid || ''));
+              } catch {}
+            " | tr -d '\r')
+          fi
+
+          if [ -z "$PROD_ID" ]; then
+            echo "::error::No se pudo obtener el ID de despliegue Production desde Vercel CLI."
+            exit 1
+          fi
+
+          echo "url=$PROD_URL" >> "$GITHUB_OUTPUT"
+          echo "deployment_id=$PROD_ID" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Despliegue Production"
+            echo "- **SHA:** \`$TARGET_SHA\`"
+            echo "- **Entorno:** \`production\`"
+            echo "- **ID de despliegue:** \`$PROD_ID\`"
+            echo "- **URL desplegada:** $PROD_URL"
+            echo "- **Despliegue previo (rollback):** ${PREVIOUS_URL:-N/A} (\`${PREVIOUS_ID:-N/A}\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run final read-only smoke test on Production
+        id: smoke_prod
+        env:
+          TARGET_SHA: ${{ needs.release-gate.outputs.target_sha }}
+          PROD_URL: ${{ steps.vercel_prod.outputs.url }}
+          DEPLOYMENT_ID: ${{ steps.vercel_prod.outputs.deployment_id }}
+          PRODUCTION_PUBLIC_URL: ${{ vars.PRODUCTION_PUBLIC_URL }}
+          PRODUCTION_ALLOWED_HOSTS: ${{ vars.PRODUCTION_ALLOWED_HOSTS }}
+        run: |
+          SMOKE_URL="${PRODUCTION_PUBLIC_URL:-$PROD_URL}"
+          ALLOWED="*.vercel.app"
+          if [ -n "$PRODUCTION_ALLOWED_HOSTS" ]; then
+            ALLOWED="${ALLOWED},${PRODUCTION_ALLOWED_HOSTS}"
+          fi
+          node scripts/ci/smoke-test.mjs \
+            --url="$SMOKE_URL" \
+            --env=production \
+            --allowed-hosts="$ALLOWED" \
+            --out=reports/smoke/production-summary.json
+
+      - name: Post-publish red smoke incident and automated rollback protocol
+        if: failure() && steps.vercel_prod.outcome == 'success'
+        env:
+          TARGET_SHA: ${{ needs.release-gate.outputs.target_sha }}
+          FAILED_DEPLOYMENT_ID: ${{ steps.vercel_prod.outputs.deployment_id }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          PREVIOUS_URL: ${{ steps.prev_prod.outputs.previous_url }}
+          PREVIOUS_ID: ${{ steps.prev_prod.outputs.previous_id }}
+          PRODUCTION_PUBLIC_URL: ${{ vars.PRODUCTION_PUBLIC_URL }}
+          PRODUCTION_ALLOWED_HOSTS: ${{ vars.PRODUCTION_ALLOWED_HOSTS }}
+        run: |
+          {
+            echo "## INCIDENTE POST-PUBLICACIÓN — SMOKE ROJO EN PRODUCCIÓN"
+            echo "- **Advertencia:** La versión \`$TARGET_SHA\` (despliegue \`${FAILED_DEPLOYMENT_ID:-N/A}\`) fue publicada y **ya pudo recibir tráfico**."
+            echo "- **Acción inmediata:** Detener nuevas promociones, revertir a la versión estable previa y verificar UI, API y datos."
+            echo "- **Nota de datos:** \`vercel rollback\` NO revierte migraciones de base de datos; aplicar runbook \`docs/operaciones/respaldo-recuperacion-y-alertas.md\` si hubo cambios de esquema."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          PREVIOUS_REF="${PREVIOUS_ID:-$PREVIOUS_URL}"
+          if [ -n "$PREVIOUS_REF" ]; then
+            echo "Ejecutando reversión controlada hacia $PREVIOUS_REF (${PREVIOUS_URL:-sin-url}) ..."
+            vercel rollback "$PREVIOUS_REF" --yes --timeout 3m --token="$VERCEL_TOKEN"
+            RESTORED_URL="${PRODUCTION_PUBLIC_URL:-$PREVIOUS_URL}"
+            ALLOWED="*.vercel.app"
+            if [ -n "$PRODUCTION_ALLOWED_HOSTS" ]; then
+              ALLOWED="${ALLOWED},${PRODUCTION_ALLOWED_HOSTS}"
+            fi
+            DEPLOYMENT_ID="$PREVIOUS_ID" node scripts/ci/smoke-test.mjs \
+              --url="$RESTORED_URL" \
+              --env=production-rollback \
+              --allowed-hosts="$ALLOWED" \
+              --out=reports/smoke/production-rollback-summary.json
+            echo "NOTA: Tras corregir el incidente, restablecer auto-asignación con 'vercel promote <deployment-url> --yes'." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::No se encontró despliegue estable previo en producción para rollback automático; requiere intervención manual inmediata."
+          fi
+          exit 1
+
+      - name: Upload Production smoke and rollback reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: report-cd-production-${{ needs.release-gate.outputs.target_sha }}-${{ github.run_id }}
+          path: reports/smoke/
+          retention-days: 30
+          if-no-files-found: warn

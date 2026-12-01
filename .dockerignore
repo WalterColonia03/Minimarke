@@ -1,0 +1,47 @@
+# Git & editor metadata
+.git
+.gitignore
+.github
+.vscode
+.idea
+.claude
+.mcp.json
+.playwright-mcp
+.vercel
+
+# Dependencies (installed cleanly inside multi-stage Docker builds)
+node_modules
+**/node_modules
+
+# Environment & secrets (never enter Docker build context)
+.env
+.env.*
+!.env.example
+
+# Build outputs, reports, logs & backups
+client/dist
+dist
+build
+backups
+reports
+playwright-report
+test-results
+coverage
+*.log
+npm-debug.log*
+
+# Documentation, tests & CI scripts not needed in container runtime
+docs
+tests
+scripts/ci
+AGENTS.md
+CLAUDE.md
+AUDITORIA_FALLOS.md
+PLAN_IMPLEMENTACION.md
+PLAN_MEJORAS_VENTAS_INVENTARIO.md
+vitest*.config.*
+playwright.config.*
+
+# OS metadata
+.DS_Store
+Thumbs.db

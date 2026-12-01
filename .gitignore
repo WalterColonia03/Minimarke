@@ -3,6 +3,15 @@ node_modules/
 
 # ─── Variables de entorno ──────────────────────────────────────────────────────
 .env
+.env.*
+!.env.example
+
+# ─── Vercel y reportes de pruebas/CI ───────────────────────────────────────────
+.vercel/
+reports/
+playwright-report/
+test-results/
+coverage/
 
 # ─── Backups ───────────────────────────────────────────────────────────────────
 backups/

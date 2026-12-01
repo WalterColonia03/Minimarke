@@ -1,0 +1,38 @@
+name: minimarket-test
+
+services:
+  db-test:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${TEST_DB_NAME:-minimarket_test}
+      POSTGRES_USER: ${TEST_DB_USER:-minimarket_tester}
+      POSTGRES_PASSWORD: ${TEST_DB_PASSWORD:-minimarket_test_only_pass}
+      TZ: America/Lima
+    ports:
+      - "127.0.0.1:${TEST_DB_PORT:-5434}:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 3s
+
+  db-restore:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${RESTORE_DB_NAME:-minimarket_restore}
+      POSTGRES_USER: ${RESTORE_DB_USER:-minimarket_restore_user}
+      POSTGRES_PASSWORD: ${RESTORE_DB_PASSWORD:-minimarket_restore_only_pass}
+      TZ: America/Lima
+    ports:
+      - "127.0.0.1:${RESTORE_DB_PORT:-5435}:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 3s

@@ -1,0 +1,359 @@
+name: CI
+
+# Sin filtros paths / paths-ignore para garantizar que el required status check
+# (`ci-gate`) siempre se ejecute y que todo cambio documental o de código pase
+# por el mismo flujo (ref: GitHub Docs troubleshooting-required-status-checks).
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch: {}
+
+# Permisos mínimos por defecto; ningún secreto se expone en CI de PR.
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  NODE_VERSION: '24'
+
+jobs:
+  docs-and-qa:
+    name: docs-and-qa
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Validate map IDs, links, anchors, QA messages and mandatory negative CPs
+        run: npm run test:docs
+
+      - name: Upload docs-qa report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: report-docs-qa-${{ github.sha }}-${{ github.run_id }}
+          path: reports/docs-qa/
+          retention-days: 14
+          if-no-files-found: warn
+
+  client-build:
+    name: client-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Node.js 24 with client lockfile cache
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - name: Clean install client dependencies
+        run: npm ci --prefix client
+
+      - name: Build client SPA (Vite)
+        id: build_client
+        run: |
+          START_MS=$(date +%s%3N)
+          npm run build --prefix client
+          END_MS=$(date +%s%3N)
+          echo "duration_ms=$((END_MS - START_MS))" >> "$GITHUB_OUTPUT"
+
+      - name: Generate client-build layer summary
+        if: always()
+        run: |
+          STATUS="failure"
+          if [ "${{ steps.build_client.outcome }}" = "success" ]; then
+            STATUS="success"
+          fi
+          DURATION_MS="${{ steps.build_client.outputs.duration_ms }}"
+          node scripts/ci/build-layer-summary.mjs \
+            --layer=client-build \
+            --dist=client/dist \
+            --duration-ms="${DURATION_MS:-0}" \
+            --status="$STATUS"
+
+      - name: Upload built client/dist artifact (consumed by e2e-playwright)
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist-client-${{ github.sha }}-${{ github.run_id }}
+          path: client/dist/
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Upload client-build report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: report-client-build-${{ github.sha }}-${{ github.run_id }}
+          path: reports/client-build/
+          retention-days: 14
+          if-no-files-found: warn
+
+  unit-tests:
+    name: unit-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      NODE_ENV: test
+      JWT_SECRET: ci-synthetic-jwt-secret-not-for-prod
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Node.js 24 with root and server lockfile cache
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+
+      - name: Clean install root and server dependencies
+        run: |
+          npm ci
+          npm ci --prefix server
+
+      - name: Run unit test suite with V8 coverage
+        run: npm run test:unit
+
+      - name: Upload unit and coverage reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: report-unit-${{ github.sha }}-${{ github.run_id }}
+          path: |
+            reports/unit/
+            reports/coverage/
+          retention-days: 14
+          if-no-files-found: warn
+
+  integration-pg:
+    name: integration-pg
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ci_int_user
+          POSTGRES_PASSWORD: ci_int_ephemeral_password
+          POSTGRES_DB: minimarket_ci_int
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U ci_int_user -d minimarket_ci_int"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgres://ci_int_user:ci_int_ephemeral_password@127.0.0.1:5432/minimarket_ci_int
+      TEST_DB_EXPECTED_HOST: 127.0.0.1
+      TEST_DB_EXPECTED_NAME: minimarket_ci_int
+      TEST_DB_EXPECTED_USER: ci_int_user
+      DB_SSL: 'false'
+      JWT_SECRET: ci-synthetic-jwt-secret-not-for-prod
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Node.js 24 with root lockfile cache
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Clean install root dependencies
+        run: npm ci
+
+      - name: Verify test DB guard, apply migrations and bootstrap synthetic actors
+        run: |
+          node scripts/db/guard.js
+          npm run db:migrate
+          npm run db:bootstrap:test
+
+      - name: Run PostgreSQL integration test suite
+        run: npm run test:integration
+
+      - name: Upload integration report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: report-integration-${{ github.sha }}-${{ github.run_id }}
+          path: reports/integration/
+          retention-days: 14
+          if-no-files-found: warn
+
+  e2e-playwright:
+    name: e2e-playwright
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    needs:
+      - client-build
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ci_e2e_user
+          POSTGRES_PASSWORD: ci_e2e_ephemeral_password
+          POSTGRES_DB: minimarket_ci_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U ci_e2e_user -d minimarket_ci_e2e"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgres://ci_e2e_user:ci_e2e_ephemeral_password@127.0.0.1:5432/minimarket_ci_e2e
+      TEST_DB_EXPECTED_HOST: 127.0.0.1
+      TEST_DB_EXPECTED_NAME: minimarket_ci_e2e
+      TEST_DB_EXPECTED_USER: ci_e2e_user
+      DB_SSL: 'false'
+      JWT_SECRET: ci-synthetic-jwt-secret-not-for-prod
+      SERVE_CLIENT_DIST: 'true'
+      E2E_PORT: '4173'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Node.js 24 with root lockfile cache
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Clean install root dependencies
+        run: npm ci
+
+      - name: Download built client/dist from client-build job
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dist-client-${{ github.sha }}-${{ github.run_id }}
+          path: client/dist
+
+      - name: Install Playwright Chromium browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright E2E suite against isolated app and PostgreSQL
+        run: npm run test:e2e
+
+      - name: Upload Playwright E2E reports and failure artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: report-e2e-${{ github.sha }}-${{ github.run_id }}
+          path: reports/e2e/
+          retention-days: 14
+          if-no-files-found: warn
+
+  ci-gate:
+    # Required status check en la rama protegida `main`.
+    # Ejecuta siempre (`if: always()`) para fallar ante cualquier capa crítica
+    # ausente, vacía, fallida, cancelada u omitida, y deja visible si la versión
+    # sigue NO HABILITADA PARA DESPLIEGUE mientras Fase 04 esté pendiente.
+    name: ci-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: always()
+    needs:
+      - docs-and-qa
+      - client-build
+      - unit-tests
+      - integration-pg
+      - e2e-playwright
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Download docs-qa report
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: report-docs-qa-${{ github.sha }}-${{ github.run_id }}
+          path: reports/docs-qa
+
+      - name: Download client-build report
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: report-client-build-${{ github.sha }}-${{ github.run_id }}
+          path: reports/client-build
+
+      - name: Download unit report
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: report-unit-${{ github.sha }}-${{ github.run_id }}
+          path: reports
+
+      - name: Download integration report
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: report-integration-${{ github.sha }}-${{ github.run_id }}
+          path: reports/integration
+
+      - name: Download e2e report
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: report-e2e-${{ github.sha }}-${{ github.run_id }}
+          path: reports/e2e
+
+      - name: Evaluate CI increment integrity and display Release Gate eligibility
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+          LAYER_STATUS_DOCS_QA: ${{ needs.docs-and-qa.result }}
+          LAYER_STATUS_CLIENT_BUILD: ${{ needs.client-build.result }}
+          LAYER_STATUS_UNIT: ${{ needs.unit-tests.result }}
+          LAYER_STATUS_INTEGRATION: ${{ needs.integration-pg.result }}
+          LAYER_STATUS_E2E: ${{ needs.e2e-playwright.result }}
+        run: node scripts/ci/release-gate.mjs --mode=ci-increment --expected-sha="$EXPECTED_SHA"
+
+      - name: Upload release-gate evaluation report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: report-release-gate-${{ github.sha }}-${{ github.run_id }}
+          path: reports/release-gate/
+          retention-days: 30
+          if-no-files-found: warn

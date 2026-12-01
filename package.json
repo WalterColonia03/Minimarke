@@ -2,13 +2,31 @@
   "name": "minimarket",
   "version": "1.0.0",
   "private": true,
+  "engines": {
+    "node": ">=24.0.0"
+  },
   "scripts": {
     "dev": "concurrently \"npm run dev --prefix server\" \"npm run dev --prefix client\"",
-    "start": "npm run start --prefix server",
-    "build": "cd client && npm run build",
+    "start": "node server/server.js",
+    "build": "npm run build --prefix client",
+    "db:migrate": "node scripts/db/migrate.js up",
+    "db:migrate:status": "node scripts/db/migrate.js status",
+    "db:bootstrap:test": "node scripts/db/bootstrap-test-actors.js",
+    "db:reset:test": "node scripts/db/reset-test-db.js",
+    "db:backup-drill": "node scripts/db/backup-restore.mjs",
+    "db:alert-drill": "node scripts/db/alert-drill.mjs",
     "db:limpiar": "npm run db:limpiar --prefix server",
     "db:sembrar": "npm run db:sembrar --prefix server",
-    "db:reset": "npm run db:limpiar --prefix server && npm run db:sembrar --prefix server"
+    "db:reset": "npm run db:limpiar --prefix server && npm run db:sembrar --prefix server",
+    "test": "npm run test:unit",
+    "test:docs": "node scripts/ci/validate-docs-and-qa.mjs",
+    "test:unit": "vitest run --config vitest.unit.config.mjs",
+    "test:integration": "vitest run --config vitest.integration.config.mjs",
+    "test:e2e": "playwright test --config playwright.config.mjs",
+    "test:smoke": "node scripts/ci/smoke-test.mjs",
+    "test:gate": "node scripts/ci/release-gate.mjs",
+    "test:all": "npm run test:docs && npm run test:unit && npm run test:integration && npm run test:e2e",
+    "test:ci": "npm run test:docs && npm run build && node scripts/ci/build-layer-summary.mjs --layer=client-build --dist=client/dist --status=success && npm run test:unit && npm run test:integration && npm run test:e2e && npm run test:gate -- --mode=ci-increment"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
@@ -18,13 +36,16 @@
     "express-rate-limit": "^8.5.2",
     "jsonwebtoken": "^9.0.3",
     "libphonenumber-js": "^1.13.8",
-    "node-cron": "^4.5.0",
     "nodemailer": "^9.0.1",
     "pg": "^8.22.0",
     "pg-hstore": "^2.3.4",
     "sequelize": "^6.37.8"
   },
   "devDependencies": {
-    "concurrently": "^10.0.3"
+    "@playwright/test": "^1.65.1",
+    "@vitest/coverage-v8": "^5.1.2",
+    "concurrently": "^10.0.3",
+    "supertest": "^7.3.2",
+    "vitest": "^5.1.2"
   }
 }

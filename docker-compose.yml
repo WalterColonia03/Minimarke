@@ -1,0 +1,107 @@
+name: minimarket-local
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${LOCAL_DB_NAME:-minimarket_local}
+      POSTGRES_USER: ${LOCAL_DB_USER:-minimarket_local_user}
+      POSTGRES_PASSWORD: ${LOCAL_DB_PASSWORD:-minimarket_local_only_pass}
+      TZ: America/Lima
+    ports:
+      - "127.0.0.1:${DB_PORT:-5433}:5432"
+    volumes:
+      - minimarket_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 5s
+    networks:
+      - minimarket_net
+
+  db-init:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    image: minimarket-api:local
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DB_SSL: "false"
+      DATABASE_URL: postgres://${LOCAL_DB_USER:-minimarket_local_user}:${LOCAL_DB_PASSWORD:-minimarket_local_only_pass}@db:5432/${LOCAL_DB_NAME:-minimarket_local}
+    command: ["node", "scripts/db/migrate.js"]
+    networks:
+      - minimarket_net
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    image: minimarket-api:local
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      TRUST_PROXY: "1"
+      DB_SSL: "false"
+      TZ: America/Lima
+      CORS_ORIGIN: http://localhost:${WEB_PORT:-8080},http://127.0.0.1:${WEB_PORT:-8080}
+      DATABASE_URL: postgres://${LOCAL_DB_USER:-minimarket_local_user}:${LOCAL_DB_PASSWORD:-minimarket_local_only_pass}@db:5432/${LOCAL_DB_NAME:-minimarket_local}
+      JWT_SECRET: ${LOCAL_JWT_SECRET:-minimarket_local_docker_only_jwt_secret_not_for_prod}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-12h}
+    ports:
+      - "127.0.0.1:${API_PORT:-3000}:3000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - minimarket_net
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+      args:
+        VITE_API_URL: /api
+    image: minimarket-web:local
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8080}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/nginx-health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    networks:
+      - minimarket_net
+
+volumes:
+  minimarket_pgdata:
+
+networks:
+  minimarket_net:
+    driver: bridge
