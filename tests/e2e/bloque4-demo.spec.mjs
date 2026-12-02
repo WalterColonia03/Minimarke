@@ -23,6 +23,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import { test, expect } from '@playwright/test';
+import { extraerFilasTextoPdf, verificarFilasPdfDinero } from '../helpers/pdf-rows.mjs';
 
 const require = createRequire(import.meta.url);
 const { Client } = require('pg');
@@ -315,18 +316,34 @@ test.describe('[BLOQUE-4-E2E] Auditoría DEC-LOG-01, Dinero confirmado y Fidelid
     expect(csv1).toContain('Pendiente de verificar (Yape declarado),1,S/ 25.00');
     expect(csv1).not.toContain('Entró:');
 
-    // Verificar PDF BINARIO REAL descargado (pendiente)
+    // Verificar PDF BINARIO REAL descargado (pendiente) — validación estricta POR FILA VISUAL + swap-proof
     const pdfDl1Promise = page.waitForEvent('download');
     await page.getByRole('button', { name: /descargar reporte pdf/i }).click();
-    const pdf1Text = extraerTextoPdfBinario(await (await pdfDl1Promise).path());
+    const pdf1Path = await (await pdfDl1Promise).path();
+    const pdf1Buf = fs.readFileSync(pdf1Path);
+    const pdf1Text = extraerTextoPdfBinario(pdf1Path);
     expect(pdf1Text).toContain('Minimarket B4 Confirmado SAC');
-    expect(pdf1Text).toContain('Ventas registradas');
-    expect(pdf1Text).toContain('Cobro confirmado');
-    expect(pdf1Text).toContain('Pendiente de verificar');
-    expect(pdf1Text).toContain('S/ 25.00');
-    expect(pdf1Text).toContain('S/ 0.00');
     expect(pdf1Text).not.toContain('Entró:');
     expect(pdf1Text).not.toContain('S/.');
+
+    const filasAntes = extraerFilasTextoPdf(pdf1Buf);
+    const resumenFilasAntes = verificarFilasPdfDinero(filasAntes, {
+      ventasRegistradas: 'S/ 25.00',
+      cobroConfirmado: 'S/ 0.00',
+      pendienteVerificar: 'S/ 25.00',
+      cantidadVentas: 1,
+    });
+    expect(resumenFilasAntes.filaCobroConfirmado).toContain('S/ 0.00');
+    expect(resumenFilasAntes.filaPendienteVerificar).toContain('S/ 25.00');
+    // Prueba de mutación (swap-proof): intercambiar Cobro confirmado <-> Pendiente DEBE fallar
+    expect(() =>
+      verificarFilasPdfDinero(filasAntes, {
+        ventasRegistradas: 'S/ 25.00',
+        cobroConfirmado: 'S/ 25.00',
+        pendienteVerificar: 'S/ 0.00',
+        cantidadVentas: 1,
+      })
+    ).toThrow();
 
     // 2. Gerente concilia la venta Yape en /ventas/historial
     await page.goto('/ventas/historial');
@@ -351,15 +368,34 @@ test.describe('[BLOQUE-4-E2E] Auditoría DEC-LOG-01, Dinero confirmado y Fidelid
     expect(csv2).toContain('Cobro confirmado (Efectivo + Yape conciliado),1,S/ 25.00');
     expect(csv2).toContain('Pendiente de verificar (Yape declarado),0,S/ 0.00');
 
-    // Verificar PDF BINARIO REAL descargado (conciliado)
+    // Verificar PDF BINARIO REAL descargado (conciliado) — validación estricta POR FILA VISUAL + swap-proof
     const pdfDl2Promise = page.waitForEvent('download');
     await page.getByRole('button', { name: /descargar reporte pdf/i }).click();
-    const pdf2Text = extraerTextoPdfBinario(await (await pdfDl2Promise).path());
+    const pdf2Path = await (await pdfDl2Promise).path();
+    const pdf2Buf = fs.readFileSync(pdf2Path);
+    const pdf2Text = extraerTextoPdfBinario(pdf2Path);
     expect(pdf2Text).toContain('Minimarket B4 Confirmado SAC');
-    expect(pdf2Text).toContain('Cobro confirmado');
-    expect(pdf2Text).toContain('S/ 25.00');
-    expect(pdf2Text).toContain('S/ 0.00');
     expect(pdf2Text).not.toContain('Entró:');
+    expect(pdf2Text).not.toContain('S/.');
+
+    const filasDespues = extraerFilasTextoPdf(pdf2Buf);
+    const resumenFilasDespues = verificarFilasPdfDinero(filasDespues, {
+      ventasRegistradas: 'S/ 25.00',
+      cobroConfirmado: 'S/ 25.00',
+      pendienteVerificar: 'S/ 0.00',
+      cantidadVentas: 1,
+    });
+    expect(resumenFilasDespues.filaCobroConfirmado).toContain('S/ 25.00');
+    expect(resumenFilasDespues.filaPendienteVerificar).toContain('S/ 0.00');
+    // Prueba de mutación (swap-proof): intercambiar Cobro confirmado <-> Pendiente DEBE fallar
+    expect(() =>
+      verificarFilasPdfDinero(filasDespues, {
+        ventasRegistradas: 'S/ 25.00',
+        cobroConfirmado: 'S/ 0.00',
+        pendienteVerificar: 'S/ 25.00',
+        cantidadVentas: 1,
+      })
+    ).toThrow();
   });
 
   // ─── E2E-B4-2: Criterio 4 — PDF/CSV reales medianoche 80+50=130 + fechas sin aplicar
@@ -597,5 +633,246 @@ test.describe('[BLOQUE-4-E2E] Auditoría DEC-LOG-01, Dinero confirmado y Fidelid
     // Privacidad en pantalla: jamás se muestra el correo crudo del intento fallido
     await expect(page.locator('body')).not.toContainText(unknownEmail);
     await saveScreenshot(page, 'e2e-b4-3b-superadmin-logs-auditoria.png');
+  });
+
+  // ─── E2E-B4-4: Auditoría fail-closed 503 + descargas reales PDF/CSV con cajero (Art. 46.3) vs rango vacío anónimo (180d)
+  test('[E2E-B4-4][DEC-LOG-01][Art.46.3] Descarga PDF/CSV con cajero identificable: 503 bloquea descarga fail-closed; descargas reales auditan Art. 46.3 (>=2a + IP + periodo sin PII) y rango vacío anónimo audita Operativo 180d (ip "—")', async ({
+    page,
+    request,
+  }) => {
+    const adm = await apiLogin(request, ACTORS.ADM);
+    const ven = await apiLogin(request, ACTORS.VEN1);
+    const sa = await apiLogin(request, ACTORS.SA);
+
+    await request.put('/api/configuracion', {
+      headers: { Authorization: `Bearer ${adm.token}` },
+      data: {
+        nombre_empresa: 'Minimarket Auditable B4 SAC',
+        ruc: buildValidRuc('2060444333'),
+        direccion: 'Av. Auditoria 789, Lima',
+        telefono: '987654321',
+        igv: 18,
+        monto_minimo_apertura: 100,
+        regimen_tributario: 'Régimen General',
+        emite_factura: true,
+        serie_boleta: 'B001',
+        serie_factura: 'F001',
+      },
+    });
+
+    const hoy = hoyPeru();
+    const D1 = addDaysIso(hoy, -2);
+    const D2 = addDaysIso(hoy, -1);
+    const D_EMPTY1 = addDaysIso(hoy, -12);
+    const D_EMPTY2 = addDaysIso(hoy, -10);
+
+    // 1. Sembrar turno con cajero sintético identificable ("UAT Vendedor 1") + venta en D1..D2
+    const { prod } = await createProductWithStock(request, adm.token, {
+      categoriaNombre: 'CatAud B4',
+      nombre: 'Combo Auditable 40',
+      precio: 40.0,
+      cantidad: 20,
+    });
+
+    const openRes = await request.post('/api/caja/abrir', {
+      headers: { Authorization: `Bearer ${ven.token}` },
+      data: { monto_apertura: 100 },
+    });
+    expect(openRes.status()).toBe(201);
+    const turno = await openRes.json();
+
+    const ventaRes = await request.post('/api/ventas', {
+      headers: { Authorization: `Bearer ${ven.token}` },
+      data: {
+        metodo_pago: 'Efectivo',
+        monto_recibido: 40,
+        tipo_comprobante: 'Boleta',
+        items: [{ producto_id: prod.id, cantidad: 1 }],
+      },
+    });
+    expect(ventaRes.status()).toBe(201);
+    const venta = await ventaRes.json();
+
+    await queryPg(`UPDATE turnos SET fecha_apertura = $1::timestamptz WHERE id = $2`, [
+      `${D1} 15:00:00-05`,
+      turno.id,
+    ]);
+    await queryPg(`UPDATE ventas SET "createdAt" = $1::timestamptz WHERE id = $2`, [
+      `${D2} 10:30:00-05`,
+      venta.id,
+    ]);
+
+    // 2. Gerente aplica D1..D2 en /reportes y confirma cajero identificable visible
+    await uiLogin(page, ACTORS.GER);
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await page.goto('/reportes');
+
+    const dateInputs = page.locator('input[type="date"]');
+    await dateInputs.nth(0).fill(D1);
+    await dateInputs.nth(1).fill(D2);
+    await page.getByRole('button', { name: /aplicar filtros/i }).click();
+
+    const nombreCajero = ven.usuario.nombre; // 'UAT Vendedor Uno'
+    await expect(page.getByText(`${D1} al ${D2}`)).toBeVisible();
+    await expect(page.locator('body')).toContainText('S/ 40.00');
+    await expect(page.locator('body')).toContainText(nombreCajero);
+
+    // 3. Interceptar POST /api/logs-acceso/exportacion con 503 -> FAIL-CLOSED (0 descargas + alerta Art. 46.3)
+    let descargasDurante503 = 0;
+    const onDownloadDurante503 = () => {
+      descargasDurante503 += 1;
+    };
+    page.on('download', onDownloadDurante503);
+
+    await page.route('**/api/logs-acceso/exportacion', async (route) => {
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ mensaje: 'Servicio de auditoría temporalmente no disponible.' }),
+      });
+    });
+
+    // Intento PDF bajo 503 -> bloqueado con alerta visible
+    await page.getByRole('button', { name: /descargar reporte pdf/i }).click();
+    const alertBanner = page.getByRole('alert');
+    await expect(alertBanner).toBeVisible();
+    await expect(alertBanner).toContainText(/Art\. 46\.3/i);
+    await expect(alertBanner).toContainText(/bloqueada/i);
+    await expect(alertBanner.getByRole('button', { name: /reintentar/i })).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(descargasDurante503).toBe(0);
+    await saveScreenshot(page, 'e2e-b4-4a-reportes-auditoria-503-bloqueado.png');
+
+    // Intento CSV bajo 503 -> también bloqueado con alerta visible
+    await page.getByRole('button', { name: /exportar csv/i }).click();
+    await expect(alertBanner).toBeVisible();
+    await expect(alertBanner).toContainText(/Art\. 46\.3/i);
+    await expect(alertBanner).toContainText(/bloqueada/i);
+    await page.waitForTimeout(300);
+    expect(descargasDurante503).toBe(0);
+
+    // 4. Retirar intercept 503 -> descargar PDF y CSV reales (ambos con cajero sintético en Conciliación por Turno)
+    page.off('download', onDownloadDurante503);
+    await page.unroute('**/api/logs-acceso/exportacion');
+
+    const pdfDlPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: /descargar reporte pdf/i }).click();
+    const pdfPath = await (await pdfDlPromise).path();
+    const pdfText = extraerTextoPdfBinario(pdfPath);
+    expect(pdfText).toContain('Minimarket Auditable B4 SAC');
+    expect(pdfText).toContain(nombreCajero);
+    expect(pdfText).toContain('S/ 40.00');
+    expect(pdfText).toContain(D1);
+    expect(pdfText).toContain(D2);
+
+    const csvDlPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: /exportar csv/i }).click();
+    const csvText = fs.readFileSync(await (await csvDlPromise).path(), 'utf8');
+    expect(csvText).toContain(nombreCajero);
+    expect(csvText).toContain('S/ 40.00');
+    expect(csvText).toContain(D1);
+    expect(csvText).toContain(D2);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+
+    // 5. SuperAdmin consulta API y UI /logs-acceso -> AMBAS descargas (PDF y CSV) bajo Art. 46.3 (>=2a + IP + periodo sin PII)
+    const apiPiiRes = await request.get('/api/logs-acceso?accion=datos_personales_exportacion', {
+      headers: { Authorization: `Bearer ${sa.token}` },
+    });
+    expect(apiPiiRes.status()).toBe(200);
+    const apiPiiBody = await apiPiiRes.json();
+    const pdfLog = apiPiiBody.data.find(
+      (r) => r.detalle_tecnico?.includes('formato=PDF') && r.detalle_tecnico?.includes(`periodo=${D1}..${D2}`)
+    );
+    const csvLog = apiPiiBody.data.find(
+      (r) => r.detalle_tecnico?.includes('formato=CSV') && r.detalle_tecnico?.includes(`periodo=${D1}..${D2}`)
+    );
+    expect(pdfLog, 'Falta traza Art. 46.3 para descarga PDF real').toBeTruthy();
+    expect(csvLog, 'Falta traza Art. 46.3 para descarga CSV real').toBeTruthy();
+
+    const DIA_MS = 24 * 60 * 60 * 1000;
+    for (const log of [pdfLog, csvLog]) {
+      expect(log.usuario?.nombre).toBe('UAT Gerente');
+      expect(log.categoria_retencion).toBe('datos_personales_art46_3');
+      expect(log.ip).toBeTruthy();
+      expect(log.detalle_tecnico).toContain('modulo=Reportes');
+      expect(log.detalle_tecnico).toContain(`periodo=${D1}..${D2}`);
+      expect(log.detalle_tecnico).toContain('datos_personales=si');
+      expect(log.detalle_tecnico).not.toContain(nombreCajero);
+      const diffMs = new Date(log.retener_hasta).getTime() - new Date(log.fecha_hora).getTime();
+      expect(diffMs).toBeGreaterThanOrEqual(730 * DIA_MS);
+    }
+
+    await uiLogin(page, ACTORS.SA);
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await page.setViewportSize({ width: 1440, height: 800 });
+    await page.goto('/logs-acceso');
+    await expect(page.getByText('Logs de Acceso y Auditoría')).toBeVisible();
+
+    // Filtrar por Acción = datos_personales_exportacion para evidenciar ambas descargas (PDF y CSV) arriba de la tabla
+    await page.locator('select').nth(3).selectOption('datos_personales_exportacion');
+    await page.getByRole('button', { name: /^filtrar$/i }).click();
+
+    const rowPdfDom = page
+      .locator('tbody tr', { hasText: 'datos_personales_exportacion' })
+      .filter({ hasText: 'formato=PDF' })
+      .first();
+    const rowCsvDom = page
+      .locator('tbody tr', { hasText: 'datos_personales_exportacion' })
+      .filter({ hasText: 'formato=CSV' })
+      .first();
+
+    await expect(rowPdfDom).toBeVisible();
+    await expect(rowCsvDom).toBeVisible();
+    for (const rowDom of [rowPdfDom, rowCsvDom]) {
+      await expect(rowDom).toContainText('UAT Gerente');
+      await expect(rowDom).toContainText('Art. 46.3 · ≥ 2 años');
+      await expect(rowDom).toContainText(`periodo=${D1}..${D2}`);
+      await expect(rowDom).not.toContainText(nombreCajero);
+      const ipText = (await rowDom.locator('td').nth(6).textContent()).trim();
+      expect(ipText).not.toBe('—');
+      expect(ipText.length).toBeGreaterThanOrEqual(3);
+    }
+    await saveScreenshot(page, 'e2e-b4-4b-superadmin-auditoria-exportaciones-pdf-csv.png');
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // 6. Rango vacío/anónimo (0 turnos, ninguna persona identificable) -> Operativo 180 días con IP "—"
+    await uiLogin(page, ACTORS.GER);
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await page.goto('/reportes');
+    await dateInputs.nth(0).fill(D_EMPTY1);
+    await dateInputs.nth(1).fill(D_EMPTY2);
+    await page.getByRole('button', { name: /aplicar filtros/i }).click();
+    await expect(page.getByText(`${D_EMPTY1} al ${D_EMPTY2}`)).toBeVisible();
+
+    const csvAnonPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: /exportar csv/i }).click();
+    const csvAnon = fs.readFileSync(await (await csvAnonPromise).path(), 'utf8');
+    expect(csvAnon).toContain('Ventas registradas,0,S/ 0.00');
+    expect(csvAnon).not.toContain(nombreCajero);
+
+    const saAnon = await apiLogin(request, ACTORS.SA);
+    const apiOpRes = await request.get('/api/logs-acceso?accion=reporte_exportado', {
+      headers: { Authorization: `Bearer ${saAnon.token}` },
+    });
+    expect(apiOpRes.status()).toBe(200);
+    const apiOpBody = await apiOpRes.json();
+    const anonLog = apiOpBody.data.find(
+      (r) => r.detalle_tecnico?.includes('formato=CSV') && r.detalle_tecnico?.includes(`periodo=${D_EMPTY1}..${D_EMPTY2}`)
+    );
+    expect(anonLog, 'Falta traza operativa 180d para reporte anónimo').toBeTruthy();
+    expect(anonLog.categoria_retencion).toBe('operativo_comercial');
+    expect(anonLog.ip).toBeNull();
+    expect(anonLog.detalle_tecnico).toContain('datos_personales=no');
+
+    await uiLogin(page, ACTORS.SA);
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await page.goto('/logs-acceso');
+    const rowAnonDom = page
+      .locator('tbody tr', { hasText: 'reporte_exportado' })
+      .filter({ hasText: `periodo=${D_EMPTY1}..${D_EMPTY2}` })
+      .first();
+    await expect(rowAnonDom).toBeVisible();
+    await expect(rowAnonDom).toContainText('Operativo · 180 días');
+    await expect(rowAnonDom.locator('td').nth(6)).toHaveText('—');
   });
 });

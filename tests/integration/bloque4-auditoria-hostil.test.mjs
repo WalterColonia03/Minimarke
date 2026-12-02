@@ -732,4 +732,158 @@ describe('[BLOQUE-4] Auditoría DEC-LOG-01 (Opción D Art. 46.3), dinero confirm
     }
     expect(await Usuario.count()).toBeGreaterThanOrEqual(5);
   });
+
+  // ─── T5: Auditoría obligatoria de exportaciones PDF/CSV (Art. 46.3 vs 180d) ───
+  it('[T5][DEC-LOG-01][Art.46.3] POST /api/logs-acceso/exportacion clasifica PDF/CSV con datos personales (>=2a + IP + periodo sin PII) vs anónimo (180d + ip=null)', async () => {
+    const sa = await loginAs(app, 'CTA-SA');
+    const ger = await loginAs(app, 'CTA-GER');
+
+    const d1 = '2026-11-30';
+    const d2 = '2026-12-01';
+    const dAnon1 = '2025-02-01';
+    const dAnon2 = '2025-02-02';
+
+    // 1. Exportación PDF y CSV CON datos personales (ej. cajero identificable en Reportes)
+    const expPdfPii = await request(app)
+      .post('/api/logs-acceso/exportacion')
+      .set('Authorization', `Bearer ${ger.token}`)
+      .send({
+        formato: 'PDF',
+        modulo: 'Reportes',
+        filtro_desde: d1,
+        filtro_hasta: d2,
+        incluye_datos_personales: true,
+      });
+    expect(expPdfPii.status).toBe(201);
+    expect(expPdfPii.body.accion).toBe('datos_personales_exportacion');
+    expect(expPdfPii.body.categoria_retencion).toBe('datos_personales_art46_3');
+
+    const expCsvPii = await request(app)
+      .post('/api/logs-acceso/exportacion')
+      .set('Authorization', `Bearer ${ger.token}`)
+      .send({
+        formato: 'CSV',
+        modulo: 'Reportes',
+        filtro_desde: d1,
+        filtro_hasta: d2,
+        incluye_datos_personales: true,
+      });
+    expect(expCsvPii.status).toBe(201);
+    expect(expCsvPii.body.accion).toBe('datos_personales_exportacion');
+    expect(expCsvPii.body.categoria_retencion).toBe('datos_personales_art46_3');
+
+    // 2. Exportación anónima (incluye_datos_personales: false) con rango y sin filtro
+    const expCsvAnon = await request(app)
+      .post('/api/logs-acceso/exportacion')
+      .set('Authorization', `Bearer ${ger.token}`)
+      .send({
+        formato: 'CSV',
+        modulo: 'Reportes',
+        filtro_desde: dAnon1,
+        filtro_hasta: dAnon2,
+        incluye_datos_personales: false,
+      });
+    expect(expCsvAnon.status).toBe(201);
+    expect(expCsvAnon.body.accion).toBe('reporte_exportado');
+    expect(expCsvAnon.body.categoria_retencion).toBe('operativo_comercial');
+
+    const expPdfTodo = await request(app)
+      .post('/api/logs-acceso/exportacion')
+      .set('Authorization', `Bearer ${ger.token}`)
+      .send({
+        formato: 'PDF',
+        modulo: 'Reportes',
+        incluye_datos_personales: false,
+      });
+    expect(expPdfTodo.status).toBe(201);
+    expect(expPdfTodo.body.accion).toBe('reporte_exportado');
+    expect(expPdfTodo.body.categoria_retencion).toBe('operativo_comercial');
+
+    // 3. Validaciones de entrada (fechas invertidas y tipo inválido -> 400)
+    const badRange = await request(app)
+      .post('/api/logs-acceso/exportacion')
+      .set('Authorization', `Bearer ${ger.token}`)
+      .send({
+        formato: 'PDF',
+        modulo: 'Reportes',
+        filtro_desde: d2,
+        filtro_hasta: d1,
+        incluye_datos_personales: true,
+      });
+    expect(badRange.status).toBe(400);
+
+    const badBool = await request(app)
+      .post('/api/logs-acceso/exportacion')
+      .set('Authorization', `Bearer ${ger.token}`)
+      .send({
+        formato: 'PDF',
+        modulo: 'Reportes',
+        incluye_datos_personales: 'si',
+      });
+    expect(badBool.status).toBe(400);
+
+    // 4. Verificar filas persistidas en PostgreSQL + consulta inmediata por SuperAdmin
+    const DIA_MS = 24 * 60 * 60 * 1000;
+    for (const { id, formato } of [
+      { id: expPdfPii.body.id, formato: 'PDF' },
+      { id: expCsvPii.body.id, formato: 'CSV' },
+    ]) {
+      const row = await LogAcceso.findByPk(id, { raw: true });
+      expect(row).toBeTruthy();
+      expect(row.accion).toBe('datos_personales_exportacion');
+      expect(row.categoria_retencion).toBe('datos_personales_art46_3');
+      expect(row.entidad).toBe('Reporte');
+      expect(row.resultado).toBe('exito');
+      expect(row.usuario_id).toBe(ger.usuario.id);
+      expect(row.ip, `Expected IP on ${formato} Art. 46.3 export`).toBeTruthy();
+      const diffMs = new Date(row.retener_hasta).getTime() - new Date(row.fecha_hora).getTime();
+      expect(diffMs).toBeGreaterThanOrEqual(730 * DIA_MS);
+      expect(row.detalle_tecnico).toContain(`formato=${formato}`);
+      expect(row.detalle_tecnico).toContain('modulo=Reportes');
+      expect(row.detalle_tecnico).toContain(`periodo=${d1}..${d2}`);
+      expect(row.detalle_tecnico).toContain('datos_personales=si');
+      expect(row.detalle_tecnico).not.toMatch(/vendedor|dni|ruc|@/i);
+    }
+
+    const rowAnon = await LogAcceso.findByPk(expCsvAnon.body.id, { raw: true });
+    expect(rowAnon).toBeTruthy();
+    expect(rowAnon.accion).toBe('reporte_exportado');
+    expect(rowAnon.categoria_retencion).toBe('operativo_comercial');
+    expect(rowAnon.ip).toBeNull();
+    const diffAnonMs = new Date(rowAnon.retener_hasta).getTime() - new Date(rowAnon.fecha_hora).getTime();
+    expect(diffAnonMs).toBe(180 * DIA_MS);
+    expect(rowAnon.detalle_tecnico).toContain('formato=CSV');
+    expect(rowAnon.detalle_tecnico).toContain('modulo=Reportes');
+    expect(rowAnon.detalle_tecnico).toContain(`periodo=${dAnon1}..${dAnon2}`);
+    expect(rowAnon.detalle_tecnico).toContain('datos_personales=no');
+
+    const rowTodo = await LogAcceso.findByPk(expPdfTodo.body.id, { raw: true });
+    expect(rowTodo.ip).toBeNull();
+    expect(rowTodo.detalle_tecnico).toContain('periodo=todo_historial');
+    expect(rowTodo.detalle_tecnico).toContain('datos_personales=no');
+
+    // Consulta inmediata por SuperAdmin vía GET /api/logs-acceso
+    const saListPii = await request(app)
+      .get('/api/logs-acceso?accion=datos_personales_exportacion')
+      .set('Authorization', `Bearer ${sa.token}`);
+    expect(saListPii.status).toBe(200);
+    const detallesPii = saListPii.body.data.map((r) => r.detalle_tecnico);
+    expect(detallesPii.some((d) => d.includes('formato=PDF') && d.includes(`periodo=${d1}..${d2}`))).toBe(true);
+    expect(detallesPii.some((d) => d.includes('formato=CSV') && d.includes(`periodo=${d1}..${d2}`))).toBe(true);
+    for (const r of saListPii.body.data) {
+      expect(r.usuario?.nombre).toBe('UAT Gerente');
+      expect(r.usuario?.email).toBeUndefined();
+      expect(r.ip).toBeTruthy();
+    }
+
+    const saListOp = await request(app)
+      .get('/api/logs-acceso?accion=reporte_exportado')
+      .set('Authorization', `Bearer ${sa.token}`);
+    expect(saListOp.status).toBe(200);
+    expect(
+      saListOp.body.data.some(
+        (r) => r.ip === null && r.detalle_tecnico.includes(`periodo=${dAnon1}..${dAnon2}`)
+      )
+    ).toBe(true);
+  });
 });

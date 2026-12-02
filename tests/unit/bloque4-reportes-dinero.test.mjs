@@ -35,9 +35,16 @@ import {
   construirCsvReportes,
   construirEtiquetaPeriodo,
   generarDocumentoPdfReportes,
+  reporteIncluyeDatosPersonales,
+  mensajeErrorAuditoriaExportacion,
   registrarAuditoriaExportacion,
+  ejecutarExportacionAuditada,
   sanitizarTextoPdf,
 } from '../../client/src/modules/reportes/ReportesPage.jsx';
+import {
+  extraerFilasTextoPdf,
+  verificarFilasPdfDinero,
+} from '../helpers/pdf-rows.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..', '..');
@@ -416,6 +423,27 @@ describe('[Bloque 4][Criterio 4] generarDocumentoPdfReportes — PDF real jsPDF 
     expect(texto).toContain('Stock Crítico (umbral global: 5)');
     expect(texto).toContain('Leche Fresca');
 
+    // Verificación estricta POR FILA VISUAL del PDF S/ 25 pendiente (Yape sin conciliar)
+    const filasPendiente = extraerFilasTextoPdf(Buffer.from(docPendiente.output('arraybuffer')));
+    const resumenFilasPendiente = verificarFilasPdfDinero(filasPendiente, {
+      ventasRegistradas: 'S/ 25.00',
+      cobroConfirmado: 'S/ 0.00',
+      pendienteVerificar: 'S/ 25.00',
+      cantidadVentas: 1,
+    });
+    expect(resumenFilasPendiente.filaCobroConfirmado).toContain('S/ 0.00');
+    expect(resumenFilasPendiente.filaPendienteVerificar).toContain('S/ 25.00');
+
+    // Prueba de mutación / intercambio (swap-proof): si se esperan montos intercambiados, DEBE FALLAR
+    expect(() =>
+      verificarFilasPdfDinero(filasPendiente, {
+        ventasRegistradas: 'S/ 25.00',
+        cobroConfirmado: 'S/ 25.00',
+        pendienteVerificar: 'S/ 0.00',
+        cantidadVentas: 1,
+      })
+    ).toThrow(/Cobro confirmado/i);
+
     // Verifica transición tras conciliar S/ 25 + período "Todo el historial" sin fechas aplicadas
     const docConciliado = generarDocumentoPdfReportes({
       nombreEmpresa: 'Bodega El Sol SAC',
@@ -442,12 +470,147 @@ describe('[Bloque 4][Criterio 4] generarDocumentoPdfReportes — PDF real jsPDF 
     expect(textoConc).toContain('Pendiente de verificar (Yape declarado)\n0\nS/ 0.00');
     expect(textoConc).not.toMatch(/Entr[óo]/i);
     expect(construirEtiquetaPeriodo({ desde: '', hasta: '' }, '2026-06-16')).toContain('Todo el historial');
+
+    // Verificación estricta POR FILA VISUAL del PDF S/ 25 conciliado + prueba swap-proof
+    const filasConciliado = extraerFilasTextoPdf(Buffer.from(docConciliado.output('arraybuffer')));
+    const resumenFilasConciliado = verificarFilasPdfDinero(filasConciliado, {
+      ventasRegistradas: 'S/ 25.00',
+      cobroConfirmado: 'S/ 25.00',
+      pendienteVerificar: 'S/ 0.00',
+      cantidadVentas: 1,
+    });
+    expect(resumenFilasConciliado.filaCobroConfirmado).toContain('S/ 25.00');
+    expect(resumenFilasConciliado.filaPendienteVerificar).toContain('S/ 0.00');
+
+    expect(() =>
+      verificarFilasPdfDinero(filasConciliado, {
+        ventasRegistradas: 'S/ 25.00',
+        cobroConfirmado: 'S/ 0.00',
+        pendienteVerificar: 'S/ 25.00',
+        cantidadVentas: 1,
+      })
+    ).toThrow(/Cobro confirmado/i);
+
+    // Mutación directa sobre la fila de Pendiente de verificar -> también DEBE FALLAR
+    const filasMutadasPendiente = filasConciliado.map((f) =>
+      f.startsWith('Pendiente de verificar') ? 'Pendiente de verificar (Yape declarado) | 1 | S/ 25.00' : f
+    );
+    expect(() =>
+      verificarFilasPdfDinero(filasMutadasPendiente, {
+        ventasRegistradas: 'S/ 25.00',
+        cobroConfirmado: 'S/ 25.00',
+        pendienteVerificar: 'S/ 0.00',
+        cantidadVentas: 1,
+      })
+    ).toThrow(/Pendiente de verificar/i);
   });
 
-  it('registrarAuditoriaExportacion envía payload exacto con filtroAplicado para PDF/CSV y nunca lanza si falla', async () => {
-    const postOk = vi.fn().mockResolvedValue({ status: 201 });
-    registrarAuditoriaExportacion('PDF', { desde: '2026-06-15', hasta: '2026-06-16' }, { post: postOk });
-    registrarAuditoriaExportacion('CSV', { desde: '', hasta: '' }, { post: postOk });
+  it('extraerFilasTextoPdf descomprime streams /FlateDecode reales y detecta montos intercambiados por fila', () => {
+    const { RealJsPDF, realAutoTable } = cargarJsPdfReal();
+    class CompressedJsPDF extends RealJsPDF {
+      constructor(opts = {}) {
+        super({ ...opts, compress: true });
+      }
+    }
+
+    const docFlate = generarDocumentoPdfReportes({
+      nombreEmpresa: 'Minimarket FlateDecode SAC',
+      filtroAplicado: { desde: '2026-06-15', hasta: '2026-06-15' },
+      hoyIso: '2026-06-15',
+      ahora: new Date('2026-06-15T18:00:00Z'),
+      resumen: {
+        total_ventas: 1,
+        monto_total: 25,
+        promedio_venta: 25,
+        efectivo_total: 0,
+        cantidad_efectivo: 0,
+        yape_conciliado: 0,
+        cantidad_yape_conciliado: 0,
+        yape_pendiente: 25,
+        cantidad_yape_pendiente: 1,
+      },
+      jsPDFClass: CompressedJsPDF,
+      autoTableFn: realAutoTable,
+    });
+
+    const bufFlate = Buffer.from(docFlate.output('arraybuffer'));
+    expect(bufFlate.toString('latin1')).toContain('/FlateDecode');
+
+    const filasFlate = extraerFilasTextoPdf(bufFlate);
+    expect(filasFlate.some((f) => f.includes('Minimarket FlateDecode SAC'))).toBe(true);
+    verificarFilasPdfDinero(filasFlate, {
+      ventasRegistradas: 'S/ 25.00',
+      cobroConfirmado: 'S/ 0.00',
+      pendienteVerificar: 'S/ 25.00',
+      cantidadVentas: 1,
+    });
+    expect(() =>
+      verificarFilasPdfDinero(filasFlate, {
+        ventasRegistradas: 'S/ 25.00',
+        cobroConfirmado: 'S/ 25.00',
+        pendienteVerificar: 'S/ 0.00',
+        cantidadVentas: 1,
+      })
+    ).toThrow(/Cobro confirmado/i);
+  });
+
+  it('reporteIncluyeDatosPersonales clasifica correctamente reportes con cajeros/personas vs anónimos', () => {
+    // Con cajero identificable -> true (Art. 46.3)
+    expect(
+      reporteIncluyeDatosPersonales({
+        conciliacionTurnos: [
+          { turno_id: 1, cajero: { id: 2, nombre: 'Lucía Paredes', rol: 'Vendedor' } },
+        ],
+      })
+    ).toBe(true);
+    expect(
+      reporteIncluyeDatosPersonales({
+        conciliacionTurnos: [{ turno_id: 2, cajero_nombre: 'Carlos Soto' }],
+      })
+    ).toBe(true);
+    expect(
+      reporteIncluyeDatosPersonales({
+        conciliacionTurnos: [{ turno_id: 3, usuario_id: 7 }],
+      })
+    ).toBe(true);
+    expect(
+      reporteIncluyeDatosPersonales({
+        conciliacionTurnos: [],
+        clientes: [{ id: 10, nombre: 'Cliente Prueba' }],
+      })
+    ).toBe(true);
+
+    // Reporte genuinamente anónimo (sin turnos/cajeros ni personas) -> false
+    expect(
+      reporteIncluyeDatosPersonales({
+        resumen: { total_ventas: 0, monto_total: 0 },
+        ventasPorDia: [],
+        metodoPago: [],
+        conciliacionTurnos: [],
+        productosTop: [{ producto_id: 1, nombre: 'Arroz 1kg', total_vendido: 3 }],
+        stockCritico: [],
+      })
+    ).toBe(false);
+    expect(
+      reporteIncluyeDatosPersonales({
+        conciliacionTurnos: [{ turno_id: 9, cajero: { nombre: '   ', rol: 'Vendedor' } }],
+      })
+    ).toBe(false);
+    expect(reporteIncluyeDatosPersonales(null)).toBe(false);
+  });
+
+  it('registrarAuditoriaExportacion y ejecutarExportacionAuditada operan fail-closed (auditan ANTES de descargar y bloquean en 503)', async () => {
+    const postOk = vi.fn().mockResolvedValue({ status: 201, data: { id: 1 } });
+    await registrarAuditoriaExportacion(
+      'PDF',
+      { desde: '2026-06-15', hasta: '2026-06-16' },
+      { incluyeDatosPersonales: true, apiClient: { post: postOk } }
+    );
+    await registrarAuditoriaExportacion(
+      'CSV',
+      { desde: '', hasta: '' },
+      { incluyeDatosPersonales: false, apiClient: { post: postOk } }
+    );
 
     expect(postOk).toHaveBeenCalledTimes(2);
     expect(postOk).toHaveBeenNthCalledWith(1, '/logs-acceso/exportacion', {
@@ -455,7 +618,7 @@ describe('[Bloque 4][Criterio 4] generarDocumentoPdfReportes — PDF real jsPDF 
       modulo: 'Reportes',
       filtro_desde: '2026-06-15',
       filtro_hasta: '2026-06-16',
-      incluye_datos_personales: false,
+      incluye_datos_personales: true,
     });
     expect(postOk).toHaveBeenNthCalledWith(2, '/logs-acceso/exportacion', {
       formato: 'CSV',
@@ -465,50 +628,125 @@ describe('[Bloque 4][Criterio 4] generarDocumentoPdfReportes — PDF real jsPDF 
       incluye_datos_personales: false,
     });
 
-    // No bloqueante cuando el endpoint rechaza
-    const postFail = vi.fn().mockRejectedValue(new Error('503 temporary'));
-    expect(() =>
-      registrarAuditoriaExportacion('PDF', { desde: '2026-06-15', hasta: '2026-06-16' }, { post: postFail })
-    ).not.toThrow();
-    await Promise.resolve();
+    // Propagación de fallo (nunca silencia 503)
+    const post503 = vi.fn().mockRejectedValue(Object.assign(new Error('Service Unavailable'), { response: { status: 503 } }));
+    await expect(
+      registrarAuditoriaExportacion(
+        'PDF',
+        { desde: '2026-06-15', hasta: '2026-06-16' },
+        { incluyeDatosPersonales: true, apiClient: { post: post503 } }
+      )
+    ).rejects.toThrow('Service Unavailable');
+
+    // Orden estricto: auditoría se completa ANTES de disparar doc.save / a.click
+    const secuencia = [];
+    const postOrden = vi.fn().mockImplementation(async () => {
+      secuencia.push('audit');
+      return { status: 201 };
+    });
+    const descargarOk = vi.fn().mockImplementation(() => {
+      secuencia.push('download');
+    });
+    const snapshotConCajero = {
+      filtroAplicado: { desde: '2026-06-15', hasta: '2026-06-16' },
+      conciliacionTurnos: [{ turno_id: 1, cajero: { id: 4, nombre: 'Rosa Quispe', rol: 'Vendedor' } }],
+    };
+
+    const resOk = await ejecutarExportacionAuditada({
+      formato: 'PDF',
+      snapshot: snapshotConCajero,
+      construirArtefacto: () => 'FAKE_PDF_DOC',
+      ejecutarDescarga: descargarOk,
+      apiClient: { post: postOrden },
+    });
+    expect(resOk.incluyeDatosPersonales).toBe(true);
+    expect(secuencia).toEqual(['audit', 'download']);
+    expect(postOrden).toHaveBeenCalledWith('/logs-acceso/exportacion', {
+      formato: 'PDF',
+      modulo: 'Reportes',
+      filtro_desde: '2026-06-15',
+      filtro_hasta: '2026-06-16',
+      incluye_datos_personales: true,
+    });
+
+    // Fallo 503 con datos personales -> ABORTA descarga (0 invocaciones) y expone aviso Art. 46.3
+    const descargarBloqueadaPii = vi.fn();
+    await expect(
+      ejecutarExportacionAuditada({
+        formato: 'PDF',
+        snapshot: snapshotConCajero,
+        construirArtefacto: () => 'FAKE_PDF_DOC',
+        ejecutarDescarga: descargarBloqueadaPii,
+        apiClient: { post: post503 },
+      })
+    ).rejects.toMatchObject({
+      codigo: 'AUDITORIA_NO_DISPONIBLE',
+      incluyeDatosPersonales: true,
+      message: mensajeErrorAuditoriaExportacion(true),
+    });
+    expect(descargarBloqueadaPii).not.toHaveBeenCalled();
+
+    // Fallo 503 con reporte anónimo -> también bloquea limpiamente sin tragar el error
+    const descargarBloqueadaAnon = vi.fn();
+    await expect(
+      ejecutarExportacionAuditada({
+        formato: 'CSV',
+        snapshot: { filtroAplicado: { desde: '', hasta: '' }, conciliacionTurnos: [] },
+        construirArtefacto: () => 'FAKE_CSV',
+        ejecutarDescarga: descargarBloqueadaAnon,
+        apiClient: { post: post503 },
+      })
+    ).rejects.toMatchObject({
+      codigo: 'AUDITORIA_NO_DISPONIBLE',
+      incluyeDatosPersonales: false,
+      message: mensajeErrorAuditoriaExportacion(false),
+    });
+    expect(descargarBloqueadaAnon).not.toHaveBeenCalled();
   });
 });
 
-describe('[Bloque 4] Verificación estática de ReportesPage.jsx (cero "Entró", filtroAplicado exclusivo y auditoría)', () => {
+describe('[Bloque 4] Verificación estática de ReportesPage.jsx (cero "Entró", filtroAplicado exclusivo y auditoría fail-closed)', () => {
   const src = fs.readFileSync(
     path.join(repoRoot, 'client', 'src', 'modules', 'reportes', 'ReportesPage.jsx'),
     'utf8'
   );
 
-  it('elimina por completo "Entró: Yape pendiente" y cualquier etiqueta "Entró" en pantalla, PDF y CSV', () => {
+  it('elimina por completo "Entró: Yape pendiente", cualquier etiqueta "Entró" y el .catch(() => {}) silencioso', () => {
     expect(src).not.toMatch(/Entr[óo]:/i);
     expect(src).not.toMatch(/Qué dinero entr[óo]/i);
     expect(src).not.toMatch(/S\.\//);
     expect(src).not.toMatch(/S\/\./);
+    expect(src).not.toMatch(/\.catch\(\s*\(\)\s*=>\s*\{\s*\}\s*\)/);
   });
 
-  it('generarPDF y exportarCSV leen solo de datosRef.current (filtroAplicado) y disparan auditoría de exportación', () => {
+  it('generarPDF y exportarCSV son async, usan exportandoRef, leen solo datosRef.current y auditan ANTES de descargar', () => {
     const matchPdf = src.match(/const generarPDF = async \(\) => \{[\s\S]*?\n  \};/);
-    const matchCsv = src.match(/const exportarCSV = \(\) => \{[\s\S]*?\n  \};/);
+    const matchCsv = src.match(/const exportarCSV = async \(\) => \{[\s\S]*?\n  \};/);
 
     expect(matchPdf).toBeTruthy();
     expect(matchCsv).toBeTruthy();
 
+    expect(matchPdf[0]).toContain('exportandoRef.current');
     expect(matchPdf[0]).toContain('datosRef.current');
-    expect(matchPdf[0]).toContain('d.filtroAplicado');
+    expect(matchPdf[0]).toContain('snap.filtroAplicado');
     expect(matchPdf[0]).not.toContain('fechaInicio');
     expect(matchPdf[0]).not.toContain('fechaHasta');
-    expect(matchPdf[0]).toContain("registrarAuditoriaExportacion('PDF', d.filtroAplicado)");
+    expect(matchPdf[0]).toContain('await ejecutarExportacionAuditada(');
+    expect(matchPdf[0]).toContain("formato: 'PDF'");
 
+    expect(matchCsv[0]).toContain('exportandoRef.current');
     expect(matchCsv[0]).toContain('datosRef.current');
-    expect(matchCsv[0]).toContain('d.filtroAplicado');
+    expect(matchCsv[0]).toContain('snap.filtroAplicado');
     expect(matchCsv[0]).not.toContain('fechaInicio');
     expect(matchCsv[0]).not.toContain('fechaHasta');
-    expect(matchCsv[0]).toContain("registrarAuditoriaExportacion('CSV', d.filtroAplicado)");
+    expect(matchCsv[0]).toContain('await ejecutarExportacionAuditada(');
+    expect(matchCsv[0]).toContain("formato: 'CSV'");
   });
 
-  it('muestra aviso visual cuando el filtro fue modificado sin aplicar sin deshabilitar las exportaciones', () => {
+  it('muestra aviso visual cuando el filtro fue modificado sin aplicar y banner honesto con Reintentar en fallo de auditoría', () => {
     expect(src).toContain('Filtro modificado sin aplicar — las exportaciones usarán el período consultado');
     expect(src).toMatch(/exportarDeshabilitado\s*=\s*generando \|\| loading \|\| refreshing \|\| Boolean\(error\)/);
+    expect(src).toContain('Art. 46.3');
+    expect(src).toContain('errorExportacion');
   });
 });

@@ -314,6 +314,18 @@ describe('[Bloque4][DEC-LOG-01] Política estricta de IP justificada y scrubber 
     expect(auditoria.sanitizarDetalleAuditoria('metodo_devolucion=Efectivo')).toBe('metodo_devolucion=Efectivo');
     expect(auditoria.sanitizarDetalleAuditoria('motivo_bloqueo=5_intentos')).toBe('motivo_bloqueo=5_intentos');
     expect(auditoria.sanitizarDetalleAuditoria('formato=PDF registros=3')).toBe('formato=PDF registros=3');
+    expect(
+      auditoria.sanitizarDetalleAuditoria({
+        formato: 'PDF',
+        modulo: 'Reportes',
+        periodo: '2026-06-15..2026-06-16',
+        datos_personales: 'si',
+      })
+    ).toBe('formato=PDF modulo=Reportes periodo=2026-06-15..2026-06-16 datos_personales=si');
+    // PII contrabandeado en periodo/datos_personales -> rechazado
+    expect(auditoria.sanitizarDetalleAuditoria('periodo=45678912')).toBeNull();
+    expect(auditoria.sanitizarDetalleAuditoria('periodo=persona@correo.pe')).toBeNull();
+    expect(auditoria.sanitizarDetalleAuditoria('datos_personales=20100047218')).toBeNull();
     expect(auditoria.sanitizarDetalleAuditoria('campo=email accion=actualizar')).toBe('campo=email accion=actualizar');
     expect(
       auditoria.sanitizarDetalleAuditoria({
@@ -511,9 +523,9 @@ describe('[Bloque4][DEC-LOG-01] Control de acceso exclusivo SuperAdmin, depuraci
     expect(rPurgeProd.status).toBe(400);
   });
 
-  it('POST /api/logs-acceso/exportacion clasifica reporte_exportado (ip=null) vs datos_personales_exportacion (con IP) y aplica RBAC', async () => {
+  it('POST /api/logs-acceso/exportacion clasifica reporte_exportado (ip=null) vs datos_personales_exportacion (con IP), registra periodo limpio, aplica RBAC y responde 503 fail-closed en error de BD', async () => {
     const creados = [];
-    vi.spyOn(models.LogAcceso, 'create').mockImplementation(async (data) => {
+    const createSpy = vi.spyOn(models.LogAcceso, 'create').mockImplementation(async (data) => {
       const row = { id: creados.length + 1, ...data };
       creados.push(row);
       return row;
@@ -526,7 +538,7 @@ describe('[Bloque4][DEC-LOG-01] Control de acceso exclusivo SuperAdmin, depuraci
       .send({ formato: 'PDF', modulo: 'Reportes', incluye_datos_personales: false });
     expect(rAlm.status).toBe(403);
 
-    // Gerente exporta Reportes sin datos personales -> 201, reporte_exportado, operativo_comercial, ip = null
+    // Gerente exporta Reportes anónimo (sin datos personales) con rango -> 201, reporte_exportado, operativo_comercial (180d), ip = null
     const rRep = await request(app)
       .post('/api/logs-acceso/exportacion')
       .set('Authorization', `Bearer ${tokenDe(3)}`)
@@ -540,12 +552,45 @@ describe('[Bloque4][DEC-LOG-01] Control de acceso exclusivo SuperAdmin, depuraci
       });
     expect(rRep.status).toBe(201);
     expect(rRep.body.accion).toBe('reporte_exportado');
+    expect(rRep.body.entidad).toBe('Reporte');
     expect(rRep.body.categoria_retencion).toBe(auditoria.CATEGORIA_OPERATIVO);
     expect(creados[0].ip).toBeNull();
-    expect(creados[0].detalle_tecnico).toContain('formato=CSV');
-    expect(creados[0].detalle_tecnico).toContain('filtro_desde=2026-06-15');
+    expect(creados[0].usuario_id).toBe(3);
+    expect(creados[0].resultado).toBe('exito');
+    expect(creados[0].detalle_tecnico).toBe(
+      'formato=CSV modulo=Reportes periodo=2026-06-15..2026-06-16 datos_personales=no'
+    );
+    expect((creados[0].retener_hasta.getTime() - creados[0].fecha_hora.getTime()) / MS_DIA).toBe(180);
 
-    // Vendedor imprime comprobante con datos personales -> 201, datos_personales_exportacion, Art. 46.3, con IP
+    // Gerente exporta Reportes PDF CON datos personales (cajeros) + campos PII hostiles en body -> Art. 46.3 (>= 2 años), CON IP, cero PII en detalle
+    const rRepPii = await request(app)
+      .post('/api/logs-acceso/exportacion')
+      .set('Authorization', `Bearer ${tokenDe(3)}`)
+      .set('X-Forwarded-For', '190.1.2.9')
+      .send({
+        formato: 'PDF',
+        modulo: 'Reportes',
+        filtro_desde: '2026-06-15',
+        filtro_hasta: '2026-06-16',
+        incluye_datos_personales: true,
+        cajero: 'Rosa Quispe',
+        dni: '45678912',
+        email: 'rosa@test.pe',
+      });
+    expect(rRepPii.status).toBe(201);
+    expect(rRepPii.body.accion).toBe('datos_personales_exportacion');
+    expect(rRepPii.body.entidad).toBe('Reporte');
+    expect(rRepPii.body.categoria_retencion).toBe(auditoria.CATEGORIA_ART46_3);
+    expect(creados[1].ip).toBe('190.1.2.9');
+    expect(creados[1].detalle_tecnico).toBe(
+      'formato=PDF modulo=Reportes periodo=2026-06-15..2026-06-16 datos_personales=si'
+    );
+    expect((creados[1].retener_hasta.getTime() - creados[1].fecha_hora.getTime()) / MS_DIA).toBeGreaterThanOrEqual(730);
+    expect(JSON.stringify(creados[1])).not.toContain('Rosa Quispe');
+    expect(JSON.stringify(creados[1])).not.toContain('45678912');
+    expect(JSON.stringify(creados[1])).not.toContain('rosa@test.pe');
+
+    // Vendedor imprime comprobante sin filtro de fechas -> periodo=todo_historial, datos_personales_exportacion, Art. 46.3, con IP
     const rPii = await request(app)
       .post('/api/logs-acceso/exportacion')
       .set('Authorization', `Bearer ${tokenDe(5)}`)
@@ -558,9 +603,13 @@ describe('[Bloque4][DEC-LOG-01] Control de acceso exclusivo SuperAdmin, depuraci
       });
     expect(rPii.status).toBe(201);
     expect(rPii.body.accion).toBe('datos_personales_exportacion');
+    expect(rPii.body.entidad).toBe('Venta');
     expect(rPii.body.categoria_retencion).toBe(auditoria.CATEGORIA_ART46_3);
-    expect(creados[1].ip).toBe('190.1.2.4');
-    expect(creados[1].registro_id).toBe('42');
+    expect(creados[2].ip).toBe('190.1.2.4');
+    expect(creados[2].registro_id).toBe('42');
+    expect(creados[2].detalle_tecnico).toBe(
+      'formato=PDF modulo=Ventas periodo=todo_historial datos_personales=si'
+    );
 
     // Validaciones 400
     const rBadFormato = await request(app)
@@ -574,6 +623,44 @@ describe('[Bloque4][DEC-LOG-01] Control de acceso exclusivo SuperAdmin, depuraci
       .set('Authorization', `Bearer ${tokenDe(2)}`)
       .send({ formato: 'PDF', modulo: 'Clientes', registro_id: '20100047218' });
     expect(rBadRegistro.status).toBe(400);
+
+    const rBadFecha = await request(app)
+      .post('/api/logs-acceso/exportacion')
+      .set('Authorization', `Bearer ${tokenDe(2)}`)
+      .send({ formato: 'PDF', modulo: 'Reportes', filtro_desde: '2026-02-30' });
+    expect(rBadFecha.status).toBe(400);
+
+    // Fail-closed 503 cuando PostgreSQL/LogAcceso.create falla al persistir la traza
+    createSpy.mockRejectedValueOnce(new Error('ECONNREFUSED PG'));
+    const r503Err = await request(app)
+      .post('/api/logs-acceso/exportacion')
+      .set('Authorization', `Bearer ${tokenDe(3)}`)
+      .send({
+        formato: 'PDF',
+        modulo: 'Reportes',
+        filtro_desde: '2026-06-15',
+        filtro_hasta: '2026-06-16',
+        incluye_datos_personales: true,
+      });
+    expect(r503Err.status).toBe(503);
+    expect(r503Err.body).toEqual({
+      mensaje: 'Servicio de auditoría temporalmente no disponible.',
+    });
+
+    // Fail-closed 503 cuando LogAcceso.create resuelve sin confirmar id
+    createSpy.mockResolvedValueOnce(null);
+    const r503Null = await request(app)
+      .post('/api/logs-acceso/exportacion')
+      .set('Authorization', `Bearer ${tokenDe(3)}`)
+      .send({
+        formato: 'CSV',
+        modulo: 'Reportes',
+        incluye_datos_personales: false,
+      });
+    expect(r503Null.status).toBe(503);
+    expect(r503Null.body).toEqual({
+      mensaje: 'Servicio de auditoría temporalmente no disponible.',
+    });
   });
 
   it('migración 0006, App.jsx, MainLayout.jsx y LogsAccesoPage.jsx cumplen restricciones SuperAdmin y UX', () => {

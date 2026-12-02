@@ -171,20 +171,137 @@ function resumirDineroTurno(turno = {}) {
 }
 
 /**
- * Registra auditoría no bloqueante de exportación (PDF / CSV) usando exclusivamente
- * el período aplicado consultado. Nunca interrumpe la descarga si el endpoint falla.
+ * Determina si el snapshot del reporte a exportar contiene datos personales
+ * identificables (Ley N.° 29733 / Art. 46.3 D.S. N.° 016-2024-JUS).
+ * Retorna `true` si existe al menos una persona identificable (por ejemplo,
+ * cajero en `conciliacionTurnos` o identificadores personales explícitos en el
+ * payload). Retorna `false` únicamente cuando el reporte es genuinamente anónimo.
  */
-export function registrarAuditoriaExportacion(formato, filtroAplicado = {}, apiClient = api) {
-  if (typeof apiClient?.post !== 'function') return;
-  Promise.resolve(
-    apiClient.post('/logs-acceso/exportacion', {
-      formato,
-      modulo: 'Reportes',
-      filtro_desde: filtroAplicado?.desde || null,
-      filtro_hasta: filtroAplicado?.hasta || null,
-      incluye_datos_personales: false,
-    })
-  ).catch(() => {});
+export function reporteIncluyeDatosPersonales(datos = null) {
+  if (!datos || typeof datos !== 'object') return false;
+
+  const textoNoVacio = (v) => typeof v === 'string' && v.trim().length > 0;
+  const idValido = (v) =>
+    (typeof v === 'number' && Number.isFinite(v) && v > 0) ||
+    (typeof v === 'string' && v.trim().length > 0);
+
+  const tienePersonaEnObjeto = (obj) => {
+    if (!obj || typeof obj !== 'object') return false;
+    return Boolean(
+      textoNoVacio(obj.nombre) ||
+      textoNoVacio(obj.nombre_completo) ||
+      textoNoVacio(obj.apellidos) ||
+      textoNoVacio(obj.email) ||
+      textoNoVacio(obj.dni) ||
+      textoNoVacio(obj.numero_documento) ||
+      textoNoVacio(obj.telefono) ||
+      idValido(obj.id)
+    );
+  };
+
+  if (Array.isArray(datos.conciliacionTurnos)) {
+    const hayCajeroIdentificable = datos.conciliacionTurnos.some((t) => {
+      if (!t || typeof t !== 'object') return false;
+      return Boolean(
+        textoNoVacio(t.cajero?.nombre) ||
+        textoNoVacio(t.cajero_nombre) ||
+        textoNoVacio(t.cajero?.email) ||
+        textoNoVacio(t.cajero?.dni) ||
+        idValido(t.cajero?.id) ||
+        idValido(t.usuario_id) ||
+        idValido(t.cajero_id)
+      );
+    });
+    if (hayCajeroIdentificable) return true;
+  }
+
+  for (const listaKey of ['clientes', 'usuarios', 'personas']) {
+    if (Array.isArray(datos[listaKey]) && datos[listaKey].some(tienePersonaEnObjeto)) {
+      return true;
+    }
+  }
+
+  for (const objKey of ['cliente', 'cajero', 'usuario']) {
+    if (tienePersonaEnObjeto(datos[objKey])) {
+      return true;
+    }
+  }
+
+  for (const campoDirecto of ['dni', 'email', 'correo', 'cajero_nombre', 'cliente_nombre']) {
+    if (textoNoVacio(datos[campoDirecto])) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function mensajeErrorAuditoriaExportacion(incluyeDatosPersonales = false) {
+  if (incluyeDatosPersonales) {
+    return 'No se pudo registrar la auditoría obligatoria (Art. 46.3) por indisponibilidad temporal. La descarga con datos personales fue bloqueada para conservar su traza. Intenta nuevamente.';
+  }
+  return 'No se pudo registrar la auditoría de exportación por indisponibilidad temporal. La descarga fue bloqueada para conservar su traza. Intenta nuevamente.';
+}
+
+/**
+ * Registra la auditoría obligatoria de exportación (PDF / CSV) en el backend
+ * ANTES de liberar la descarga. Propagación estricta de fallos (fail-closed):
+ * jamás silencia errores ni indisponibilidad del servicio de auditoría.
+ */
+export async function registrarAuditoriaExportacion(
+  formato,
+  filtroAplicado = {},
+  { incluyeDatosPersonales = false, apiClient = api } = {}
+) {
+  if (typeof apiClient?.post !== 'function') {
+    throw new Error('Cliente HTTP no disponible para registrar auditoría de exportación.');
+  }
+  return apiClient.post('/logs-acceso/exportacion', {
+    formato,
+    modulo: 'Reportes',
+    filtro_desde: filtroAplicado?.desde || null,
+    filtro_hasta: filtroAplicado?.hasta || null,
+    incluye_datos_personales: Boolean(incluyeDatosPersonales),
+  });
+}
+
+/**
+ * Orquesta una exportación auditada fail-closed:
+ * 1) Construye el artefacto en memoria (sin disparar descarga).
+ * 2) Registra la auditoría en backend clasificando datos personales del snapshot exacto.
+ * 3) Solo si el registro de auditoría persiste con éxito, libera la descarga.
+ *    Si el endpoint de auditoría falla (ej. 503/500/red), ABORTA sin descargar.
+ */
+export async function ejecutarExportacionAuditada({
+  formato,
+  snapshot,
+  construirArtefacto,
+  ejecutarDescarga,
+  apiClient = api,
+}) {
+  if (!snapshot) {
+    throw new Error(`No hay datos cargados para exportar ${formato}`);
+  }
+
+  const incluyeDatosPersonales = reporteIncluyeDatosPersonales(snapshot);
+  const artefacto = construirArtefacto(snapshot);
+
+  let respuestaAuditoria;
+  try {
+    respuestaAuditoria = await registrarAuditoriaExportacion(formato, snapshot.filtroAplicado, {
+      incluyeDatosPersonales,
+      apiClient,
+    });
+  } catch (cause) {
+    const err = new Error(mensajeErrorAuditoriaExportacion(incluyeDatosPersonales));
+    err.codigo = 'AUDITORIA_NO_DISPONIBLE';
+    err.incluyeDatosPersonales = incluyeDatosPersonales;
+    err.cause = cause;
+    throw err;
+  }
+
+  ejecutarDescarga(artefacto);
+  return { incluyeDatosPersonales, auditoria: respuestaAuditoria };
 }
 
 function escaparCeldaCsv(valor) {
@@ -502,6 +619,11 @@ export function generarDocumentoPdfReportes({
     theme: 'striped',
     headStyles: { fillColor: [99, 102, 241] },
     styles: { fontSize: 8.5 },
+    columnStyles: {
+      0: { cellWidth: 'auto' },
+      1: { halign: 'center', cellWidth: 24 },
+      2: { halign: 'right', cellWidth: 34 },
+    },
     margin: { left: 14, right: 14 },
     didParseCell: (data) => {
       if (data.section !== 'body') return;
@@ -817,8 +939,10 @@ export default function ReportesPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
-  const [generando, setGenerando] = useState(false);
-  const [exportError, setExportError] = useState('');
+  const [exportando, setExportando] = useState(null); // null | 'PDF' | 'CSV'
+  const [errorExportacion, setErrorExportacion] = useState('');
+  const [ultimoFormatoFallido, setUltimoFormatoFallido] = useState(null);
+  const exportandoRef = useRef(false);
   const datosRef = useRef(null);
 
   const fechaHoy = fechaLocalISO(new Date());
@@ -856,7 +980,8 @@ export default function ReportesPage() {
     if (esRefresco) setRefreshing(true);
     else setLoading(true);
     setError('');
-    setExportError('');
+    setErrorExportacion('');
+    setUltimoFormatoFallido(null);
 
     try {
       const params = {};
@@ -962,82 +1087,119 @@ export default function ReportesPage() {
     cargarDatos({ esRefresco: true, desde: '', hasta: '' });
   };
 
+  const generando = exportando !== null;
   const exportarDeshabilitado = generando || loading || refreshing || Boolean(error);
 
   const generarPDF = async () => {
-    if (exportarDeshabilitado) return;
-    setGenerando(true);
-    setExportError('');
+    if (exportarDeshabilitado || exportandoRef.current) return;
+    exportandoRef.current = true;
+    setExportando('PDF');
+    setErrorExportacion('');
+    setUltimoFormatoFallido(null);
     try {
       const d = datosRef.current;
       if (!d) throw new Error('No hay datos cargados para generar el PDF');
 
       const hoy = new Date();
       const hoyIso = fechaLocalISO(hoy);
-      const doc = generarDocumentoPdfReportes({
-        nombreEmpresa: d.nombreEmpresa,
-        filtroAplicado: d.filtroAplicado,
-        resumen: d.resumen,
-        ventasPorDia: d.ventasPorDia,
-        metodoPago: d.metodoPago,
-        conciliacionTurnos: d.conciliacionTurnos,
-        productosTop: d.productosTop,
-        margenProductos: d.margenProductos,
-        mermasPorMotivo: d.mermasPorMotivo,
-        stockCritico: d.stockCritico,
-        umbralStock: d.umbral,
-        stockError: d.stockError,
-        ahora: hoy,
-        hoyIso,
+      await ejecutarExportacionAuditada({
+        formato: 'PDF',
+        snapshot: d,
+        construirArtefacto: (snap) =>
+          generarDocumentoPdfReportes({
+            nombreEmpresa: snap.nombreEmpresa,
+            filtroAplicado: snap.filtroAplicado,
+            resumen: snap.resumen,
+            ventasPorDia: snap.ventasPorDia,
+            metodoPago: snap.metodoPago,
+            conciliacionTurnos: snap.conciliacionTurnos,
+            productosTop: snap.productosTop,
+            margenProductos: snap.margenProductos,
+            mermasPorMotivo: snap.mermasPorMotivo,
+            stockCritico: snap.stockCritico,
+            umbralStock: snap.umbral,
+            stockError: snap.stockError,
+            ahora: hoy,
+            hoyIso,
+          }),
+        ejecutarDescarga: (doc) => {
+          doc.save('reporte_ventas.pdf');
+        },
       });
-
-      doc.save('reporte_ventas.pdf');
-      registrarAuditoriaExportacion('PDF', d.filtroAplicado);
     } catch (err) {
-      setExportError(err?.message ? `No se pudo generar el PDF: ${err.message}` : 'No se pudo generar el reporte PDF. Intenta nuevamente.');
+      setUltimoFormatoFallido('PDF');
+      if (err?.codigo === 'AUDITORIA_NO_DISPONIBLE') {
+        setErrorExportacion(err.message);
+      } else {
+        setErrorExportacion(
+          err?.message
+            ? `No se pudo generar el PDF: ${err.message}`
+            : 'No se pudo generar el reporte PDF. Intenta nuevamente.'
+        );
+      }
     } finally {
-      setGenerando(false);
+      exportandoRef.current = false;
+      setExportando(null);
     }
   };
 
-  const exportarCSV = () => {
-    if (exportarDeshabilitado) return;
-    setExportError('');
+  const exportarCSV = async () => {
+    if (exportarDeshabilitado || exportandoRef.current) return;
+    exportandoRef.current = true;
+    setExportando('CSV');
+    setErrorExportacion('');
+    setUltimoFormatoFallido(null);
     let url = null;
     try {
       const d = datosRef.current;
       if (!d) throw new Error('No hay datos cargados para exportar CSV');
 
       const hoyIso = fechaLocalISO(new Date());
-      const csv = construirCsvReportes({
-        nombreEmpresa: d.nombreEmpresa,
-        filtroAplicado: d.filtroAplicado,
-        resumen: d.resumen,
-        ventasPorDia: d.ventasPorDia,
-        metodoPago: d.metodoPago,
-        conciliacionTurnos: d.conciliacionTurnos,
-        productosTop: d.productosTop,
-        margenProductos: d.margenProductos,
-        mermasPorMotivo: d.mermasPorMotivo,
-        stockCritico: d.stockCritico,
-        umbralStock: d.umbral,
-        stockError: d.stockError,
-        hoyIso,
+      await ejecutarExportacionAuditada({
+        formato: 'CSV',
+        snapshot: d,
+        construirArtefacto: (snap) =>
+          construirCsvReportes({
+            nombreEmpresa: snap.nombreEmpresa,
+            filtroAplicado: snap.filtroAplicado,
+            resumen: snap.resumen,
+            ventasPorDia: snap.ventasPorDia,
+            metodoPago: snap.metodoPago,
+            conciliacionTurnos: snap.conciliacionTurnos,
+            productosTop: snap.productosTop,
+            margenProductos: snap.margenProductos,
+            mermasPorMotivo: snap.mermasPorMotivo,
+            stockCritico: snap.stockCritico,
+            umbralStock: snap.umbral,
+            stockError: snap.stockError,
+            hoyIso,
+          }),
+        ejecutarDescarga: (csv) => {
+          const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+          url = URL.createObjectURL(blob);
+          const enlace = document.createElement('a');
+          enlace.href = url;
+          enlace.download = `reporte_ventas_${hoyIso}.csv`;
+          document.body.appendChild(enlace);
+          enlace.click();
+          document.body.removeChild(enlace);
+        },
       });
-
-      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-      url = URL.createObjectURL(blob);
-      const enlace = document.createElement('a');
-      enlace.href = url;
-      enlace.download = `reporte_ventas_${hoyIso}.csv`;
-      document.body.appendChild(enlace);
-      enlace.click();
-      document.body.removeChild(enlace);
-      registrarAuditoriaExportacion('CSV', d.filtroAplicado);
     } catch (err) {
-      setExportError(err?.message ? `No se pudo exportar CSV: ${err.message}` : 'No se pudo exportar el archivo CSV.');
+      setUltimoFormatoFallido('CSV');
+      if (err?.codigo === 'AUDITORIA_NO_DISPONIBLE') {
+        setErrorExportacion(err.message);
+      } else {
+        setErrorExportacion(
+          err?.message
+            ? `No se pudo exportar CSV: ${err.message}`
+            : 'No se pudo exportar el archivo CSV.'
+        );
+      }
     } finally {
       if (url) URL.revokeObjectURL(url);
+      exportandoRef.current = false;
+      setExportando(null);
     }
   };
 
@@ -1093,8 +1255,12 @@ export default function ReportesPage() {
             disabled={exportarDeshabilitado}
             className="flex items-center gap-2 rounded-lg border border-emerald-600 bg-white px-4 py-2.5 text-sm font-medium text-emerald-700 transition-colors hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <FileSpreadsheet className="h-4 w-4" />
-            Exportar CSV (Excel)
+            {exportando === 'CSV' ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <FileSpreadsheet className="h-4 w-4" />
+            )}
+            {exportando === 'CSV' ? 'Exportando...' : 'Exportar CSV (Excel)'}
           </button>
           <button
             type="button"
@@ -1102,29 +1268,44 @@ export default function ReportesPage() {
             disabled={exportarDeshabilitado}
             className="flex items-center gap-2 rounded-lg bg-[#6366f1] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-indigo-600 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {generando ? (
+            {exportando === 'PDF' ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
               <Download className="h-4 w-4" />
             )}
-            {generando ? 'Generando...' : 'Descargar Reporte PDF'}
+            {exportando === 'PDF' ? 'Generando...' : 'Descargar Reporte PDF'}
           </button>
         </div>
       </div>
 
-      {exportError && (
-        <div role="alert" className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+      {errorExportacion && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           <div className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />
-            <span>{exportError}</span>
+            <span>{errorExportacion}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setExportError('')}
-            className="rounded-lg border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
-          >
-            Cerrar
-          </button>
+          <div className="flex items-center gap-2">
+            {ultimoFormatoFallido && (
+              <button
+                type="button"
+                onClick={ultimoFormatoFallido === 'PDF' ? generarPDF : exportarCSV}
+                disabled={exportarDeshabilitado}
+                className="rounded-lg border border-red-300 bg-white px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+              >
+                Reintentar
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setErrorExportacion('');
+                setUltimoFormatoFallido(null);
+              }}
+              className="rounded-lg border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
+            >
+              Cerrar
+            </button>
+          </div>
         </div>
       )}
 

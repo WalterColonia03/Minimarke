@@ -126,6 +126,8 @@ const CLAVES_DETALLE_PERMITIDAS = new Set([
   'estado',
   'filtro_desde',
   'filtro_hasta',
+  'periodo',
+  'datos_personales',
   'sesion_revocada',
   'incluye_datos_personales',
   'rol_nuevo',
@@ -410,6 +412,7 @@ const registrarAuditoria = async ({
   transaction = null,
   LogAccesoModel = null,
   UsuarioModel = null,
+  lanzarEnError = false,
 } = {}) => {
   try {
     const modelos = obtenerModelos();
@@ -417,6 +420,11 @@ const registrarAuditoria = async ({
     const UserModel = UsuarioModel || modelos.Usuario;
 
     if (!LogModel || typeof LogModel.create !== 'function') {
+      if (lanzarEnError) {
+        const err = new Error('Modelo LogAcceso no disponible para registrar auditoría.');
+        err.code = 'AUDIT_MODEL_UNAVAILABLE';
+        throw err;
+      }
       return null;
     }
 
@@ -507,10 +515,19 @@ const registrarAuditoria = async ({
       detalle_tecnico: detalleSanitizado,
     };
 
-    return await LogModel.create(registro, transaction ? { transaction } : undefined);
+    const creado = await LogModel.create(registro, transaction ? { transaction } : undefined);
+    if (lanzarEnError && (!creado || creado.id === undefined || creado.id === null)) {
+      const err = new Error('No se confirmó la persistencia del registro de auditoría.');
+      err.code = 'AUDIT_PERSIST_UNCONFIRMED';
+      throw err;
+    }
+    return creado;
   } catch (err) {
     if (process.env.NODE_ENV !== 'test' || Boolean(process.env.DATABASE_URL)) {
       console.error('Error registrando evento de auditoría:', err?.code || err?.name || 'AUDIT_ERROR');
+    }
+    if (lanzarEnError) {
+      throw err;
     }
     return null;
   }

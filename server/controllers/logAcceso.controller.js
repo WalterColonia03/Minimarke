@@ -370,29 +370,58 @@ const registrarExportacion = async (req, res) => {
     }
 
     const accion = incluyeDatos ? 'datos_personales_exportacion' : 'reporte_exportado';
+    let periodo = 'todo_historial';
+    if (tieneDesde && tieneHasta) {
+      periodo = `${filtro_desde}..${filtro_hasta}`;
+    } else if (tieneDesde) {
+      periodo = `${filtro_desde}..actual`;
+    } else if (tieneHasta) {
+      periodo = `inicio..${filtro_hasta}`;
+    }
+
     const detalleObj = {
       formato: formatoLimpio,
       modulo: moduloLimpio,
+      periodo,
+      datos_personales: incluyeDatos ? 'si' : 'no',
     };
-    if (tieneDesde) detalleObj.filtro_desde = filtro_desde;
-    if (tieneHasta) detalleObj.filtro_hasta = filtro_hasta;
 
-    const registro = await registrarAuditoria({
-      accion,
-      entidad,
-      registro_id: registroIdParsed.valor !== null ? String(registroIdParsed.valor) : null,
-      resultado: 'exito',
-      req,
-      detalle: detalleObj,
-    });
+    let registro;
+    try {
+      registro = await registrarAuditoria({
+        accion,
+        entidad,
+        registro_id: registroIdParsed.valor !== null ? String(registroIdParsed.valor) : null,
+        resultado: 'exito',
+        usuario_id: req.usuario?.id,
+        req,
+        detalle: detalleObj,
+        lanzarEnError: true,
+      });
+    } catch (auditErr) {
+      console.error(
+        'Error persistiendo auditoría de exportación:',
+        auditErr?.code || auditErr?.name || 'AUDIT_UNAVAILABLE'
+      );
+      return res.status(503).json({
+        mensaje: 'Servicio de auditoría temporalmente no disponible.',
+      });
+    }
+
+    if (!registro || registro.id === undefined || registro.id === null) {
+      return res.status(503).json({
+        mensaje: 'Servicio de auditoría temporalmente no disponible.',
+      });
+    }
 
     return res.status(201).json({
       mensaje: 'Exportación registrada en auditoría',
-      id: registro?.id ?? null,
+      id: registro.id,
       accion,
       entidad,
       categoria_retencion: clasificarRetencion(accion),
-      retener_hasta: registro?.retener_hasta ?? null,
+      retener_hasta: registro.retener_hasta ?? null,
+      detalle_tecnico: registro.detalle_tecnico ?? null,
     });
   } catch (err) {
     console.error('Error en registrarExportacion:', err?.code || err?.name || 'INTERNAL_ERROR');
