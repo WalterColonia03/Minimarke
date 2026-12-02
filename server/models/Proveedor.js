@@ -27,6 +27,35 @@ const Proveedor = sequelize.define('Proveedor', {
     type: DataTypes.BOOLEAN,
     defaultValue: true,
   },
+  alta_manual: {
+    type: DataTypes.BOOLEAN,
+    allowNull: false,
+    defaultValue: false,
+  },
+  verificacion_sunat_estado: {
+    type: DataTypes.STRING(30),
+    allowNull: false,
+    defaultValue: 'verificado',
+    validate: {
+      isIn: [['verificado', 'pendiente_verificacion']],
+    },
+  },
+  motivo_alta_manual: {
+    type: DataTypes.STRING(255),
+    allowNull: true,
+  },
+  autorizado_manual_por: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+    references: {
+      model: 'usuarios',
+      key: 'id',
+    },
+  },
+  autorizado_manual_en: {
+    type: DataTypes.DATE,
+    allowNull: true,
+  },
 }, {
   tableName: 'proveedores',
   timestamps: true,

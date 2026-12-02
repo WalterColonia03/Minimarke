@@ -261,6 +261,7 @@ test.describe('[BLOQUE-1-E2E] Demostraciones críticas en navegador real + Postg
     expect(cells[4].trim()).toBe('S/ 10.00');
     expect(cells[5].trim()).toBe('S/ 6.50');
     expect(cells[6].trim()).toBe('S/ 3.50');
+    expect(cells[7].trim()).toBe('35.0%');
     await margenSection.scrollIntoViewIfNeeded();
     await saveScreenshot(page, 'e2e-2a-gerente-reportes-margen.png');
 

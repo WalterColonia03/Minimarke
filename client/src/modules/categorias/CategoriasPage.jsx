@@ -24,6 +24,11 @@ function ModalCategoria({ abierto, onCerrar, onGuardar, categoriaEditando, categ
 
   if (!abierto) return null;
 
+  const handleCerrar = () => {
+    setError('');
+    onCerrar();
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
@@ -67,7 +72,7 @@ function ModalCategoria({ abierto, onCerrar, onGuardar, categoriaEditando, categ
           <h2 className="text-lg font-bold text-gray-800">
             {esCreacion ? 'Nueva Categoría' : 'Editar Categoría'}
           </h2>
-          <button onClick={onCerrar} className="text-gray-400 hover:text-gray-600">
+          <button onClick={handleCerrar} className="text-gray-400 hover:text-gray-600">
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -78,7 +83,7 @@ function ModalCategoria({ abierto, onCerrar, onGuardar, categoriaEditando, categ
             <input
               type="text"
               value={nombre}
-              onChange={(e) => setNombre(e.target.value)}
+              onChange={(e) => { setNombre(e.target.value); if (error) setError(''); }}
               required
               className="w-full rounded-lg border border-gray-200 px-4 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-400"
             />
@@ -91,7 +96,7 @@ function ModalCategoria({ abierto, onCerrar, onGuardar, categoriaEditando, categ
           <div className="flex justify-end gap-3">
             <button
               type="button"
-              onClick={onCerrar}
+              onClick={handleCerrar}
               className="rounded-lg bg-gray-100 px-4 py-2 text-sm text-gray-700 transition-colors hover:bg-gray-200"
             >
               Cancelar
@@ -123,6 +128,7 @@ export default function CategoriasPage() {
   const [confirmarEliminar, setConfirmarEliminar] = useState(null);
 
   const cargarCategorias = async () => {
+    setError('');
     try {
       const { data } = await api.get('/categorias');
       setCategorias(Array.isArray(data) ? data : []);
@@ -135,8 +141,8 @@ export default function CategoriasPage() {
 
   useEffect(() => { cargarCategorias(); }, []);
 
-  const abrirCrear = () => { setCategoriaEditando(null); setModalAbierto(true); };
-  const abrirEditar = (c) => { setCategoriaEditando(c); setModalAbierto(true); };
+  const abrirCrear = () => { setError(''); setCategoriaEditando(null); setModalAbierto(true); };
+  const abrirEditar = (c) => { setError(''); setCategoriaEditando(c); setModalAbierto(true); };
 
   const handleGuardar = () => {
     setModalAbierto(false);
@@ -191,10 +197,21 @@ export default function CategoriasPage() {
       {loading ? (
         <Spinner texto="Cargando categorías..." />
       ) : error ? (
-        <div className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">{error}</div>
+        <div className="flex items-center justify-between gap-3 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => { setLoading(true); cargarCategorias(); }}
+            className="rounded-lg border border-red-200 bg-white px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
+          >
+            Reintentar
+          </button>
+        </div>
       ) : filtradas.length === 0 ? (
         <div className="flex h-64 items-center justify-center text-sm text-gray-400">
-          No hay categorías registradas
+          {categorias.length === 0
+            ? 'No hay categorías registradas'
+            : 'No se encontraron categorías para ese filtro'}
         </div>
       ) : (
         <div className="overflow-x-auto rounded-2xl border border-gray-100 shadow-sm">
@@ -240,7 +257,7 @@ export default function CategoriasPage() {
 
       <ModalCategoria
         abierto={modalAbierto}
-        onCerrar={() => { setModalAbierto(false); setCategoriaEditando(null); }}
+        onCerrar={() => { setModalAbierto(false); setCategoriaEditando(null); setError(''); }}
         onGuardar={handleGuardar}
         categoriaEditando={categoriaEditando}
         categorias={categorias}
@@ -251,7 +268,7 @@ export default function CategoriasPage() {
         titulo="Eliminar categoría"
         mensaje={confirmarEliminar ? `¿Eliminar categoría "${confirmarEliminar.nombre}"?` : ''}
         onConfirmar={handleEliminar}
-        onCancelar={() => setConfirmarEliminar(null)}
+        onCancelar={() => { setConfirmarEliminar(null); setError(''); }}
       />
     </div>
   );

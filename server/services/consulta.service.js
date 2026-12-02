@@ -1,58 +1,215 @@
 // Consultas contra RENIEC/SUNAT (vía decolecta.com). Centralizado acá porque
-// lo necesita más de un lugar: consulta.controller (endpoint que usa el
-// frontend para autocompletar DNI/RUC) y venta.controller (revalida el RUC
-// server-side antes de aceptar una venta con Factura — el frontend puede
-// omitirse llamando la API de ventas directo, así que la validación real
-// tiene que vivir acá también, no solo en la UI).
-// Ambas funciones lanzan { status, mensaje } en los mismos casos que antes
-// respondía el controller directamente, para que cualquier consumidor pueda
-// traducirlo a una respuesta HTTP con el mismo criterio.
+// lo necesita más de un lugar: consulta.controller (autocompletado DNI/RUC),
+// proveedor.controller (verificación server-side DEC-PRV-20) y venta.controller
+// (verificación server-side para emisión de Factura).
+//
+// Privacidad (Ley N.° 29733): jamás imprimir DNI, RUC ni payloads de RENIEC/SUNAT
+// en logs del servidor.
 
-const APIS_PERU_TOKEN = process.env.APIS_PERU_TOKEN;
 const BASE_URL = 'https://api.decolecta.com/v1';
+const DEFAULT_TIMEOUT_MS = 5000;
 
-const headers = () => ({
-  Authorization: `Bearer ${APIS_PERU_TOKEN}`,
+let mockSunatResolver = null;
+
+const obtenerTimeoutMs = (overrideMs) => {
+  const candidato = overrideMs !== undefined ? Number(overrideMs) : Number(process.env.CONSULTA_TIMEOUT_MS);
+  if (Number.isInteger(candidato) && candidato > 0) {
+    return candidato;
+  }
+  return DEFAULT_TIMEOUT_MS;
+};
+
+const construirHeaders = (token) => ({
+  Authorization: `Bearer ${token}`,
   Accept: 'application/json',
 });
 
-// Antes, sin token configurado, se mandaba igual "Bearer undefined" y
-// decolecta respondía 401 — el mensaje de error no distinguía "falta
-// configurar" de "SUNAT/RENIEC está caído", dificultando el diagnóstico.
-const requireToken = () => {
-  if (!APIS_PERU_TOKEN) {
-    throw { status: 500, mensaje: 'Servicio de consulta de RUC/DNI no configurado (falta APIS_PERU_TOKEN)' };
+/**
+ * Permite inyectar un resolvedor determinista para pruebas unitarias/integración.
+ * Solo surte efecto cuando NODE_ENV === 'test'.
+ *
+ * @param {Function|null} resolver
+ */
+const setSunatMockResolverForTest = (resolver) => {
+  if (process.env.NODE_ENV !== 'test') {
+    mockSunatResolver = null;
+    return;
   }
+  mockSunatResolver = typeof resolver === 'function' ? resolver : null;
 };
 
-const consultarDniReniec = async (dni) => {
-  requireToken();
+const resolverMockSunatSiTest = async (ruc, opciones = {}) => {
+  if (process.env.NODE_ENV !== 'test') {
+    return null;
+  }
 
+  if (mockSunatResolver) {
+    return mockSunatResolver(ruc, opciones);
+  }
+
+  const modoRaw = opciones.mockMode !== undefined ? opciones.mockMode : process.env.SUNAT_MOCK_MODE;
+  const modo = typeof modoRaw === 'string' ? modoRaw.trim().toLowerCase() : '';
+  if (!modo || modo === 'real') {
+    return null;
+  }
+
+  if (modo === 'activo_habido') {
+    const razonSocial = `EMPRESA VERIFICADA ${ruc}`;
+    return {
+      resultado: 'encontrado',
+      datos: {
+        ruc,
+        razon_social: razonSocial,
+        nombre: razonSocial,
+        estado: 'ACTIVO',
+        condicion: 'HABIDO',
+        direccion: 'AV. PRUEBA 123, LIMA',
+        distrito: 'LIMA',
+        provincia: 'LIMA',
+        departamento: 'LIMA',
+      },
+    };
+  }
+
+  if (modo === 'baja' || modo === 'desfavorable' || modo === 'baja_oficio') {
+    const razonSocial = `EMPRESA EN BAJA ${ruc}`;
+    return {
+      resultado: 'encontrado',
+      datos: {
+        ruc,
+        razon_social: razonSocial,
+        nombre: razonSocial,
+        estado: 'BAJA DE OFICIO',
+        condicion: 'HABIDO',
+        direccion: null,
+        distrito: null,
+        provincia: null,
+        departamento: null,
+      },
+    };
+  }
+
+  if (modo === 'no_habido') {
+    const razonSocial = `EMPRESA NO HABIDA ${ruc}`;
+    return {
+      resultado: 'encontrado',
+      datos: {
+        ruc,
+        razon_social: razonSocial,
+        nombre: razonSocial,
+        estado: 'ACTIVO',
+        condicion: 'NO HABIDO',
+        direccion: null,
+        distrito: null,
+        provincia: null,
+        departamento: null,
+      },
+    };
+  }
+
+  if (modo === 'suspension') {
+    const razonSocial = `EMPRESA SUSPENDIDA ${ruc}`;
+    return {
+      resultado: 'encontrado',
+      datos: {
+        ruc,
+        razon_social: razonSocial,
+        nombre: razonSocial,
+        estado: 'SUSPENSION TEMPORAL',
+        condicion: 'HABIDO',
+        direccion: null,
+        distrito: null,
+        provincia: null,
+        departamento: null,
+      },
+    };
+  }
+
+  if (modo === 'estado_vacio') {
+    const razonSocial = `EMPRESA SIN ESTADO ${ruc}`;
+    return {
+      resultado: 'encontrado',
+      datos: {
+        ruc,
+        razon_social: razonSocial,
+        nombre: razonSocial,
+        estado: null,
+        condicion: null,
+        direccion: null,
+        distrito: null,
+        provincia: null,
+        departamento: null,
+      },
+    };
+  }
+
+  if (modo === 'no_encontrado') {
+    return {
+      resultado: 'no_encontrado',
+      codigo: 'SUNAT_NO_ENCONTRADO',
+      mensaje: 'RUC no encontrado en SUNAT.',
+    };
+  }
+
+  if (modo === 'no_disponible') {
+    return {
+      resultado: 'no_disponible',
+      codigo: 'SUNAT_NO_DISPONIBLE',
+      mensaje: 'Servicio de verificación SUNAT no disponible temporalmente.',
+    };
+  }
+
+  return null;
+};
+
+const consultarDniReniec = async (dni, opciones = {}) => {
+  const token = process.env.APIS_PERU_TOKEN;
+  if (!token) {
+    throw {
+      status: 503,
+      codigo: 'RENIEC_NO_DISPONIBLE',
+      mensaje: 'Servicio de consulta de DNI no disponible temporalmente.',
+    };
+  }
+
+  const timeoutMs = obtenerTimeoutMs(opciones.timeoutMs);
   let response;
   try {
-    response = await fetch(`${BASE_URL}/reniec/dni?numero=${dni}`, { headers: headers() });
+    response = await fetch(`${BASE_URL}/reniec/dni?numero=${encodeURIComponent(dni)}`, {
+      headers: construirHeaders(token),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
   } catch (err) {
-    console.error('Error de red al consultar RENIEC:', err);
-    throw { status: 503, mensaje: 'No se pudo conectar con el servicio de RENIEC. Intenta nuevamente en unos minutos.' };
+    console.error(`Error de red/timeout al consultar RENIEC (${err?.name || 'Error'})`);
+    throw {
+      status: 503,
+      codigo: 'RENIEC_NO_DISPONIBLE',
+      mensaje: 'No se pudo conectar con el servicio de RENIEC. Intenta nuevamente en unos minutos.',
+    };
   }
-
-  const rawText = await response.text();
-  console.log(`[consulta DNI] status=${response.status} body=${rawText}`);
 
   if (response.status === 404) {
-    throw { status: 404, mensaje: 'DNI no encontrado en RENIEC' };
+    throw { status: 404, codigo: 'RENIEC_NO_ENCONTRADO', mensaje: 'DNI no encontrado en RENIEC' };
   }
   if (!response.ok) {
-    console.error(`Error al consultar RENIEC: status=${response.status} body=${rawText}`);
-    throw { status: 502, mensaje: 'No se pudo consultar RENIEC en este momento. Intenta nuevamente más tarde.' };
+    console.error(`Error HTTP al consultar RENIEC: status=${response.status}`);
+    throw {
+      status: 503,
+      codigo: 'RENIEC_NO_DISPONIBLE',
+      mensaje: 'No se pudo consultar RENIEC en este momento. Intenta nuevamente más tarde.',
+    };
   }
 
   let data;
   try {
-    data = JSON.parse(rawText);
+    data = await response.json();
   } catch {
-    console.error('Respuesta de RENIEC no es JSON válido:', rawText);
-    throw { status: 502, mensaje: 'No se pudo consultar RENIEC en este momento. Intenta nuevamente más tarde.' };
+    console.error('Respuesta de RENIEC no es JSON válido');
+    throw {
+      status: 503,
+      codigo: 'RENIEC_NO_DISPONIBLE',
+      mensaje: 'No se pudo consultar RENIEC en este momento. Intenta nuevamente más tarde.',
+    };
   }
 
   return {
@@ -63,56 +220,131 @@ const consultarDniReniec = async (dni) => {
   };
 };
 
-const consultarRucSunat = async (ruc) => {
-  requireToken();
+/**
+ * Consulta un RUC en SUNAT y clasifica estrictamente el resultado en 3 estados:
+ * - `encontrado`: SUNAT respondió con datos del contribuyente
+ * - `no_encontrado`: el RUC no existe en SUNAT (404/400/422 o sin razón social)
+ * - `no_disponible`: timeout, error de red, HTTP 5xx/429/401/403, respuesta corrupta o falta de configuración
+ *
+ * @param {string} ruc
+ * @param {{ timeoutMs?: number, mockMode?: string }} [opciones]
+ * @returns {Promise<
+ *   | { resultado: 'encontrado', datos: object }
+ *   | { resultado: 'no_encontrado', codigo: string, mensaje: string }
+ *   | { resultado: 'no_disponible', codigo: string, mensaje: string }
+ * >}
+ */
+const consultarRucDetallado = async (ruc, opciones = {}) => {
+  const resultadoMock = await resolverMockSunatSiTest(ruc, opciones);
+  if (resultadoMock) {
+    return resultadoMock;
+  }
 
+  const token = process.env.APIS_PERU_TOKEN;
+  if (!token) {
+    return {
+      resultado: 'no_disponible',
+      codigo: 'SUNAT_NO_DISPONIBLE',
+      mensaje: 'Servicio de verificación SUNAT no disponible temporalmente.',
+    };
+  }
+
+  const timeoutMs = obtenerTimeoutMs(opciones.timeoutMs);
   let response;
   try {
-    response = await fetch(`${BASE_URL}/sunat/ruc?numero=${ruc}`, { headers: headers() });
+    response = await fetch(`${BASE_URL}/sunat/ruc?numero=${encodeURIComponent(ruc)}`, {
+      headers: construirHeaders(token),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
   } catch (err) {
-    console.error('Error de red al consultar SUNAT:', err);
-    throw { status: 503, mensaje: 'No se pudo conectar con el servicio de SUNAT. Intenta nuevamente en unos minutos.' };
+    console.error(`Error de red/timeout al consultar SUNAT (${err?.name || 'Error'})`);
+    return {
+      resultado: 'no_disponible',
+      codigo: 'SUNAT_NO_DISPONIBLE',
+      mensaje: 'Servicio de verificación SUNAT no disponible temporalmente.',
+    };
   }
 
-  const rawText = await response.text();
-  console.log(`[consulta RUC] status=${response.status} body=${rawText}`);
-
-  // decolecta.com no siempre usa 404 para "el RUC no existe" — un RUC bien
-  // formado pero inexistente o inválido en SUNAT suele volver como 400 o 422
-  // con un mensaje en el body, no como 404.
+  // decolecta.com devuelve 404 (y a veces 400/422) cuando el RUC no existe en SUNAT.
   if ([400, 404, 422].includes(response.status)) {
-    throw { status: 404, mensaje: 'RUC inaceptable: no se encontró información para ese número en SUNAT.' };
+    return {
+      resultado: 'no_encontrado',
+      codigo: 'SUNAT_NO_ENCONTRADO',
+      mensaje: 'RUC no encontrado en SUNAT.',
+    };
   }
 
+  // HTTP 5xx, 429 (rate limit), 401/403 (credenciales/cuota del proveedor externo)
+  // u otros fallos indican indisponibilidad del servicio externo.
   if (!response.ok) {
-    console.error(`Error al consultar SUNAT: status=${response.status} body=${rawText}`);
-    throw { status: 502, mensaje: 'No se pudo consultar SUNAT en este momento. Intenta nuevamente más tarde.' };
+    console.error(`Error HTTP al consultar SUNAT: status=${response.status}`);
+    return {
+      resultado: 'no_disponible',
+      codigo: 'SUNAT_NO_DISPONIBLE',
+      mensaje: 'Servicio de verificación SUNAT no disponible temporalmente.',
+    };
   }
 
   let data;
   try {
-    data = JSON.parse(rawText);
+    data = await response.json();
   } catch {
-    console.error('Respuesta de SUNAT no es JSON válido:', rawText);
-    throw { status: 502, mensaje: 'No se pudo consultar SUNAT en este momento. Intenta nuevamente más tarde.' };
+    console.error('Respuesta de SUNAT no es JSON válido');
+    return {
+      resultado: 'no_disponible',
+      codigo: 'SUNAT_NO_DISPONIBLE',
+      mensaje: 'Servicio de verificación SUNAT no disponible temporalmente.',
+    };
   }
 
-  // Algunos RUC inexistentes vuelven con 200 OK pero sin razón social en vez
-  // de un status de error — sin ese dato no hay nada útil que devolver.
-  if (!data.razon_social) {
-    throw { status: 404, mensaje: 'RUC inaceptable: no se encontró información para ese número en SUNAT.' };
+  // Algunos RUC inexistentes vuelven con 200 OK pero sin razón social.
+  const razonSocial = typeof data?.razon_social === 'string' ? data.razon_social.trim() : '';
+  if (!razonSocial) {
+    return {
+      resultado: 'no_encontrado',
+      codigo: 'SUNAT_NO_ENCONTRADO',
+      mensaje: 'RUC no encontrado en SUNAT.',
+    };
   }
 
   return {
-    ruc: data.numero_documento,
-    razon_social: data.razon_social,
-    estado: data.estado || null,
-    condicion: data.condicion || null,
-    direccion: data.direccion || null,
-    distrito: data.distrito || null,
-    provincia: data.provincia || null,
-    departamento: data.departamento || null,
+    resultado: 'encontrado',
+    datos: {
+      ruc: data.numero_documento || ruc,
+      razon_social: razonSocial,
+      nombre: razonSocial,
+      estado: typeof data.estado === 'string' && data.estado.trim() ? data.estado.trim() : null,
+      condicion: typeof data.condicion === 'string' && data.condicion.trim() ? data.condicion.trim() : null,
+      direccion: data.direccion || null,
+      distrito: data.distrito || null,
+      provincia: data.provincia || null,
+      departamento: data.departamento || null,
+    },
   };
 };
 
-module.exports = { consultarDniReniec, consultarRucSunat };
+const consultarRucSunat = async (ruc, opciones = {}) => {
+  const res = await consultarRucDetallado(ruc, opciones);
+  if (res.resultado === 'encontrado') {
+    return res.datos;
+  }
+  if (res.resultado === 'no_encontrado') {
+    throw {
+      status: 404,
+      codigo: res.codigo || 'SUNAT_NO_ENCONTRADO',
+      mensaje: res.mensaje || 'RUC no encontrado en SUNAT.',
+    };
+  }
+  throw {
+    status: 503,
+    codigo: res.codigo || 'SUNAT_NO_DISPONIBLE',
+    mensaje: res.mensaje || 'Servicio de verificación SUNAT no disponible temporalmente.',
+  };
+};
+
+module.exports = {
+  consultarDniReniec,
+  consultarRucSunat,
+  consultarRucDetallado,
+  setSunatMockResolverForTest,
+};

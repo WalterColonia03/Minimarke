@@ -52,6 +52,7 @@ export default function ReportesPage() {
   const [umbral, setUmbral] = useState(5);
   const [umbralInput, setUmbralInput] = useState('5');
   const [cargandoStock, setCargandoStock] = useState(false);
+  const [stockError, setStockError] = useState('');
 
 
   const buildParams = useCallback(() => {
@@ -110,11 +111,13 @@ export default function ReportesPage() {
 
   const cargarStockCritico = useCallback(async (u, silencioso = false) => {
     if (!silencioso) setCargandoStock(true);
+    setStockError('');
     try {
       const { data } = await api.get('/reportes/inventario/stock-critico', { params: { umbral: u } });
       setStockCritico(Array.isArray(data) ? data : []);
     } catch (err) {
       console.error('Error al cargar stock crítico:', err);
+      setStockError(err.response?.data?.mensaje || 'No se pudo cargar el stock crítico');
     } finally {
       if (!silencioso) setCargandoStock(false);
     }
@@ -249,23 +252,48 @@ export default function ReportesPage() {
         doc.setFont('helvetica', 'bold');
         doc.setTextColor(0);
         doc.text('Margen por Producto', 14, y);
-        y += 4;
+        y += 5;
+
+        const pdfUnidadesSinCosto = d.margenProductos.reduce((acc, p) => acc + (Number(p.unidades_sin_costo) || 0), 0);
+        const pdfIngresoSinCosto = d.margenProductos.reduce((acc, p) => acc + (Number(p.ingreso_sin_costo) || 0), 0);
+        if (pdfUnidadesSinCosto > 0) {
+          doc.setFontSize(8.5);
+          doc.setFont('helvetica', 'normal');
+          doc.setTextColor(180, 83, 9);
+          doc.text(
+            `Fuera del cálculo de margen (sin costo registrado): ${pdfUnidadesSinCosto} unidad(es) · S/ ${pdfIngresoSinCosto.toFixed(2)} de ingreso`,
+            14,
+            y
+          );
+          doc.setTextColor(0);
+          y += 4;
+        }
+
         autoTable(doc, {
           startY: y,
-          head: [['Producto', 'Marca', 'Categoría', 'Vendido', 'Ingreso', 'Costo', 'Margen', 'Margen %']],
-          body: d.margenProductos.map((p) => [
-            p.nombre || '',
-            p.marca || '',
-            p.categoria || '—',
-            String(p.total_vendido ?? 0),
-            `S/ ${Number(p.ingreso_total ?? 0).toFixed(2)}`,
-            `S/ ${Number(p.costo_total ?? 0).toFixed(2)}`,
-            `S/ ${Number(p.margen ?? 0).toFixed(2)}`,
-            p.margen_pct != null ? `${Number(p.margen_pct).toFixed(1)}%` : '—',
-          ]),
+          head: [['Producto', 'Marca', 'Categoría', 'Vendido', 'Ingreso c/costo', 'Costo', 'Margen', 'Margen s/ Venta %', 'Sin costo']],
+          body: d.margenProductos.map((p) => {
+            const uSin = Number(p.unidades_sin_costo) || 0;
+            const ingCon = Number(p.ingreso_con_costo ?? p.ingreso_total ?? 0);
+            const ingSin = Number(p.ingreso_sin_costo ?? 0);
+            const margenPctTexto = p.margen_pct !== null && p.margen_pct !== undefined && Number.isFinite(Number(p.margen_pct))
+              ? `${Number(p.margen_pct).toFixed(1)}%`
+              : '—';
+            return [
+              p.nombre || '',
+              p.marca || '',
+              p.categoria || '—',
+              String(p.total_vendido ?? 0),
+              `S/ ${ingCon.toFixed(2)}`,
+              `S/ ${Number(p.costo_total ?? 0).toFixed(2)}`,
+              ingCon > 0 ? `S/ ${Number(p.margen ?? 0).toFixed(2)}` : '—',
+              margenPctTexto,
+              uSin > 0 ? `${uSin} ud(s) · S/ ${ingSin.toFixed(2)}` : '—',
+            ];
+          }),
           theme: 'striped',
           headStyles: { fillColor: [16, 185, 129] },
-          styles: { fontSize: 8 },
+          styles: { fontSize: 7.5 },
           margin: { left: 14 },
         });
         y = doc.lastAutoTable.finalY + 12;
@@ -319,6 +347,23 @@ export default function ReportesPage() {
       </div>
     );
   }
+
+  const totalUnidadesSinCosto = margenProductos.reduce(
+    (acc, p) => acc + (Number(p.unidades_sin_costo) || 0),
+    0
+  );
+  const totalIngresoSinCosto = margenProductos.reduce(
+    (acc, p) => acc + (Number(p.ingreso_sin_costo) || 0),
+    0
+  );
+  const totalIngresoConCosto = margenProductos.reduce(
+    (acc, p) => acc + (Number(p.ingreso_con_costo ?? p.ingreso_total) || 0),
+    0
+  );
+  const totalIngresoVentasMargen = margenProductos.reduce(
+    (acc, p) => acc + (Number(p.ingreso_total) || 0),
+    0
+  );
 
   return (
     <div className="space-y-6">
@@ -502,13 +547,32 @@ export default function ReportesPage() {
         <div className="mb-4 flex items-center justify-between">
           <div>
             <h2 className="font-semibold text-gray-700">Margen por Producto</h2>
-            <p className="mt-0.5 text-xs text-gray-400">Solo productos con costo registrado en sus lotes de compra</p>
+            <p className="mt-0.5 text-xs text-gray-400">
+              Margen bruto sobre venta ((margen / ingreso con costo) × 100). Las unidades sin costo unitario se excluyen del margen y se reportan aparte.
+            </p>
           </div>
           <div className="flex items-center gap-1 text-sm text-gray-400">
             <FileText className="h-4 w-4" />
             <span>Se incluirá en el PDF</span>
           </div>
         </div>
+        {totalUnidadesSinCosto > 0 && (
+          <div
+            role="status"
+            className="mb-4 flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+          >
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-500" />
+            <div>
+              <p className="font-semibold">
+                Fuera del cálculo de margen (sin costo registrado): {totalUnidadesSinCosto}{' '}
+                {totalUnidadesSinCosto === 1 ? 'unidad' : 'unidades'} · S/ {totalIngresoSinCosto.toFixed(2)} de ingreso
+              </p>
+              <p className="mt-0.5 text-xs text-amber-800">
+                Ventas totales del período en el reporte: S/ {totalIngresoVentasMargen.toFixed(2)} · Base con costo para margen: S/ {totalIngresoConCosto.toFixed(2)}. Las unidades sin costo no se asumen con costo cero.
+              </p>
+            </div>
+          </div>
+        )}
         {margenProductos.length > 0 ? (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
@@ -518,32 +582,92 @@ export default function ReportesPage() {
                   <th className="px-4 py-3 font-medium">Marca</th>
                   <th className="px-4 py-3 font-medium">Categoría</th>
                   <th className="px-4 py-3 font-medium text-right">Vendido</th>
-                  <th className="px-4 py-3 font-medium text-right">Ingreso</th>
+                  <th className="px-4 py-3 font-medium text-right">Ingreso con costo</th>
                   <th className="px-4 py-3 font-medium text-right">Costo</th>
-                  <th className="px-4 py-3 font-medium text-right">Margen S/.</th>
-                  <th className="px-4 py-3 font-medium text-right">Margen %</th>
+                  <th className="px-4 py-3 font-medium text-right">Margen</th>
+                  <th className="px-4 py-3 font-medium text-right">Margen s/ Venta %</th>
+                  <th className="px-4 py-3 font-medium text-right">Sin costo</th>
                 </tr>
               </thead>
               <tbody>
                 {margenProductos.map((p, i) => {
-                  const positivo = (p.margen ?? 0) > 0;
+                  const uCon = Number(p.unidades_con_costo ?? p.total_vendido) || 0;
+                  const uSin = Number(p.unidades_sin_costo) || 0;
+                  const ingCon = Number(p.ingreso_con_costo ?? p.ingreso_total) || 0;
+                  const ingTotal = Number(p.ingreso_total) || 0;
+                  const ingSin = Number(p.ingreso_sin_costo) || 0;
+                  const margenVal = Number(p.margen ?? 0);
+                  const tieneBaseMargen = ingCon > 0;
+                  const positivo = margenVal > 0;
+                  const negativo = margenVal < 0;
                   return (
                     <tr key={p.producto_id} className={i % 2 === 0 ? 'bg-white' : 'bg-gray-50'}>
                       <td className="px-4 py-3 font-medium text-gray-800">{p.nombre}</td>
                       <td className="px-4 py-3 text-gray-500">{p.marca}</td>
                       <td className="px-4 py-3 text-gray-500">{p.categoria || '—'}</td>
-                      <td className="px-4 py-3 text-right text-gray-600">{p.total_vendido}</td>
-                      <td className="px-4 py-3 text-right text-gray-800">S/ {Number(p.ingreso_total).toFixed(2)}</td>
-                      <td className="px-4 py-3 text-right text-gray-500">S/ {Number(p.costo_total).toFixed(2)}</td>
-                      <td className={`px-4 py-3 text-right font-semibold ${positivo ? 'text-emerald-600' : 'text-red-600'}`}>
-                        S/ {Number(p.margen).toFixed(2)}
+                      <td className="px-4 py-3 text-right text-gray-600">
+                        {uSin > 0 ? (
+                          <div>
+                            <div className="font-medium text-gray-800">{p.total_vendido}</div>
+                            <div className="text-xs text-amber-700">
+                              {uCon} con costo / {uSin} sin costo
+                            </div>
+                          </div>
+                        ) : (
+                          p.total_vendido
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right text-gray-800">
+                        {uSin > 0 ? (
+                          <div>
+                            <div>S/ {ingCon.toFixed(2)}</div>
+                            <div className="text-xs text-gray-400">
+                              Total: S/ {ingTotal.toFixed(2)}
+                            </div>
+                          </div>
+                        ) : (
+                          `S/ ${ingCon.toFixed(2)}`
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right text-gray-500">S/ {Number(p.costo_total ?? 0).toFixed(2)}</td>
+                      <td
+                        className={`px-4 py-3 text-right font-semibold ${
+                          !tieneBaseMargen
+                            ? 'text-gray-400'
+                            : positivo
+                            ? 'text-emerald-600'
+                            : negativo
+                            ? 'text-red-600'
+                            : 'text-gray-600'
+                        }`}
+                      >
+                        {tieneBaseMargen ? `S/ ${margenVal.toFixed(2)}` : '—'}
                       </td>
                       <td className="px-4 py-3 text-right">
                         {p.margen_pct != null ? (
-                          <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ${positivo ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
+                          <span
+                            className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                              positivo
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : negativo
+                                ? 'bg-red-100 text-red-700'
+                                : 'bg-gray-100 text-gray-600'
+                            }`}
+                          >
                             {Number(p.margen_pct).toFixed(1)}%
                           </span>
-                        ) : '—'}
+                        ) : (
+                          <span className="text-gray-400">—</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        {uSin > 0 ? (
+                          <span className="inline-block rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
+                            {uSin} {uSin === 1 ? 'ud' : 'uds'} · S/ {ingSin.toFixed(2)}
+                          </span>
+                        ) : (
+                          <span className="text-gray-300">—</span>
+                        )}
                       </td>
                     </tr>
                   );
@@ -553,8 +677,8 @@ export default function ReportesPage() {
           </div>
         ) : (
           <div className="flex h-32 flex-col items-center justify-center gap-2 text-sm text-gray-400">
-            <span>Sin datos de costo en el período.</span>
-            <span className="text-xs">Registra el costo unitario al ingresar mercadería para ver el margen.</span>
+            <span>No hay ventas completadas en el período.</span>
+            <span className="text-xs">Registra ventas y el costo unitario al ingresar mercadería para ver el margen.</span>
           </div>
         )}
       </div>
@@ -658,6 +782,10 @@ export default function ReportesPage() {
           <div className="flex h-32 items-center justify-center">
             <Loader2 className="h-5 w-5 animate-spin text-[#6366f1]" />
           </div>
+        ) : stockError ? (
+          <div className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-600">
+            {stockError}
+          </div>
         ) : stockCritico.length === 0 ? (
           <div className="flex items-center justify-center gap-2 rounded-xl bg-emerald-50 py-6 text-sm font-medium text-emerald-700">
             <CheckCircle className="h-5 w-5" />
@@ -671,36 +799,48 @@ export default function ReportesPage() {
                   <th className="px-4 py-3 font-medium">Producto</th>
                   <th className="px-4 py-3 font-medium">Marca</th>
                   <th className="px-4 py-3 font-medium">Categoría</th>
-                  <th className="px-4 py-3 font-medium">Stock actual</th>
+                  <th className="px-4 py-3 font-medium">Stock vendible</th>
                   <th className="px-4 py-3 font-medium">Mínimo aplicado</th>
                 </tr>
               </thead>
               <tbody>
-                {stockCritico.map((p, i) => (
-                  <tr key={p.id} className={i % 2 === 0 ? 'bg-white' : 'bg-gray-50'}>
-                    <td className="px-4 py-3 font-medium text-gray-800">{p.nombre}</td>
-                    <td className="px-4 py-3 text-gray-500">{p.marca}</td>
-                    <td className="px-4 py-3 text-gray-500">{p.categoria?.nombre || '—'}</td>
-                    <td className="px-4 py-3">
-                      {p.stock === 0 ? (
-                        <span className="inline-block rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-semibold text-red-700">
-                          Sin stock
-                        </span>
-                      ) : (
-                        <span className="inline-block rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-700">
-                          {p.stock} und(s)
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-gray-500">
-                      {p.umbral_aplicado}{p.stock_minimo == null && <span className="ml-1 text-xs text-gray-300">(global)</span>}
-                    </td>
-                  </tr>
-                ))}
+                {stockCritico.map((p, i) => {
+                  const stockVigente = p.stock_vigente ?? p.stock ?? 0;
+                  const stockFisico = p.stock ?? stockVigente;
+                  const stockVencido = p.stock_vencido ?? Math.max(0, stockFisico - stockVigente);
+                  return (
+                    <tr key={p.id} className={i % 2 === 0 ? 'bg-white' : 'bg-gray-50'}>
+                      <td className="px-4 py-3 font-medium text-gray-800">{p.nombre}</td>
+                      <td className="px-4 py-3 text-gray-500">{p.marca}</td>
+                      <td className="px-4 py-3 text-gray-500">{p.categoria?.nombre || '—'}</td>
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {stockVigente === 0 ? (
+                            <span className="inline-block rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-semibold text-red-700">
+                              0 vendible
+                            </span>
+                          ) : (
+                            <span className="inline-block rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-700">
+                              {stockVigente} vendible
+                            </span>
+                          )}
+                          {stockVencido > 0 && (
+                            <span className="inline-block rounded-full bg-orange-100 px-2.5 py-0.5 text-xs font-medium text-orange-800">
+                              {stockFisico} físico ({stockVencido} venc.)
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-gray-500">
+                        {p.umbral_aplicado}{p.stock_minimo == null && <span className="ml-1 text-xs text-gray-300">(global)</span>}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
             <p className="px-4 py-2 text-xs text-gray-400">
-              Mostrando productos cuyo stock está por debajo de su propio "Stock Mínimo" (si está definido) o del umbral global de {umbral} en caso contrario.
+              Mostrando productos cuyo stock vendible (vigente) es menor o igual a su "Stock Mínimo" (si está definido) o al umbral global de {umbral}. Las unidades vencidas se muestran aparte pendientes de baja.
             </p>
           </div>
         )}

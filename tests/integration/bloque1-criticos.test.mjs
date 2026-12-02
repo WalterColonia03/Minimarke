@@ -294,7 +294,7 @@ describe('[BLOQUE-1] Verificación de integración en PostgreSQL real', () => {
       ingreso_total: 10,
       costo_total: 6.5,
       margen: 3.5,
-      margen_pct: 53.85,
+      margen_pct: 35,
     });
 
     // 2) Conciliación con GET /api/ventas y GET /api/caja/:turnoId

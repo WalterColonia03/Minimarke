@@ -5,14 +5,108 @@
 
 const { Op } = require('sequelize');
 const { sequelize, Producto, Categoria, Proveedor, EntradaMercaderia } = require('../models');
-const { presentarProducto, presentarLista } = require('../presenters/producto.presenter');
+const { presentarProducto } = require('../presenters/producto.presenter');
 const { buscarEnApisExternas } = require('../services/barcodeService');
 const { hoyPeru } = require('../utils/fechas');
+const { parsearMontoEstricto, MAX_DECIMAL_10_2 } = require('../utils/dinero');
+const { escaparLike } = require('../utils/ruc');
 
 const INCLUDE = [
   { model: Categoria, as: 'categoria', attributes: ['id', 'nombre'] },
   { model: Proveedor, as: 'proveedor', attributes: ['id', 'nombre', 'ruc'] },
 ];
+
+const formatearProducto = (producto) => {
+  const base = presentarProducto(producto);
+  const stockFisico = Number(producto.stock || 0);
+  const stockVigente = producto.stock_vigente != null ? Number(producto.stock_vigente) : 0;
+  const stockVencido = producto.stock_vencido != null
+    ? Number(producto.stock_vencido)
+    : Math.max(0, stockFisico - stockVigente);
+  return {
+    ...base,
+    stock_vigente: stockVigente,
+    stock_vencido: stockVencido,
+    tiene_entradas: Boolean(producto.tiene_entradas),
+  };
+};
+
+const formatearLista = (productos) => productos.map(formatearProducto);
+
+const normalizarCodigoBarras = (valor) => {
+  if (valor === undefined) return undefined;
+  if (valor === null) return null;
+  const limpio = String(valor).trim();
+  return limpio === '' ? null : limpio;
+};
+
+const parsearStockMinimo = (valor) => {
+  if (valor === undefined) return { ok: true, valor: undefined };
+  if (valor === null || valor === '') return { ok: true, valor: null };
+  if (typeof valor === 'boolean') {
+    return { ok: false, error: 'El stock mínimo debe ser un número entero mayor o igual a 0' };
+  }
+  if (typeof valor === 'number') {
+    if (!Number.isInteger(valor) || valor < 0) {
+      return { ok: false, error: 'El stock mínimo debe ser un número entero mayor o igual a 0' };
+    }
+    return { ok: true, valor };
+  }
+  if (typeof valor === 'string') {
+    const limpio = valor.trim();
+    if (!/^\d+$/.test(limpio)) {
+      return { ok: false, error: 'El stock mínimo debe ser un número entero mayor o igual a 0' };
+    }
+    const numero = Number(limpio);
+    if (!Number.isSafeInteger(numero) || numero < 0) {
+      return { ok: false, error: 'El stock mínimo debe ser un número entero mayor o igual a 0' };
+    }
+    return { ok: true, valor: numero };
+  }
+  return { ok: false, error: 'El stock mínimo debe ser un número entero mayor o igual a 0' };
+};
+
+const validarPrecioProducto = (precio) => {
+  const res = parsearMontoEstricto(precio, {
+    min: 0.01,
+    max: MAX_DECIMAL_10_2,
+    permitirCero: false,
+    maxDecimales: 2,
+  });
+  if (!res.ok) {
+    const esMenorOIgualCero =
+      res.error === 'El monto debe ser mayor a 0' ||
+      (typeof res.error === 'string' && res.error.includes('no puede ser menor a'));
+    return {
+      ok: false,
+      valor: null,
+      error: esMenorOIgualCero ? 'El precio debe ser mayor a 0' : `Precio inválido: ${res.error}`,
+    };
+  }
+  return { ok: true, valor: res.valor, error: null };
+};
+
+const responderErrorProducto = (res, err, contexto) => {
+  if (err?.status && err?.mensaje) {
+    return res.status(err.status).json({ mensaje: err.mensaje });
+  }
+  if (err?.name === 'SequelizeUniqueConstraintError') {
+    const campos = Object.keys(err.fields || {});
+    const esCodigo = campos.includes('codigo_barras') || err.errors?.some((e) => e.path === 'codigo_barras');
+    return res.status(409).json({
+      mensaje: esCodigo
+        ? 'El código de barras ya está registrado en otro producto'
+        : 'Ya existe un producto con esos datos',
+    });
+  }
+  if (err?.name === 'SequelizeValidationError') {
+    return res.status(400).json({
+      mensaje: err.errors?.[0]?.message || 'Datos de producto inválidos',
+    });
+  }
+  console.error(`Error en ${contexto}:`, err);
+  return res.status(500).json({ mensaje: 'Error interno del servidor' });
+};
 
 // Calcula, para cada producto, la fecha de vencimiento más próxima entre sus
 // lotes con stock restante (la columna Producto.fecha_vencimiento ya no existe:
@@ -36,13 +130,11 @@ const obtenerProximasFechasVencimiento = async (productoIds) => {
 };
 
 // Suma, por producto, el stock de lotes NO vencidos (o sin fecha) con
-// cantidad_restante > 0. Un lote que vence HOY mismo ya no cuenta como
-// vigente (decisión de negocio: no se vende lo que vence hoy). A diferencia
-// de Producto.stock (que cuenta todo, incluido lo vencido), esto es lo que
-// realmente se puede vender — se usa en el POS para avisar/bloquear antes de
-// llegar al backend de la venta.
-const obtenerStockVigente = async (productoIds) => {
+// cantidad_restante > 0. Regla DEC-INV-01: un lote que vence HOY mismo
+// (fecha_vencimiento <= hoyPeru()) ya cuenta como vencido y queda fuera de venta.
+const obtenerStockVigente = async (productoIds, hoy) => {
   if (!productoIds.length) return new Map();
+  const fechaCorte = hoy || hoyPeru();
   const filas = await EntradaMercaderia.findAll({
     attributes: [
       'producto_id',
@@ -53,7 +145,7 @@ const obtenerStockVigente = async (productoIds) => {
       cantidad_restante: { [Op.gt]: 0 },
       [Op.or]: [
         { fecha_vencimiento: null },
-        { fecha_vencimiento: { [Op.gt]: hoyPeru() } },
+        { fecha_vencimiento: { [Op.gt]: fechaCorte } },
       ],
     },
     group: ['producto_id'],
@@ -62,14 +154,39 @@ const obtenerStockVigente = async (productoIds) => {
   return new Map(filas.map((f) => [f.producto_id, parseInt(f.stock_vigente, 10)]));
 };
 
+// Determina en una sola consulta agrupada (sin N+1) qué productos poseen al
+// menos una EntradaMercaderia histórica (DEC-INV-20: desacopla la elegibilidad
+// de primera carga del Almacenero respecto del historial filtrado en UI).
+const obtenerProductosConEntradas = async (productoIds) => {
+  if (!productoIds.length) return new Set();
+  const filas = await EntradaMercaderia.findAll({
+    attributes: ['producto_id'],
+    where: { producto_id: { [Op.in]: productoIds } },
+    group: ['producto_id'],
+    raw: true,
+  });
+  return new Set(filas.map((f) => f.producto_id));
+};
+
 const adjuntarProximasFechas = async (productos) => {
-  const [fechas, vigentes] = await Promise.all([
-    obtenerProximasFechasVencimiento(productos.map((p) => p.id)),
-    obtenerStockVigente(productos.map((p) => p.id)),
+  if (!productos.length) return productos;
+  const ids = productos.map((p) => p.id);
+  const hoy = hoyPeru();
+  const [fechas, vigentes, conEntradas] = await Promise.all([
+    obtenerProximasFechasVencimiento(ids),
+    obtenerStockVigente(ids, hoy),
+    obtenerProductosConEntradas(ids),
   ]);
   for (const p of productos) {
+    const stockFisico = Number(p.stock || 0);
+    const tieneEntradas = conEntradas.has(p.id);
+    const stockVigenteLotes = vigentes.has(p.id) ? vigentes.get(p.id) : 0;
     p.proxima_fecha_vencimiento = fechas.get(p.id) || null;
-    p.stock_vigente = vigentes.has(p.id) ? vigentes.get(p.id) : 0;
+    p.stock_vigente = p.maneja_vencimiento === false && !tieneEntradas
+      ? stockFisico
+      : stockVigenteLotes;
+    p.stock_vencido = Math.max(0, stockFisico - p.stock_vigente);
+    p.tiene_entradas = tieneEntradas;
   }
   return productos;
 };
@@ -77,27 +194,41 @@ const adjuntarProximasFechas = async (productos) => {
 // ─── Listar todos los productos ───────────────────────────────────────────────
 const listar = async (req, res) => {
   try {
-    const productos = await Producto.findAll({ include: INCLUDE });
+    const where = {};
+    if (typeof req.query?.buscar === 'string' && req.query.buscar.trim()) {
+      const patron = `%${escaparLike(req.query.buscar.trim())}%`;
+      where[Op.or] = [
+        { nombre: { [Op.iLike]: patron } },
+        { marca: { [Op.iLike]: patron } },
+      ];
+    }
+    const productos = await Producto.findAll({ where, include: INCLUDE });
     await adjuntarProximasFechas(productos);
-    return res.status(200).json(presentarLista(productos));
+    return res.status(200).json(formatearLista(productos));
   } catch (err) {
-    console.error('Error en listar productos:', err);
-    return res.status(500).json({ mensaje: 'Error interno del servidor' });
+    return responderErrorProducto(res, err, 'listar productos');
   }
 };
 
-// ─── Listar solo productos activos (para POS) ─────────────────────────────────
+// ─── Listar solo productos activos (para POS / Inventario) ────────────────────
 const listarActivos = async (req, res) => {
   try {
+    const where = { activo: true };
+    if (typeof req.query?.buscar === 'string' && req.query.buscar.trim()) {
+      const patron = `%${escaparLike(req.query.buscar.trim())}%`;
+      where[Op.or] = [
+        { nombre: { [Op.iLike]: patron } },
+        { marca: { [Op.iLike]: patron } },
+      ];
+    }
     const productos = await Producto.findAll({
-      where: { activo: true },
+      where,
       include: INCLUDE,
     });
     await adjuntarProximasFechas(productos);
-    return res.status(200).json(presentarLista(productos));
+    return res.status(200).json(formatearLista(productos));
   } catch (err) {
-    console.error('Error en listar productos activos:', err);
-    return res.status(500).json({ mensaje: 'Error interno del servidor' });
+    return responderErrorProducto(res, err, 'listar productos activos');
   }
 };
 
@@ -112,10 +243,9 @@ const buscarPorCodigo = async (req, res) => {
       return res.status(404).json({ mensaje: 'Producto no encontrado para ese código de barras' });
     }
     await adjuntarProximasFechas([producto]);
-    return res.status(200).json(presentarProducto(producto));
+    return res.status(200).json(formatearProducto(producto));
   } catch (err) {
-    console.error('Error en buscarPorCodigo:', err);
-    return res.status(500).json({ mensaje: 'Error interno del servidor' });
+    return responderErrorProducto(res, err, 'buscarPorCodigo');
   }
 };
 
@@ -130,7 +260,7 @@ const buscarInfoExterna = async (req, res) => {
     const existente = await Producto.findOne({ where: { codigo_barras: codigo }, include: INCLUDE });
     if (existente) {
       await adjuntarProximasFechas([existente]);
-      return res.status(200).json({ ya_existe: true, producto: presentarProducto(existente) });
+      return res.status(200).json({ ya_existe: true, producto: formatearProducto(existente) });
     }
 
     const resultado = await buscarEnApisExternas(codigo);
@@ -163,8 +293,7 @@ const buscarInfoExterna = async (req, res) => {
       imagen_url: resultado.data.imagen_url,
     });
   } catch (err) {
-    console.error('Error en buscarInfoExterna:', err);
-    return res.status(500).json({ mensaje: 'Error interno del servidor' });
+    return responderErrorProducto(res, err, 'buscarInfoExterna');
   }
 };
 
@@ -178,10 +307,9 @@ const obtener = async (req, res) => {
       return res.status(404).json({ mensaje: 'Producto no encontrado' });
     }
     await adjuntarProximasFechas([producto]);
-    return res.status(200).json(presentarProducto(producto));
+    return res.status(200).json(formatearProducto(producto));
   } catch (err) {
-    console.error('Error en obtener producto:', err);
-    return res.status(500).json({ mensaje: 'Error interno del servidor' });
+    return responderErrorProducto(res, err, 'obtener producto');
   }
 };
 
@@ -190,30 +318,39 @@ const crear = async (req, res) => {
   try {
     const { nombre, marca, categoria_id, precio, codigo_barras, stock_minimo, maneja_vencimiento } = req.body;
 
-    if (!nombre || !nombre.trim()) {
+    const nombreLimpio = typeof nombre === 'string' ? nombre.trim() : '';
+    const marcaLimpia = typeof marca === 'string' ? marca.trim() : '';
+
+    if (!nombreLimpio) {
       return res.status(400).json({ mensaje: 'El nombre del producto es requerido' });
     }
-    if (!marca || !marca.trim()) {
+    if (!marcaLimpia) {
       return res.status(400).json({ mensaje: 'La marca es requerida' });
     }
-    if (precio === undefined || precio === null || parseFloat(precio) <= 0) {
-      return res.status(400).json({ mensaje: 'El precio debe ser mayor a 0' });
+
+    const precioValidado = validarPrecioProducto(precio);
+    if (!precioValidado.ok) {
+      return res.status(400).json({ mensaje: precioValidado.error });
     }
-    if (stock_minimo !== undefined && stock_minimo !== null && stock_minimo !== '' && (isNaN(parseInt(stock_minimo, 10)) || parseInt(stock_minimo, 10) < 0)) {
-      return res.status(400).json({ mensaje: 'El stock mínimo no puede ser negativo' });
+
+    const stockMinimoValidado = parsearStockMinimo(stock_minimo);
+    if (!stockMinimoValidado.ok) {
+      return res.status(400).json({ mensaje: stockMinimoValidado.error });
     }
-    // iLike + trim: mismo criterio ya aplicado en Categoria/Proveedor — antes
-    // "Coca Cola" y "COCA COLA" (o con espacios de más) quedaban como
-    // productos distintos, cada uno con su propio stock y lotes.
+
     const duplicado = await Producto.findOne({
-      where: { nombre: { [Op.iLike]: nombre.trim() }, marca: { [Op.iLike]: marca.trim() } },
+      where: {
+        nombre: { [Op.iLike]: escaparLike(nombreLimpio) },
+        marca: { [Op.iLike]: escaparLike(marcaLimpia) },
+      },
     });
     if (duplicado) {
       return res.status(400).json({ mensaje: 'Ya existe un producto con ese nombre y marca' });
     }
 
-    if (codigo_barras) {
-      const existe = await Producto.findOne({ where: { codigo_barras } });
+    const codigoBarrasFinal = normalizarCodigoBarras(codigo_barras) ?? null;
+    if (codigoBarrasFinal !== null) {
+      const existe = await Producto.findOne({ where: { codigo_barras: codigoBarrasFinal } });
       if (existe) {
         return res.status(400).json({ mensaje: 'El código de barras ya está registrado en otro producto' });
       }
@@ -229,31 +366,24 @@ const crear = async (req, res) => {
 
     // El producto siempre nace con stock 0: el primer lote (cantidad,
     // proveedor, fecha de vencimiento, costo) se registra aparte vía
-    // Inventario → Entradas (registrarEntrada), igual que cualquier reposición
-    // posterior — así todo movimiento de stock queda en el historial de
-    // EntradaMercaderia desde el día uno, sin excepciones "mágicas" en la
-    // creación del producto.
+    // Inventario → Entradas (registrarEntrada).
     const productoCreado = await Producto.create({
-      nombre: nombre.trim(),
-      marca: marca.trim(),
+      nombre: nombreLimpio,
+      marca: marcaLimpia,
       categoria_id,
-      precio,
+      precio: precioValidado.valor,
       stock: 0,
-      codigo_barras: codigo_barras || null,
+      codigo_barras: codigoBarrasFinal,
       activo: true,
-      stock_minimo: stock_minimo !== undefined && stock_minimo !== null && stock_minimo !== '' ? parseInt(stock_minimo, 10) : null,
+      stock_minimo: stockMinimoValidado.valor !== undefined ? stockMinimoValidado.valor : null,
       maneja_vencimiento: maneja_vencimiento === undefined || maneja_vencimiento === null ? true : !!maneja_vencimiento,
     });
 
     const productoCompleto = await Producto.findByPk(productoCreado.id, { include: INCLUDE });
     await adjuntarProximasFechas([productoCompleto]);
-    return res.status(201).json(presentarProducto(productoCompleto));
+    return res.status(201).json(formatearProducto(productoCompleto));
   } catch (err) {
-    if (err.status && err.mensaje) {
-      return res.status(err.status).json({ mensaje: err.mensaje });
-    }
-    console.error('Error en crear producto:', err);
-    return res.status(500).json({ mensaje: 'Error interno del servidor' });
+    return responderErrorProducto(res, err, 'crear producto');
   }
 };
 
@@ -267,13 +397,41 @@ const actualizar = async (req, res) => {
 
     const { nombre, marca, categoria_id, proveedor_id, precio, codigo_barras, stock_minimo, maneja_vencimiento } = req.body;
 
-    const nombreFinal = nombre !== undefined ? nombre.trim() : producto.nombre;
-    const marcaFinal  = marca  !== undefined ? marca.trim()  : producto.marca;
+    let nombreFinal = producto.nombre;
+    if (nombre !== undefined) {
+      nombreFinal = typeof nombre === 'string' ? nombre.trim() : '';
+      if (!nombreFinal) {
+        return res.status(400).json({ mensaje: 'El nombre del producto es requerido' });
+      }
+    }
+
+    let marcaFinal = producto.marca;
+    if (marca !== undefined) {
+      marcaFinal = typeof marca === 'string' ? marca.trim() : '';
+      if (!marcaFinal) {
+        return res.status(400).json({ mensaje: 'La marca es requerida' });
+      }
+    }
+
+    let precioFinal;
+    if (precio !== undefined) {
+      const precioValidado = validarPrecioProducto(precio);
+      if (!precioValidado.ok) {
+        return res.status(400).json({ mensaje: precioValidado.error });
+      }
+      precioFinal = precioValidado.valor;
+    }
+
+    const stockMinimoValidado = parsearStockMinimo(stock_minimo);
+    if (!stockMinimoValidado.ok) {
+      return res.status(400).json({ mensaje: stockMinimoValidado.error });
+    }
+
     if (nombre !== undefined || marca !== undefined) {
       const duplicado = await Producto.findOne({
         where: {
-          nombre: { [Op.iLike]: nombreFinal },
-          marca: { [Op.iLike]: marcaFinal },
+          nombre: { [Op.iLike]: escaparLike(nombreFinal) },
+          marca: { [Op.iLike]: escaparLike(marcaFinal) },
           id: { [Op.ne]: producto.id },
         },
       });
@@ -282,15 +440,15 @@ const actualizar = async (req, res) => {
       }
     }
 
-    if (codigo_barras !== undefined) {
-      const existe = await Producto.findOne({ where: { codigo_barras, id: { [Op.ne]: producto.id } } });
+    // H-PRO-01: solo verificar unicidad cuando el código normalizado NO es null
+    const codigoBarrasFinal = normalizarCodigoBarras(codigo_barras);
+    if (codigoBarrasFinal !== undefined && codigoBarrasFinal !== null) {
+      const existe = await Producto.findOne({
+        where: { codigo_barras: codigoBarrasFinal, id: { [Op.ne]: producto.id } },
+      });
       if (existe) {
         return res.status(400).json({ mensaje: 'El código de barras ya está registrado en otro producto' });
       }
-    }
-
-    if (stock_minimo !== undefined && stock_minimo !== null && stock_minimo !== '' && (isNaN(parseInt(stock_minimo, 10)) || parseInt(stock_minimo, 10) < 0)) {
-      return res.status(400).json({ mensaje: 'El stock mínimo no puede ser negativo' });
     }
 
     // Verificar que la categoría exista (si se proporciona)
@@ -316,21 +474,18 @@ const actualizar = async (req, res) => {
     if (nombre !== undefined) producto.nombre = nombreFinal;
     if (marca !== undefined) producto.marca = marcaFinal;
     if (categoria_id !== undefined) producto.categoria_id = categoria_id;
-    if (precio !== undefined) producto.precio = precio;
-    if (codigo_barras !== undefined) producto.codigo_barras = codigo_barras || null;
-    if (stock_minimo !== undefined) {
-      producto.stock_minimo = stock_minimo === null || stock_minimo === '' ? null : parseInt(stock_minimo, 10);
-    }
+    if (precio !== undefined) producto.precio = precioFinal;
+    if (codigoBarrasFinal !== undefined) producto.codigo_barras = codigoBarrasFinal;
+    if (stock_minimo !== undefined) producto.stock_minimo = stockMinimoValidado.valor;
     if (maneja_vencimiento !== undefined) producto.maneja_vencimiento = !!maneja_vencimiento;
 
     await producto.save();
 
     const productoActualizado = await Producto.findByPk(producto.id, { include: INCLUDE });
     await adjuntarProximasFechas([productoActualizado]);
-    return res.status(200).json(presentarProducto(productoActualizado));
+    return res.status(200).json(formatearProducto(productoActualizado));
   } catch (err) {
-    console.error('Error en actualizar producto:', err);
-    return res.status(500).json({ mensaje: 'Error interno del servidor' });
+    return responderErrorProducto(res, err, 'actualizar producto');
   }
 };
 
@@ -345,8 +500,7 @@ const desactivar = async (req, res) => {
     await producto.update({ activo: false });
     return res.status(200).json({ mensaje: 'Producto desactivado' });
   } catch (err) {
-    console.error('Error en desactivar producto:', err);
-    return res.status(500).json({ mensaje: 'Error interno del servidor' });
+    return responderErrorProducto(res, err, 'desactivar producto');
   }
 };
 
@@ -361,38 +515,31 @@ const reactivar = async (req, res) => {
     await producto.update({ activo: true });
     return res.status(200).json({ mensaje: 'Producto reactivado' });
   } catch (err) {
-    console.error('Error en reactivar producto:', err);
-    return res.status(500).json({ mensaje: 'Error interno del servidor' });
+    return responderErrorProducto(res, err, 'reactivar producto');
   }
 };
 
-// Suma días a una fecha 'YYYY-MM-DD' sin pasar por conversión UTC (construye
-// y lee la fecha siempre en hora local del proceso, nunca via toISOString):
-// así el resultado no depende de en qué zona horaria corre el servidor.
+// Suma días a una fecha 'YYYY-MM-DD' sin pasar por conversión local/UTC ambigua.
 const sumarDias = (fechaStr, dias) => {
   const [anio, mes, dia] = fechaStr.split('-').map(Number);
-  const d = new Date(anio, mes - 1, dia);
-  d.setDate(d.getDate() + dias);
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
+  const d = new Date(Date.UTC(anio, mes - 1, dia + dias));
+  const yyyy = d.getUTCFullYear();
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
   return `${yyyy}-${mm}-${dd}`;
 };
 
-// ─── Productos próximos a vencer ──────────────────────────────────────────────
+// ─── Productos próximos a vencer (DEC-INV-01) ─────────────────────────────────
 const listarProximosVencer = async (req, res) => {
   try {
-    const dias = parseInt(req.query.dias, 10) || 30;
-    // Comparación fecha-contra-fecha (strings 'YYYY-MM-DD', hora Perú), no
-    // fecha-contra-instante: usar `new Date()` del proceso aquí dependía de
-    // la zona horaria del servidor, igual que el bug ya corregido en
-    // inventario.controller.js → validarFechaVencimiento.
+    const diasParsed = parseInt(req.query.dias, 10);
+    const dias = Number.isInteger(diasParsed) && diasParsed > 0 ? diasParsed : 30;
     const hoy = hoyPeru();
     const fechaLimite = sumarDias(hoy, dias);
 
     const entradas = await EntradaMercaderia.findAll({
       where: {
-        fecha_vencimiento: { [Op.ne]: null },
+        fecha_vencimiento: { [Op.ne]: null, [Op.lte]: fechaLimite },
         cantidad_restante: { [Op.gt]: 0 },
       },
       include: [
@@ -403,7 +550,8 @@ const listarProximosVencer = async (req, res) => {
     const mapa = {};
 
     for (const e of entradas) {
-      const fv = e.fecha_vencimiento; // DATEONLY: ya viene como 'YYYY-MM-DD'
+      if (!e.producto) continue;
+      const fv = e.fecha_vencimiento; // DATEONLY: 'YYYY-MM-DD'
       if (!mapa[e.producto_id]) {
         mapa[e.producto_id] = {
           id: e.producto.id,
@@ -414,7 +562,8 @@ const listarProximosVencer = async (req, res) => {
           proxima_fecha: null,
         };
       }
-      if (fv < hoy) {
+      // DEC-INV-01: un lote que vence HOY (fv <= hoy) ya está VENCIDO, nunca "Por vencer".
+      if (fv <= hoy) {
         mapa[e.producto_id].stock_vencido += e.cantidad_restante;
       } else if (fv <= fechaLimite) {
         mapa[e.producto_id].stock_por_vencer += e.cantidad_restante;
@@ -427,9 +576,19 @@ const listarProximosVencer = async (req, res) => {
     const resultado = Object.values(mapa);
     return res.status(200).json(resultado);
   } catch (err) {
-    console.error('Error en listarProximosVencer:', err);
-    return res.status(500).json({ mensaje: 'Error interno del servidor' });
+    return responderErrorProducto(res, err, 'listarProximosVencer');
   }
 };
 
-module.exports = { listar, listarActivos, buscarPorCodigo, buscarInfoExterna, obtener, crear, actualizar, desactivar, reactivar, listarProximosVencer };
+module.exports = {
+  listar,
+  listarActivos,
+  buscarPorCodigo,
+  buscarInfoExterna,
+  obtener,
+  crear,
+  actualizar,
+  desactivar,
+  reactivar,
+  listarProximosVencer,
+};

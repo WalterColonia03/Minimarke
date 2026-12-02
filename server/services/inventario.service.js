@@ -3,8 +3,8 @@ const { EntradaMercaderia, ConsumoLote, Producto } = require('../models');
 const { hoyPeru } = require('../utils/fechas');
 
 // Respaldo por si un lote llega sin código propio (el formulario de Entradas
-// ya genera uno solo, pero esto cubre cualquier otro camino que cree un lote
-// — solicitudes recibidas, ajustes positivos — para que ninguno quede sin
+// ya sugiere uno editable, pero esto cubre cualquier otro camino que cree un
+// lote — solicitudes recibidas, ajustes positivos — para que ninguno quede sin
 // forma de identificarlo).
 const generarCodigoLote = () => {
   const fecha = hoyPeru().replace(/-/g, '');
@@ -13,7 +13,14 @@ const generarCodigoLote = () => {
 };
 
 // ─── Crear lote (entrada de mercadería) ───────────────────────────────────────
+// Orden canónico anti-deadlock (H-INV-22): bloquear SIEMPRE Producto (FOR UPDATE)
+// ANTES de insertar/modificar EntradaMercaderia.
 const crearLote = async ({ producto_id, proveedor_id, cantidad, fecha_vencimiento, usuario_id, solicitud_id, costo_unitario, ajuste_id, codigo_lote }, t) => {
+  const producto = await Producto.findByPk(producto_id, { transaction: t, lock: t.LOCK.UPDATE });
+  if (!producto) {
+    throw { status: 404, mensaje: 'Producto no encontrado' };
+  }
+
   const lote = await EntradaMercaderia.create({
     producto_id,
     proveedor_id: proveedor_id || null,
@@ -26,8 +33,6 @@ const crearLote = async ({ producto_id, proveedor_id, cantidad, fecha_vencimient
     costo_unitario: costo_unitario ?? null,
     codigo_lote: codigo_lote?.trim() || generarCodigoLote(),
   }, { transaction: t });
-
-  const producto = await Producto.findByPk(producto_id, { transaction: t, lock: t.LOCK.UPDATE });
 
   if (costo_unitario != null) {
     const stockActual = producto.stock;
@@ -47,45 +52,36 @@ const crearLote = async ({ producto_id, proveedor_id, cantidad, fecha_vencimient
 };
 
 // ─── Consumir stock de lotes en orden FEFO (primero vence, primero sale) ─────
-// soloVigente=true excluye lotes ya vencidos de la selección (usado por
-// ventas: es ilegal vender producto vencido). Se deja en false por defecto
-// porque Bajas y Ajustes sí necesitan poder consumir lotes vencidos —de
-// hecho, dar de baja stock vencido es precisamente para eso.
-// entrada_id: si se especifica, restringe el consumo a ESE lote puntual en
-// vez de dejar que el sistema elija automáticamente por FEFO (usado por
-// Bajas cuando el usuario quiere dar de baja un lote específico, ej. uno
-// dañado que no es necesariamente el que vence primero).
-// soloVencido=true restringe el consumo SOLO a lotes ya vencidos (usado por
-// Bajas con motivo "Vencido" en modo automático): así una baja "por
-// vencimiento" nunca puede terminar descontando de stock todavía vigente,
-// aunque la cantidad pedida sea mayor a lo realmente vencido — en ese caso
-// esta función corta con "stock insuficiente" antes de tocar nada vigente.
+// Regla unificada DEC-INV-01 (America/Lima): fecha_vencimiento <= hoyPeru() es
+// VENCIDO (fuera de venta).
+// Orden canónico anti-deadlock (H-INV-22): bloquear Producto (FOR UPDATE)
+// PRIMERO y luego EntradaMercaderia (FOR UPDATE).
 const consumirStockFIFO = async ({ producto_id, cantidad, tipo, referencia = {}, soloVigente = false, soloVencido = false, entrada_id = null }, t) => {
+  const producto = await Producto.findByPk(producto_id, { transaction: t, lock: t.LOCK.UPDATE });
+  if (!producto) {
+    throw { status: 404, mensaje: 'Producto no encontrado' };
+  }
+
+  const hoy = hoyPeru();
   const where = { producto_id, cantidad_restante: { [Op.gt]: 0 } };
   if (entrada_id) {
     where.id = entrada_id;
-  } else if (soloVencido) {
-    // Mismo corte que "vigente" (vence HOY ya cuenta como vencido), pero en
-    // sentido inverso, y excluyendo lotes sin fecha (un lote sin vencimiento
-    // nunca puede considerarse "vencido").
-    where.fecha_vencimiento = { [Op.ne]: null, [Op.lte]: hoyPeru() };
+  }
+  if (soloVencido) {
+    // Mismo corte unificado DEC-INV-01: vence HOY ya cuenta como vencido;
+    // lotes sin fecha (no perecibles) nunca cuentan como vencidos.
+    where.fecha_vencimiento = { [Op.ne]: null, [Op.lte]: hoy };
   } else if (soloVigente) {
-    // Estrictamente después de hoy (en hora de Perú): un lote que vence hoy
-    // mismo ya NO se considera vigente (decisión de negocio: no se vende lo
-    // que vence hoy). Comparación fecha-contra-fecha (string), no
-    // fecha-contra-instante, para no arrastrar el desfase de zona horaria.
+    // Estrictamente después de hoy (hora Perú): vence hoy NO es vigente.
     where[Op.or] = [
       { fecha_vencimiento: null },
-      { fecha_vencimiento: { [Op.gt]: hoyPeru() } },
+      { fecha_vencimiento: { [Op.gt]: hoy } },
     ];
   }
 
   const lotes = await EntradaMercaderia.findAll({
     where,
-    // 'id' ASC como desempate final: sin esto, dos lotes con igual
-    // fecha_vencimiento (o ambos null) Y el mismo createdAt (colisión de
-    // milisegundo, posible en importaciones masivas) no tendrían un orden
-    // garantizado por SQL.
+    // 'id' ASC como desempate final determinista.
     order: [['fecha_vencimiento', 'ASC NULLS LAST'], ['createdAt', 'ASC'], ['id', 'ASC']],
     lock: t.LOCK.UPDATE,
     transaction: t,
@@ -126,7 +122,6 @@ const consumirStockFIFO = async ({ producto_id, cantidad, tipo, referencia = {},
 
   await ConsumoLote.bulkCreate(consumosData, { transaction: t });
 
-  const producto = await Producto.findByPk(producto_id, { transaction: t, lock: t.LOCK.UPDATE });
   producto.stock -= cantidad;
   await producto.save({ transaction: t });
 
@@ -134,21 +129,20 @@ const consumirStockFIFO = async ({ producto_id, cantidad, tipo, referencia = {},
 };
 
 // ─── Revertir un consumo (anulación de venta o baja) ──────────────────────────
-// reponerStock=false: para cuando se anula una venta pero el producto NO
-// vuelve a stock vendible (ej. devolución por daño/vencimiento) — el stock
-// ya está correctamente descontado (no se toca), y el ConsumoLote se
-// reconvierte a una baja real (bajaId) en vez de destruirse, para que la
-// pérdida quede trazable en Bajas de Inventario igual que una baja manual.
+// Orden canónico anti-deadlock (H-INV-22): al reponer stock se bloquean
+// primero los Producto (orden ascendente de id) y luego EntradaMercaderia
+// (orden ascendente de id).
 const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaId = null }, t) => {
   const where = tipo === 'Venta'
     ? { tipo: 'Venta', detalle_venta_id: referencia_id }
     : { tipo: 'Baja', baja_id: referencia_id };
 
-  // Lock de fila: si dos reversiones concurrentes apuntaran a los mismos
-  // ConsumoLote, la segunda espera a que la primera termine (commit) y los
-  // haya destruido/reconvertido — al reconsultar ya no los encuentra en su
-  // forma original, en vez de revertir el mismo consumo dos veces.
-  const consumos = await ConsumoLote.findAll({ where, transaction: t, lock: t.LOCK.UPDATE });
+  const consumos = await ConsumoLote.findAll({
+    where,
+    order: [['id', 'ASC']],
+    transaction: t,
+    lock: t.LOCK.UPDATE,
+  });
   if (!consumos.length) return;
 
   if (!reponerStock) {
@@ -161,44 +155,104 @@ const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaI
     return;
   }
 
-  let totalDevuelto = 0;
-  let producto_id = null;
+  const entradaIds = [...new Set(consumos.map((c) => c.entrada_id))].sort((a, b) => a - b);
 
+  // Lectura liviana de producto_id (columna inmutable) para adquirir locks
+  // de Producto ANTES de bloquear EntradaMercaderia (H-INV-22).
+  const lotesMeta = await EntradaMercaderia.findAll({
+    where: { id: entradaIds },
+    attributes: ['id', 'producto_id'],
+    transaction: t,
+  });
+  const productoIds = [...new Set(lotesMeta.map((l) => l.producto_id))].sort((a, b) => a - b);
+
+  const productosLock = new Map();
+  for (const pid of productoIds) {
+    const prod = await Producto.findByPk(pid, { transaction: t, lock: t.LOCK.UPDATE });
+    if (prod) productosLock.set(pid, prod);
+  }
+
+  const lotesLockRows = await EntradaMercaderia.findAll({
+    where: { id: entradaIds },
+    order: [['id', 'ASC']],
+    transaction: t,
+    lock: t.LOCK.UPDATE,
+  });
+  const lotesLock = new Map(lotesLockRows.map((l) => [l.id, l]));
+
+  const devueltoPorProducto = new Map();
   for (const consumo of consumos) {
-    const lote = await EntradaMercaderia.findByPk(consumo.entrada_id, { transaction: t, lock: t.LOCK.UPDATE });
+    const lote = lotesLock.get(consumo.entrada_id);
     if (lote) {
       lote.cantidad_restante += consumo.cantidad;
       await lote.save({ transaction: t });
-      producto_id = lote.producto_id;
+      devueltoPorProducto.set(
+        lote.producto_id,
+        (devueltoPorProducto.get(lote.producto_id) || 0) + consumo.cantidad
+      );
     }
-    totalDevuelto += consumo.cantidad;
     await consumo.destroy({ transaction: t });
   }
 
-  if (producto_id) {
-    const producto = await Producto.findByPk(producto_id, { transaction: t, lock: t.LOCK.UPDATE });
-    producto.stock += totalDevuelto;
-    await producto.save({ transaction: t });
+  for (const [pid, totalDevuelto] of devueltoPorProducto.entries()) {
+    const producto = productosLock.get(pid);
+    if (producto && totalDevuelto > 0) {
+      producto.stock += totalDevuelto;
+      await producto.save({ transaction: t });
+    }
   }
 };
 
-// ─── Stock realmente vigente (no vencido) de un producto ──────────────────────
-// Suma cantidad_restante solo de lotes sin vencer (o sin fecha) — un lote que
-// vence HOY mismo ya no cuenta como vigente —, para poder avisar de una vez
-// si el stock disponible está vencido, sin esperar a la transacción de la venta.
-const calcularStockVigente = async (producto_id) => {
+// ─── Stock realmente vigente (no vencido) de un producto (DEC-INV-01) ────────
+// Suma cantidad_restante solo de lotes con fecha_vencimiento IS NULL o
+// estrictamente > hoyPeru() (un lote que vence HOY ya cuenta como VENCIDO).
+const calcularStockVigente = async (producto_id, transaction = null) => {
+  const hoy = hoyPeru();
   const lotes = await EntradaMercaderia.findAll({
     where: {
       producto_id,
       cantidad_restante: { [Op.gt]: 0 },
       [Op.or]: [
         { fecha_vencimiento: null },
-        { fecha_vencimiento: { [Op.gt]: hoyPeru() } },
+        { fecha_vencimiento: { [Op.gt]: hoy } },
       ],
     },
     attributes: ['cantidad_restante'],
+    ...(transaction ? { transaction } : {}),
   });
   return lotes.reduce((suma, l) => suma + l.cantidad_restante, 0);
 };
 
-module.exports = { crearLote, consumirStockFIFO, revertirConsumo, calcularStockVigente };
+// Variante por lote de productos (DEC-INV-01), retorna Map<producto_id, number>.
+const obtenerStockVigente = async (productoIds, transaction = null) => {
+  const mapa = new Map();
+  if (!Array.isArray(productoIds) || productoIds.length === 0) return mapa;
+  for (const id of productoIds) mapa.set(id, 0);
+
+  const hoy = hoyPeru();
+  const lotes = await EntradaMercaderia.findAll({
+    where: {
+      producto_id: { [Op.in]: productoIds },
+      cantidad_restante: { [Op.gt]: 0 },
+      [Op.or]: [
+        { fecha_vencimiento: null },
+        { fecha_vencimiento: { [Op.gt]: hoy } },
+      ],
+    },
+    attributes: ['producto_id', 'cantidad_restante'],
+    ...(transaction ? { transaction } : {}),
+  });
+
+  for (const lote of lotes) {
+    mapa.set(lote.producto_id, (mapa.get(lote.producto_id) || 0) + lote.cantidad_restante);
+  }
+  return mapa;
+};
+
+module.exports = {
+  crearLote,
+  consumirStockFIFO,
+  revertirConsumo,
+  calcularStockVigente,
+  obtenerStockVigente,
+};

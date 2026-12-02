@@ -6,44 +6,26 @@ const {
   EntradaMercaderia,
   BajaInventario,
   SolicitudReposicion,
-  Usuario,
   AjusteInventario,
 } = require('../models');
 const { presentarEntrada, presentarBaja, presentarSolicitud, presentarAjuste } = require('../presenters/inventario.presenter');
 const { crearLote, consumirStockFIFO } = require('../services/inventario.service');
-const { construirFiltroFechaPeru, hoyPeru } = require('../utils/fechas');
+const { construirFiltroFechaPeru, hoyPeru, esFechaIsoValida } = require('../utils/fechas');
+const {
+  parsearEnteroEstricto,
+  esLoteVencidoPeru,
+  validarFechaVencimientoIngresoPeru,
+  normalizarCodigoLote,
+  parsearCostoUnitarioOpcional,
+} = require('../utils/validacion');
 
-const AÑOS_MAXIMOS_VENCIMIENTO = 15;
-
-// Si el producto maneja vencimiento, la fecha es obligatoria: un lote sin
-// fecha de vencimiento se trata como vigente para siempre (nunca se bloquea
-// su venta aunque pase el tiempo), así que dejarla vacía anularía en la
-// práctica el control de "no vender vencido". Si el producto NO maneja
-// vencimiento (Encendedor, cepillos, productos no perecederos, etc.) el campo no aplica y no se valida.
-// No se exige un mínimo de días desde hoy: hay productos de vida corta
-// legítimos (pan del día, lácteos) que vencen mañana mismo — ese caso se
-// advierte en el frontend, no se bloquea aquí. Sí se pone un tope superior
-// para atrapar errores de tipeo obvios (ej. poner "2099" sin querer).
-//
-// Comparación fecha-contra-fecha (strings 'YYYY-MM-DD', vía hoyPeru()), no
-// fecha-contra-instante: comparar contra `new Date()` sin más se rompe si el
-// proceso corre en una zona horaria distinta a Perú (ej. UTC en el server).
-// Por la noche en Perú, UTC ya rodó al día siguiente, así que "hoy" quedaba
-// adelantado un día y el sistema rechazaba como "anterior a hoy" una fecha
-// que en Perú sí era hoy mismo.
+// Regla unificada DEC-INV-01 (hora oficial America/Lima):
+// si el producto maneja vencimiento, la fecha es obligatoria, válida en el
+// calendario YYYY-MM-DD y estrictamente mayor a hoy (a partir de mañana).
 const validarFechaVencimiento = (fechaStr, manejaVencimiento = true) => {
   if (!manejaVencimiento) return null;
-  if (!fechaStr) return 'La fecha de vencimiento es obligatoria para este producto';
-  if (isNaN(new Date(`${fechaStr}T00:00:00`).getTime())) return 'Fecha de vencimiento inválida';
-
-  const hoy = hoyPeru();
-  if (fechaStr < hoy) return 'La fecha de vencimiento no puede ser anterior a hoy';
-
-  const [anioHoy, mesHoy, diaHoy] = hoy.split('-');
-  const fechaMaxima = `${Number(anioHoy) + AÑOS_MAXIMOS_VENCIMIENTO}-${mesHoy}-${diaHoy}`;
-  if (fechaStr > fechaMaxima) return `La fecha de vencimiento no puede ser mayor a ${AÑOS_MAXIMOS_VENCIMIENTO} años a partir de hoy`;
-
-  return null;
+  const resultado = validarFechaVencimientoIngresoPeru(fechaStr);
+  return resultado.ok ? null : resultado.error;
 };
 
 const INCLUDES_ENTRADA = [
@@ -54,26 +36,81 @@ const INCLUDES_ENTRADA = [
   { association: 'ajuste', attributes: ['id'] },
 ];
 
+const MOTIVOS_BAJA = ['Vencido', 'Dañado', 'Robo o faltante', 'Consumo interno', 'Error de registro', 'Otro'];
+
+const INCLUDE_BAJA = [
+  { association: 'producto', attributes: ['id', 'nombre', 'marca'] },
+  { association: 'usuario', attributes: ['id', 'nombre'] },
+  {
+    association: 'consumos',
+    include: [{ association: 'lote', attributes: ['id', 'codigo_lote', 'fecha_vencimiento'] }],
+  },
+];
+
+const ESTADOS_SOLICITUD = ['Pendiente', 'Aprobada', 'Rechazada', 'Completada'];
+
+const INCLUDE_SOLICITUD = [
+  { association: 'producto', attributes: ['id', 'nombre', 'marca', 'maneja_vencimiento'] },
+  { association: 'proveedor', attributes: ['id', 'nombre'] },
+  { association: 'solicitante', attributes: ['id', 'nombre'] },
+  { association: 'aprobador', attributes: ['id', 'nombre'] },
+  { association: 'entradas', attributes: ['id', 'cantidad', 'codigo_lote', 'costo_unitario'] },
+];
+
+const presentarSolicitudEnriquecida = (solicitud) => {
+  const base = presentarSolicitud(solicitud);
+  const entradas = Array.isArray(solicitud.entradas) ? solicitud.entradas : [];
+  const cantidadRecibida = entradas.length > 0
+    ? entradas.reduce((suma, e) => suma + Number(e.cantidad || 0), 0)
+    : null;
+  return {
+    ...base,
+    cantidad_recibida: cantidadRecibida,
+  };
+};
+
 // ─── Entradas ─────────────────────────────────────────────────────────────────
 
 const registrarEntrada = async (req, res) => {
   try {
-    const { producto_id, proveedor_id, cantidad, fecha_vencimiento, costo_unitario, codigo_lote } = req.body;
+    const { producto_id, proveedor_id, cantidad, fecha_vencimiento, costo_unitario, codigo_lote } = req.body || {};
 
-    if (!Number.isInteger(Number(cantidad)) || Number(cantidad) < 1) {
+    const prodIdRes = parsearEnteroEstricto(producto_id, { min: 1 });
+    if (!prodIdRes.ok) {
+      return res.status(400).json({ mensaje: 'El producto seleccionado no es válido' });
+    }
+
+    const cantidadRes = parsearEnteroEstricto(cantidad, { min: 1 });
+    if (!cantidadRes.ok) {
       return res.status(400).json({ mensaje: 'La cantidad debe ser un número entero mayor a 0' });
     }
 
-    if (costo_unitario != null && (isNaN(Number(costo_unitario)) || Number(costo_unitario) <= 0)) {
-      return res.status(400).json({ mensaje: 'El costo unitario debe ser mayor a 0' });
+    const costoRes = parsearCostoUnitarioOpcional(costo_unitario);
+    if (!costoRes.ok) {
+      return res.status(400).json({ mensaje: costoRes.error });
     }
 
-    if (codigo_lote != null && String(codigo_lote).length > 100) {
-      return res.status(400).json({ mensaje: 'El código de lote no puede superar los 100 caracteres' });
+    const loteRes = normalizarCodigoLote(codigo_lote);
+    if (!loteRes.ok) {
+      return res.status(400).json({ mensaje: loteRes.error });
     }
 
-    const entrada = await sequelize.transaction(async (t) => {
-      const producto = await Producto.findByPk(producto_id, { transaction: t });
+    let proveedorIdParam = null;
+    if (proveedor_id !== undefined && proveedor_id !== null && proveedor_id !== '') {
+      const provIdRes = parsearEnteroEstricto(proveedor_id, { min: 1 });
+      if (!provIdRes.ok) {
+        return res.status(400).json({ mensaje: 'El proveedor seleccionado no es válido' });
+      }
+      proveedorIdParam = provIdRes.valor;
+    }
+
+    const entradaCompleta = await sequelize.transaction(async (t) => {
+      // Orden canónico anti-deadlock (H-INV-04 / H-INV-22 / DEC-INV-20):
+      // bloquear Producto (FOR UPDATE) ANTES de contar entradas históricas o crear lotes.
+      const producto = await Producto.findByPk(prodIdRes.valor, {
+        transaction: t,
+        lock: t.LOCK.UPDATE,
+      });
       if (!producto || !producto.activo) {
         throw { status: 404, mensaje: 'Producto no encontrado o inactivo' };
       }
@@ -81,45 +118,45 @@ const registrarEntrada = async (req, res) => {
       const errorFecha = validarFechaVencimiento(fecha_vencimiento, producto.maneja_vencimiento);
       if (errorFecha) throw { status: 400, mensaje: errorFecha };
 
-      // El Almacenero solo puede registrar la primera carga de stock de un
-      // producto (nunca tuvo ninguna entrada) directo desde acá. A partir de
-      // la segunda entrada en adelante es una reposición, y esa debe pasar
-      // por una solicitud aprobada (Solicitudes → completar), no por este
-      // formulario libre — si no, cualquiera podía "reponer" cualquier
-      // cantidad sin que nadie la haya pedido. El Administrador no tiene
-      // esta restricción.
+      // DEC-INV-20: primera carga única histórica para Almacenero.
+      // Bajo el lock FOR UPDATE sobre Producto, un segundo intento concurrente o
+      // posterior (aunque producto.stock haya vuelto a 0) siempre devuelve 403.
       if (req.usuario.rol === 'Almacenero') {
-        const tieneEntradasPrevias = await EntradaMercaderia.count({ where: { producto_id }, transaction: t });
+        const tieneEntradasPrevias = await EntradaMercaderia.count({
+          where: { producto_id: prodIdRes.valor },
+          transaction: t,
+        });
         if (tieneEntradasPrevias > 0) {
-          throw { status: 403, mensaje: 'Este producto ya tiene stock registrado. Para reponerlo, crea una solicitud de reposición desde el módulo de Solicitudes.' };
+          throw {
+            status: 403,
+            mensaje: 'Este producto ya tiene historial de entradas. La primera carga es única; para reponerlo, crea una solicitud de reposición desde el módulo de Solicitudes.',
+          };
         }
       }
 
-      // Proveedor opcional: hay compras informales (mercado mayorista, sin
-      // proveedor formal) que no deberían bloquear registrar la entrada. Si
-      // se manda uno, sí se valida que exista y esté activo.
       let proveedorIdValidado = null;
-      if (proveedor_id) {
-        const proveedor = await Proveedor.findByPk(proveedor_id, { transaction: t });
+      if (proveedorIdParam !== null) {
+        const proveedor = await Proveedor.findByPk(proveedorIdParam, { transaction: t });
         if (!proveedor || !proveedor.activo) {
           throw { status: 404, mensaje: 'Proveedor no encontrado o inactivo' };
         }
         proveedorIdValidado = proveedor.id;
       }
 
-      return crearLote({
-        producto_id,
+      const entradaCreada = await crearLote({
+        producto_id: prodIdRes.valor,
         proveedor_id: proveedorIdValidado,
-        cantidad: Number(cantidad),
-        fecha_vencimiento: producto.maneja_vencimiento ? (fecha_vencimiento || null) : null,
+        cantidad: cantidadRes.valor,
+        fecha_vencimiento: producto.maneja_vencimiento ? fecha_vencimiento.trim() : null,
         usuario_id: req.usuario.id,
-        costo_unitario: costo_unitario != null ? Number(costo_unitario) : null,
-        codigo_lote,
+        costo_unitario: costoRes.valor,
+        codigo_lote: loteRes.valor,
       }, t);
-    });
 
-    const entradaCompleta = await EntradaMercaderia.findByPk(entrada.id, {
-      include: INCLUDES_ENTRADA,
+      return EntradaMercaderia.findByPk(entradaCreada.id, {
+        include: INCLUDES_ENTRADA,
+        transaction: t,
+      });
     });
 
     return res.status(201).json(presentarEntrada(entradaCompleta));
@@ -128,6 +165,91 @@ const registrarEntrada = async (req, res) => {
       return res.status(err.status).json({ mensaje: err.mensaje });
     }
     console.error('Error en registrarEntrada:', err);
+    return res.status(500).json({ mensaje: 'Error interno del servidor' });
+  }
+};
+
+// DEC-INV-21: completar o actualizar el costo_unitario de una entrada existente
+// (exclusivo para Administrador, Gerente y SuperAdmin).
+const actualizarCostoEntrada = async (req, res) => {
+  try {
+    const entradaIdRes = parsearEnteroEstricto(req.params.id, { min: 1 });
+    if (!entradaIdRes.ok) {
+      return res.status(400).json({ mensaje: 'ID de entrada inválido' });
+    }
+
+    if (!req.body || !Object.prototype.hasOwnProperty.call(req.body, 'costo_unitario')) {
+      return res.status(400).json({ mensaje: 'Debes indicar el campo costo_unitario' });
+    }
+
+    const costoRes = parsearCostoUnitarioOpcional(req.body.costo_unitario);
+    if (!costoRes.ok) {
+      return res.status(400).json({ mensaje: costoRes.error });
+    }
+
+    const entradaCompleta = await sequelize.transaction(async (t) => {
+      const entradaMeta = await EntradaMercaderia.findByPk(entradaIdRes.valor, {
+        attributes: ['id', 'producto_id'],
+        transaction: t,
+      });
+      if (!entradaMeta) {
+        throw { status: 404, mensaje: 'Entrada de mercadería no encontrada' };
+      }
+
+      // Orden canónico anti-deadlock (H-INV-22): Producto primero, luego EntradaMercaderia.
+      const producto = await Producto.findByPk(entradaMeta.producto_id, {
+        transaction: t,
+        lock: t.LOCK.UPDATE,
+      });
+
+      const entrada = await EntradaMercaderia.findByPk(entradaIdRes.valor, {
+        transaction: t,
+        lock: t.LOCK.UPDATE,
+      });
+      if (!entrada) {
+        throw { status: 404, mensaje: 'Entrada de mercadería no encontrada' };
+      }
+
+      entrada.costo_unitario = costoRes.valor;
+      await entrada.save({ transaction: t });
+
+      if (producto) {
+        const lotesRestantesConCosto = await EntradaMercaderia.findAll({
+          where: {
+            producto_id: producto.id,
+            cantidad_restante: { [Op.gt]: 0 },
+            costo_unitario: { [Op.ne]: null },
+          },
+          attributes: ['cantidad_restante', 'costo_unitario'],
+          transaction: t,
+        });
+
+        const totalUnidades = lotesRestantesConCosto.reduce((acc, l) => acc + Number(l.cantidad_restante), 0);
+        if (totalUnidades > 0) {
+          const sumaCostos = lotesRestantesConCosto.reduce(
+            (acc, l) => acc + Number(l.cantidad_restante) * parseFloat(l.costo_unitario),
+            0
+          );
+          producto.costo_promedio = parseFloat((sumaCostos / totalUnidades).toFixed(4));
+          await producto.save({ transaction: t });
+        } else if (costoRes.valor !== null && producto.costo_promedio == null) {
+          producto.costo_promedio = parseFloat(costoRes.valor);
+          await producto.save({ transaction: t });
+        }
+      }
+
+      return EntradaMercaderia.findByPk(entrada.id, {
+        include: INCLUDES_ENTRADA,
+        transaction: t,
+      });
+    });
+
+    return res.status(200).json(presentarEntrada(entradaCompleta));
+  } catch (err) {
+    if (err.status && err.mensaje) {
+      return res.status(err.status).json({ mensaje: err.mensaje });
+    }
+    console.error('Error en actualizarCostoEntrada:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
   }
 };
@@ -145,8 +267,12 @@ const listarEntradas = async (req, res) => {
       where.createdAt = filtroFecha.where;
     }
 
-    if (producto_id) {
-      where.producto_id = producto_id;
+    if (producto_id !== undefined && producto_id !== '') {
+      const prodIdRes = parsearEnteroEstricto(producto_id, { min: 1 });
+      if (!prodIdRes.ok) {
+        return res.status(400).json({ mensaje: 'ID de producto inválido' });
+      }
+      where.producto_id = prodIdRes.valor;
     }
 
     const entradas = await EntradaMercaderia.findAll({
@@ -164,25 +290,17 @@ const listarEntradas = async (req, res) => {
 
 // ─── Bajas ────────────────────────────────────────────────────────────────────
 
-const MOTIVOS_BAJA = ['Vencido', 'Dañado', 'Robo o faltante', 'Consumo interno', 'Error de registro', 'Otro'];
-
-// Incluye los ConsumoLote de cada baja (con su lote de origen) para poder
-// mostrar de qué lote(s) exacto salió cada baja — así queda vinculado con lo
-// que se ve en Productos → Ver lotes.
-const INCLUDE_BAJA = [
-  { association: 'producto', attributes: ['id', 'nombre', 'marca'] },
-  { association: 'usuario', attributes: ['id', 'nombre'] },
-  {
-    association: 'consumos',
-    include: [{ association: 'lote', attributes: ['id', 'codigo_lote', 'fecha_vencimiento'] }],
-  },
-];
-
 const registrarBaja = async (req, res) => {
   try {
-    const { producto_id, cantidad, motivo, motivo_detalle, entrada_id } = req.body;
+    const { producto_id, cantidad, motivo, motivo_detalle, observacion, entrada_id } = req.body || {};
 
-    if (!Number.isInteger(Number(cantidad)) || Number(cantidad) < 1) {
+    const prodIdRes = parsearEnteroEstricto(producto_id, { min: 1 });
+    if (!prodIdRes.ok) {
+      return res.status(400).json({ mensaje: 'El producto seleccionado no es válido' });
+    }
+
+    const cantidadRes = parsearEnteroEstricto(cantidad, { min: 1 });
+    if (!cantidadRes.ok) {
       return res.status(400).json({ mensaje: 'La cantidad debe ser un número entero mayor a 0' });
     }
 
@@ -190,38 +308,52 @@ const registrarBaja = async (req, res) => {
       return res.status(400).json({ mensaje: 'El motivo de baja no es válido' });
     }
 
-    // Un producto dañado es un lote físico puntual, no "todo lo vencido" ni
-    // un promedio general: forzar a elegir el lote exacto evita que el
-    // sistema descuente por FEFO de un lote sano en vez del realmente dañado.
-    if (motivo === 'Dañado' && !entrada_id) {
+    const rawDetalle = motivo_detalle !== undefined ? motivo_detalle : observacion;
+    if (rawDetalle !== undefined && rawDetalle !== null && typeof rawDetalle !== 'string') {
+      return res.status(400).json({ mensaje: 'El detalle u observación de baja debe ser texto' });
+    }
+    const detalleLimpio = typeof rawDetalle === 'string' && rawDetalle.trim() ? rawDetalle.trim() : null;
+
+    if (motivo === 'Dañado' && (entrada_id === undefined || entrada_id === null || entrada_id === '')) {
       return res.status(400).json({ mensaje: 'Para dar de baja un producto dañado debes indicar el lote específico afectado' });
     }
 
-    const baja = await sequelize.transaction(async (t) => {
-      const producto = await Producto.findByPk(producto_id, { transaction: t });
+    let entradaIdParam = null;
+    if (entrada_id !== undefined && entrada_id !== null && entrada_id !== '') {
+      const entIdRes = parsearEnteroEstricto(entrada_id, { min: 1 });
+      if (!entIdRes.ok) {
+        return res.status(400).json({ mensaje: 'El lote seleccionado no es válido' });
+      }
+      entradaIdParam = entIdRes.valor;
+    }
+
+    const bajaCompleta = await sequelize.transaction(async (t) => {
+      // Orden canónico anti-deadlock (H-INV-22): bloquear Producto (FOR UPDATE)
+      // ANTES de bloquear EntradaMercaderia.
+      const producto = await Producto.findByPk(prodIdRes.valor, {
+        transaction: t,
+        lock: t.LOCK.UPDATE,
+      });
       if (!producto || !producto.activo) {
         throw { status: 404, mensaje: 'Producto no encontrado o inactivo' };
       }
 
-      if (producto.stock < cantidad) {
+      if (producto.stock < cantidadRes.valor) {
         throw { status: 400, mensaje: 'Stock insuficiente para realizar la baja' };
       }
 
-      // Lote específico opcional: si se indica, la baja se descuenta SOLO de
-      // ese lote (ej. un lote puntual dañado), en vez de dejar que el
-      // sistema elija automáticamente por FEFO.
       let entradaIdValidado = null;
-      if (entrada_id) {
-        const lote = await EntradaMercaderia.findByPk(entrada_id, { transaction: t });
-        if (!lote || lote.producto_id !== Number(producto_id)) {
+      if (entradaIdParam !== null) {
+        const lote = await EntradaMercaderia.findByPk(entradaIdParam, {
+          transaction: t,
+          lock: t.LOCK.UPDATE,
+        });
+        if (!lote || lote.producto_id !== prodIdRes.valor) {
           throw { status: 404, mensaje: 'El lote seleccionado no existe o no pertenece a este producto' };
         }
-        // "Vencido" es el único motivo que puede tocar stock vencido: un
-        // lote ya vencido no puede darse de baja con otro motivo (Dañado,
-        // Robo, etc.) porque su causa real y verificable ya es el
-        // vencimiento, y mezclar motivos ensuciaría cualquier reporte que
-        // dependa de esta clasificación.
-        const loteVencido = !!(lote.fecha_vencimiento && lote.fecha_vencimiento <= hoyPeru());
+        // DEC-INV-01: fecha_vencimiento <= hoyPeru() es VENCIDO.
+        // "Vencido" solo toca lotes vencidos; los otros motivos solo tocan lotes vigentes.
+        const loteVencido = esLoteVencidoPeru(lote.fecha_vencimiento);
         if (motivo === 'Vencido' && !loteVencido) {
           throw { status: 400, mensaje: 'El lote seleccionado no está vencido. Elige otro motivo o selecciona un lote vencido.' };
         }
@@ -232,34 +364,27 @@ const registrarBaja = async (req, res) => {
       }
 
       const bajaCreada = await BajaInventario.create({
-        producto_id,
-        cantidad,
+        producto_id: prodIdRes.valor,
+        cantidad: cantidadRes.valor,
         motivo,
-        motivo_detalle: motivo_detalle || null,
+        motivo_detalle: detalleLimpio,
         usuario_id: req.usuario.id,
       }, { transaction: t });
 
       await consumirStockFIFO({
-        producto_id,
-        cantidad,
+        producto_id: prodIdRes.valor,
+        cantidad: cantidadRes.valor,
         tipo: 'Baja',
         referencia: { baja_id: bajaCreada.id },
         entrada_id: entradaIdValidado,
-        // Sin lote elegido a mano: "Vencido" solo puede tomar de lotes
-        // realmente vencidos; cualquier otro motivo solo puede tomar de
-        // stock vigente (nunca de lo ya vencido, que se da de baja aparte
-        // con motivo "Vencido"). Si la cantidad pedida no alcanza dentro de
-        // ese subconjunto, consumirStockFIFO corta con un mensaje claro y la
-        // transacción entera se revierte, sin dejar stock a medio consumir.
         soloVencido: motivo === 'Vencido' && !entradaIdValidado,
         soloVigente: motivo !== 'Vencido' && !entradaIdValidado,
       }, t);
 
-      return bajaCreada;
-    });
-
-    const bajaCompleta = await BajaInventario.findByPk(baja.id, {
-      include: INCLUDE_BAJA,
+      return BajaInventario.findByPk(bajaCreada.id, {
+        include: INCLUDE_BAJA,
+        transaction: t,
+      });
     });
 
     return res.status(201).json(presentarBaja(bajaCompleta));
@@ -285,8 +410,12 @@ const listarBajas = async (req, res) => {
       where.createdAt = filtroFecha.where;
     }
 
-    if (producto_id) {
-      where.producto_id = producto_id;
+    if (producto_id !== undefined && producto_id !== '') {
+      const prodIdRes = parsearEnteroEstricto(producto_id, { min: 1 });
+      if (!prodIdRes.ok) {
+        return res.status(400).json({ mensaje: 'ID de producto inválido' });
+      }
+      where.producto_id = prodIdRes.valor;
     }
 
     const bajas = await BajaInventario.findAll({
@@ -306,72 +435,96 @@ const listarBajas = async (req, res) => {
 
 const registrarAjuste = async (req, res) => {
   try {
-    const { producto_id, cantidad_contada, observaciones } = req.body;
+    const body = req.body || {};
+    const { producto_id, observaciones } = body;
 
-    if (!Number.isInteger(Number(cantidad_contada)) || Number(cantidad_contada) < 0) {
+    const prodIdRes = parsearEnteroEstricto(producto_id, { min: 1 });
+    if (!prodIdRes.ok) {
+      return res.status(400).json({ mensaje: 'El producto seleccionado no es válido' });
+    }
+
+    // H-INV-20 / DEC-CAT-20: validación estricta del conteo (acepta explícito 0 / "0",
+    // rechaza "", "   ", null, undefined, booleanos, decimales y texto no numérico).
+    const rawCantidadContada = Object.prototype.hasOwnProperty.call(body, 'cantidad_contada')
+      ? body.cantidad_contada
+      : body.stock_nuevo;
+
+    const contadaRes = parsearEnteroEstricto(rawCantidadContada, { min: 0 });
+    if (!contadaRes.ok) {
       return res.status(400).json({ mensaje: 'La cantidad contada debe ser un número entero mayor o igual a 0' });
     }
 
-    const ajuste = await sequelize.transaction(async (t) => {
-      const producto = await Producto.findByPk(producto_id, { transaction: t, lock: t.LOCK.UPDATE });
+    const costoRes = parsearCostoUnitarioOpcional(body.costo_unitario);
+    if (!costoRes.ok) {
+      return res.status(400).json({ mensaje: costoRes.error });
+    }
+
+    const loteRes = normalizarCodigoLote(body.codigo_lote);
+    if (!loteRes.ok) {
+      return res.status(400).json({ mensaje: loteRes.error });
+    }
+
+    const ajusteCompleto = await sequelize.transaction(async (t) => {
+      // Orden canónico anti-deadlock (H-INV-22): bloquear Producto (FOR UPDATE) PRIMERO.
+      const producto = await Producto.findByPk(prodIdRes.valor, {
+        transaction: t,
+        lock: t.LOCK.UPDATE,
+      });
       if (!producto || !producto.activo) {
         throw { status: 404, mensaje: 'Producto no encontrado o inactivo' };
       }
 
       const cantidadSistema = producto.stock;
-      const cantidadContada = Number(cantidad_contada);
+      const cantidadContada = contadaRes.valor;
       const diferencia = cantidadContada - cantidadSistema;
 
       if (diferencia === 0) {
         throw { status: 400, mensaje: 'El conteo coincide con el stock del sistema; no se requiere ajuste' };
       }
 
-      // Un ajuste positivo crea un lote nuevo (ver crearLote más abajo), así
-      // que si el producto maneja vencimiento necesita la misma fecha que
-      // cualquier otro lote — de lo contrario quedaba un lote "fantasma" que
-      // el sistema FEFO nunca trata como vencido.
       let fechaVencimientoAjuste = null;
       if (diferencia > 0) {
-        const errorFecha = validarFechaVencimiento(req.body.fecha_vencimiento, producto.maneja_vencimiento);
+        const errorFecha = validarFechaVencimiento(body.fecha_vencimiento, producto.maneja_vencimiento);
         if (errorFecha) throw { status: 400, mensaje: errorFecha };
-        fechaVencimientoAjuste = producto.maneja_vencimiento ? req.body.fecha_vencimiento : null;
+        fechaVencimientoAjuste = producto.maneja_vencimiento ? body.fecha_vencimiento.trim() : null;
       }
 
       const ajusteCreado = await AjusteInventario.create({
-        producto_id,
+        producto_id: prodIdRes.valor,
         cantidad_sistema: cantidadSistema,
         cantidad_contada: cantidadContada,
         diferencia,
-        observaciones: observaciones || null,
+        observaciones: typeof observaciones === 'string' && observaciones.trim() ? observaciones.trim() : null,
         usuario_id: req.usuario.id,
       }, { transaction: t });
 
       if (diferencia > 0) {
         await crearLote({
-          producto_id,
+          producto_id: prodIdRes.valor,
           proveedor_id: null,
           cantidad: diferencia,
           fecha_vencimiento: fechaVencimientoAjuste,
           usuario_id: req.usuario.id,
           ajuste_id: ajusteCreado.id,
+          costo_unitario: costoRes.valor,
+          codigo_lote: loteRes.valor,
         }, t);
       } else {
         await consumirStockFIFO({
-          producto_id,
+          producto_id: prodIdRes.valor,
           cantidad: Math.abs(diferencia),
           tipo: 'Ajuste',
           referencia: { ajuste_id: ajusteCreado.id },
         }, t);
       }
 
-      return ajusteCreado;
-    });
-
-    const ajusteCompleto = await AjusteInventario.findByPk(ajuste.id, {
-      include: [
-        { association: 'producto', attributes: ['id', 'nombre', 'marca'] },
-        { association: 'usuario', attributes: ['id', 'nombre'] },
-      ],
+      return AjusteInventario.findByPk(ajusteCreado.id, {
+        include: [
+          { association: 'producto', attributes: ['id', 'nombre', 'marca'] },
+          { association: 'usuario', attributes: ['id', 'nombre'] },
+        ],
+        transaction: t,
+      });
     });
 
     return res.status(201).json(presentarAjuste(ajusteCompleto));
@@ -397,8 +550,12 @@ const listarAjustes = async (req, res) => {
       where.createdAt = filtroFecha.where;
     }
 
-    if (producto_id) {
-      where.producto_id = producto_id;
+    if (producto_id !== undefined && producto_id !== '') {
+      const prodIdRes = parsearEnteroEstricto(producto_id, { min: 1 });
+      if (!prodIdRes.ok) {
+        return res.status(400).json({ mensaje: 'ID de producto inválido' });
+      }
+      where.producto_id = prodIdRes.valor;
     }
 
     const ajustes = await AjusteInventario.findAll({
@@ -419,30 +576,45 @@ const listarAjustes = async (req, res) => {
 
 // ─── Solicitudes ──────────────────────────────────────────────────────────────
 
-const INCLUDE_SOLICITUD = [
-  { association: 'producto', attributes: ['id', 'nombre', 'marca', 'maneja_vencimiento'] },
-  { association: 'proveedor', attributes: ['id', 'nombre'] },
-  { association: 'solicitante', attributes: ['id', 'nombre'] },
-  { association: 'aprobador', attributes: ['id', 'nombre'] },
-];
-
 const crearSolicitud = async (req, res) => {
   try {
-    const { producto_id, cantidad, proveedor_id } = req.body;
+    const { producto_id, cantidad, proveedor_id } = req.body || {};
 
-    if (!Number.isInteger(Number(cantidad)) || Number(cantidad) <= 0) {
+    const prodIdRes = parsearEnteroEstricto(producto_id, { min: 1 });
+    if (!prodIdRes.ok) {
+      return res.status(400).json({ mensaje: 'El producto seleccionado no es válido' });
+    }
+
+    const cantidadRes = parsearEnteroEstricto(cantidad, { min: 1 });
+    if (!cantidadRes.ok) {
       return res.status(400).json({ mensaje: 'La cantidad debe ser un número entero mayor a 0' });
     }
 
-    const producto = await Producto.findByPk(producto_id);
+    let proveedorIdValidado = null;
+    if (proveedor_id !== undefined && proveedor_id !== null && proveedor_id !== '') {
+      const provIdRes = parsearEnteroEstricto(proveedor_id, { min: 1 });
+      if (!provIdRes.ok) {
+        return res.status(400).json({ mensaje: 'El proveedor seleccionado no es válido' });
+      }
+      const proveedor = await Proveedor.findByPk(provIdRes.valor);
+      if (!proveedor || !proveedor.activo) {
+        return res.status(400).json({ mensaje: 'El proveedor seleccionado no existe o está inactivo' });
+      }
+      proveedorIdValidado = proveedor.id;
+    }
+
+    const producto = await Producto.findByPk(prodIdRes.valor);
     if (!producto) {
       return res.status(404).json({ mensaje: 'Producto no encontrado' });
     }
+    if (!producto.activo) {
+      return res.status(400).json({ mensaje: 'No se puede crear una solicitud para un producto inactivo' });
+    }
 
     const solicitud = await SolicitudReposicion.create({
-      producto_id,
-      cantidad,
-      proveedor_id: proveedor_id || null,
+      producto_id: prodIdRes.valor,
+      cantidad: cantidadRes.valor,
+      proveedor_id: proveedorIdValidado,
       estado: 'Pendiente',
       usuario_solicitante_id: req.usuario.id,
     });
@@ -451,7 +623,7 @@ const crearSolicitud = async (req, res) => {
       include: INCLUDE_SOLICITUD,
     });
 
-    return res.status(201).json(presentarSolicitud(solicitudCompleta));
+    return res.status(201).json(presentarSolicitudEnriquecida(solicitudCompleta));
   } catch (err) {
     if (err.status && err.mensaje) {
       return res.status(err.status).json({ mensaje: err.mensaje });
@@ -466,17 +638,20 @@ const listarSolicitudes = async (req, res) => {
     const { estado } = req.query;
     const where = {};
 
-    if (estado) {
+    if (estado !== undefined && estado !== '') {
+      if (!ESTADOS_SOLICITUD.includes(estado)) {
+        return res.status(400).json({ mensaje: 'El estado de solicitud no es válido' });
+      }
       where.estado = estado;
     }
 
     const solicitudes = await SolicitudReposicion.findAll({
       where,
       include: INCLUDE_SOLICITUD,
-      order: [['createdAt', 'DESC']],
+      order: [['createdAt', 'DESC'], ['id', 'DESC']],
     });
 
-    return res.status(200).json(solicitudes.map(presentarSolicitud));
+    return res.status(200).json(solicitudes.map(presentarSolicitudEnriquecida));
   } catch (err) {
     console.error('Error en listarSolicitudes:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
@@ -485,38 +660,76 @@ const listarSolicitudes = async (req, res) => {
 
 const aprobarSolicitud = async (req, res) => {
   try {
-    const { fecha_estimada, proveedor_id } = req.body;
-
-    const solicitud = await SolicitudReposicion.findByPk(req.params.id);
-    if (!solicitud) {
-      return res.status(404).json({ mensaje: 'Solicitud no encontrada' });
+    const solIdRes = parsearEnteroEstricto(req.params.id, { min: 1 });
+    if (!solIdRes.ok) {
+      return res.status(400).json({ mensaje: 'ID de solicitud inválido' });
     }
 
-    if (solicitud.estado !== 'Pendiente') {
-      return res.status(400).json({ mensaje: 'Solo se pueden aprobar solicitudes pendientes' });
+    const { fecha_estimada, proveedor_id } = req.body || {};
+
+    if (fecha_estimada !== undefined && fecha_estimada !== null && fecha_estimada !== '') {
+      if (typeof fecha_estimada !== 'string' || !esFechaIsoValida(fecha_estimada.trim())) {
+        return res.status(400).json({ mensaje: 'La fecha estimada es inválida. Use formato YYYY-MM-DD' });
+      }
+      if (fecha_estimada.trim() < hoyPeru()) {
+        return res.status(400).json({ mensaje: 'La fecha estimada no puede ser anterior a hoy' });
+      }
     }
 
-    if (fecha_estimada && fecha_estimada < hoyPeru()) {
-      return res.status(400).json({ mensaje: 'La fecha estimada no puede ser anterior a hoy' });
+    let proveedorIdParam = undefined;
+    if (proveedor_id !== undefined) {
+      if (proveedor_id === null || proveedor_id === '') {
+        proveedorIdParam = null;
+      } else {
+        const provIdRes = parsearEnteroEstricto(proveedor_id, { min: 1 });
+        if (!provIdRes.ok) {
+          return res.status(400).json({ mensaje: 'El proveedor seleccionado no es válido' });
+        }
+        proveedorIdParam = provIdRes.valor;
+      }
     }
 
-    solicitud.estado = 'Aprobada';
-    solicitud.usuario_aprobador_id = req.usuario.id;
-    if (fecha_estimada) solicitud.fecha_estimada = fecha_estimada;
-    if (proveedor_id) solicitud.proveedor_id = proveedor_id;
-    await solicitud.save();
+    const solicitudCompleta = await sequelize.transaction(async (t) => {
+      // H-INV-04: lock FOR UPDATE sin include (evita PG 0A000 en LEFT OUTER JOIN).
+      const solicitud = await SolicitudReposicion.findByPk(solIdRes.valor, {
+        transaction: t,
+        lock: t.LOCK.UPDATE,
+      });
+      if (!solicitud) {
+        throw { status: 404, mensaje: 'Solicitud no encontrada' };
+      }
+      if (solicitud.estado !== 'Pendiente') {
+        throw { status: 400, mensaje: 'Solo se pueden aprobar solicitudes pendientes' };
+      }
 
-    const solicitudCompleta = await SolicitudReposicion.findByPk(solicitud.id, {
-      include: [
-        { association: 'producto', attributes: ['id', 'nombre', 'marca'] },
-        { association: 'proveedor', attributes: ['id', 'nombre'] },
-        { association: 'solicitante', attributes: ['id', 'nombre'] },
-        { association: 'aprobador', attributes: ['id', 'nombre'] },
-      ],
+      if (proveedorIdParam !== undefined) {
+        if (proveedorIdParam !== null) {
+          const proveedor = await Proveedor.findByPk(proveedorIdParam, { transaction: t });
+          if (!proveedor || !proveedor.activo) {
+            throw { status: 400, mensaje: 'El proveedor seleccionado no existe o está inactivo' };
+          }
+          solicitud.proveedor_id = proveedor.id;
+        } else {
+          solicitud.proveedor_id = null;
+        }
+      }
+
+      solicitud.estado = 'Aprobada';
+      solicitud.usuario_aprobador_id = req.usuario.id;
+      if (fecha_estimada) solicitud.fecha_estimada = fecha_estimada.trim();
+      await solicitud.save({ transaction: t });
+
+      return SolicitudReposicion.findByPk(solicitud.id, {
+        include: INCLUDE_SOLICITUD,
+        transaction: t,
+      });
     });
 
-    return res.status(200).json(presentarSolicitud(solicitudCompleta));
+    return res.status(200).json(presentarSolicitudEnriquecida(solicitudCompleta));
   } catch (err) {
+    if (err.status && err.mensaje) {
+      return res.status(err.status).json({ mensaje: err.mensaje });
+    }
     console.error('Error en aprobarSolicitud:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
   }
@@ -524,33 +737,50 @@ const aprobarSolicitud = async (req, res) => {
 
 const rechazarSolicitud = async (req, res) => {
   try {
-    const { motivo_rechazo } = req.body;
-
-    const solicitud = await SolicitudReposicion.findByPk(req.params.id);
-    if (!solicitud) {
-      return res.status(404).json({ mensaje: 'Solicitud no encontrada' });
+    const solIdRes = parsearEnteroEstricto(req.params.id, { min: 1 });
+    if (!solIdRes.ok) {
+      return res.status(400).json({ mensaje: 'ID de solicitud inválido' });
     }
 
-    if (solicitud.estado !== 'Pendiente') {
-      return res.status(400).json({ mensaje: 'Solo se pueden rechazar solicitudes pendientes' });
+    const body = req.body || {};
+    const rawMotivo = body.motivo_rechazo !== undefined ? body.motivo_rechazo : body.motivo;
+    if (typeof rawMotivo !== 'string' || rawMotivo.trim().length === 0) {
+      return res.status(400).json({ mensaje: 'El motivo de rechazo es obligatorio' });
+    }
+    const motivoLimpio = rawMotivo.trim();
+    if (motivoLimpio.length > 255) {
+      return res.status(400).json({ mensaje: 'El motivo de rechazo no puede superar los 255 caracteres' });
     }
 
-    solicitud.estado = 'Rechazada';
-    solicitud.motivo_rechazo = motivo_rechazo;
-    solicitud.usuario_aprobador_id = req.usuario.id;
-    await solicitud.save();
+    const solicitudCompleta = await sequelize.transaction(async (t) => {
+      // H-INV-04: lock FOR UPDATE sin include.
+      const solicitud = await SolicitudReposicion.findByPk(solIdRes.valor, {
+        transaction: t,
+        lock: t.LOCK.UPDATE,
+      });
+      if (!solicitud) {
+        throw { status: 404, mensaje: 'Solicitud no encontrada' };
+      }
+      if (solicitud.estado !== 'Pendiente') {
+        throw { status: 400, mensaje: 'Solo se pueden rechazar solicitudes pendientes' };
+      }
 
-    const solicitudCompleta = await SolicitudReposicion.findByPk(solicitud.id, {
-      include: [
-        { association: 'producto', attributes: ['id', 'nombre', 'marca'] },
-        { association: 'proveedor', attributes: ['id', 'nombre'] },
-        { association: 'solicitante', attributes: ['id', 'nombre'] },
-        { association: 'aprobador', attributes: ['id', 'nombre'] },
-      ],
+      solicitud.estado = 'Rechazada';
+      solicitud.motivo_rechazo = motivoLimpio;
+      solicitud.usuario_aprobador_id = req.usuario.id;
+      await solicitud.save({ transaction: t });
+
+      return SolicitudReposicion.findByPk(solicitud.id, {
+        include: INCLUDE_SOLICITUD,
+        transaction: t,
+      });
     });
 
-    return res.status(200).json(presentarSolicitud(solicitudCompleta));
+    return res.status(200).json(presentarSolicitudEnriquecida(solicitudCompleta));
   } catch (err) {
+    if (err.status && err.mensaje) {
+      return res.status(err.status).json({ mensaje: err.mensaje });
+    }
     console.error('Error en rechazarSolicitud:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
   }
@@ -558,83 +788,136 @@ const rechazarSolicitud = async (req, res) => {
 
 const completarSolicitud = async (req, res) => {
   try {
-    const solicitud = await SolicitudReposicion.findByPk(req.params.id, {
-      include: [{ association: 'producto', attributes: ['id', 'nombre', 'marca', 'stock', 'maneja_vencimiento'] }],
-    });
-    if (!solicitud) {
-      return res.status(404).json({ mensaje: 'Solicitud no encontrada' });
+    const solIdRes = parsearEnteroEstricto(req.params.id, { min: 1 });
+    if (!solIdRes.ok) {
+      return res.status(400).json({ mensaje: 'ID de solicitud inválido' });
     }
 
-    if (solicitud.estado !== 'Aprobada') {
-      return res.status(400).json({ mensaje: 'Solo se pueden completar solicitudes aprobadas' });
+    const body = req.body || {};
+
+    // DEC-SOL-20: cantidad_recibida solo usa default (solicitud.cantidad) si
+    // se omite por completo (undefined). Nunca para 0, "", null, false, 6.5 o "abc".
+    let cantidadRecibidaExplicita = null;
+    if (body.cantidad_recibida !== undefined) {
+      const cantRes = parsearEnteroEstricto(body.cantidad_recibida, { min: 1 });
+      if (!cantRes.ok) {
+        return res.status(400).json({ mensaje: 'La cantidad recibida debe ser un número entero mayor a 0' });
+      }
+      cantidadRecibidaExplicita = cantRes.valor;
     }
 
-    const cantidadRecibida = req.body.cantidad_recibida
-      ? parseInt(req.body.cantidad_recibida, 10)
-      : solicitud.cantidad;
-
-    if (cantidadRecibida <= 0) {
-      return res.status(400).json({ mensaje: 'La cantidad recibida debe ser mayor a 0' });
+    const costoRes = parsearCostoUnitarioOpcional(body.costo_unitario);
+    if (!costoRes.ok) {
+      return res.status(400).json({ mensaje: costoRes.error });
     }
 
-    const fechaVencimiento = req.body.fecha_vencimiento || null;
-
-    const errorFecha = validarFechaVencimiento(fechaVencimiento, solicitud.producto.maneja_vencimiento);
-    if (errorFecha) return res.status(400).json({ mensaje: errorFecha });
-
-    const costoUnitario = req.body.costo_unitario;
-    if (costoUnitario != null && (isNaN(Number(costoUnitario)) || Number(costoUnitario) <= 0)) {
-      return res.status(400).json({ mensaje: 'El costo unitario debe ser mayor a 0' });
+    const loteRes = normalizarCodigoLote(body.codigo_lote);
+    if (!loteRes.ok) {
+      return res.status(400).json({ mensaje: loteRes.error });
     }
 
-    // Si llega menos de lo pedido, el restante no debe perderse silenciosamente:
-    // se genera una nueva solicitud "Pendiente" por la diferencia, vinculada a
-    // esta como origen — la original queda como registro fiel de lo que
-    // realmente llegó, y el faltante sigue visible para gestionarlo aparte.
-    const cantidadRestante = solicitud.cantidad - cantidadRecibida;
+    const resultado = await sequelize.transaction(async (t) => {
+      // H-INV-04: lock FOR UPDATE sobre SolicitudReposicion SIN include (evita PG 0A000).
+      // Garantiza que un doble clic concurrente falle limpiamente con 400 en la 2.ª llamada.
+      const solicitud = await SolicitudReposicion.findByPk(solIdRes.valor, {
+        transaction: t,
+        lock: t.LOCK.UPDATE,
+      });
+      if (!solicitud) {
+        throw { status: 404, mensaje: 'Solicitud no encontrada' };
+      }
+      if (solicitud.estado !== 'Aprobada') {
+        throw { status: 400, mensaje: 'Solo se pueden completar solicitudes aprobadas' };
+      }
 
-    const seguimientoId = await sequelize.transaction(async (t) => {
+      const cantidadRecibida = cantidadRecibidaExplicita !== null
+        ? cantidadRecibidaExplicita
+        : solicitud.cantidad;
+
+      // DEC-SOL-20: rechazar sobreentregas estrictamente.
+      if (cantidadRecibida > solicitud.cantidad) {
+        throw {
+          status: 400,
+          mensaje: `La cantidad recibida (${cantidadRecibida}) no puede superar la cantidad aprobada (${solicitud.cantidad})`,
+        };
+      }
+
+      // Orden canónico anti-deadlock (H-INV-22): SolicitudReposicion -> Producto -> EntradaMercaderia.
+      const producto = await Producto.findByPk(solicitud.producto_id, {
+        transaction: t,
+        lock: t.LOCK.UPDATE,
+      });
+      if (!producto || !producto.activo) {
+        throw { status: 400, mensaje: 'El producto asociado no existe o está inactivo' };
+      }
+
+      const fechaVencimiento = body.fecha_vencimiento || null;
+      const errorFecha = validarFechaVencimiento(fechaVencimiento, producto.maneja_vencimiento);
+      if (errorFecha) {
+        throw { status: 400, mensaje: errorFecha };
+      }
+
       solicitud.estado = 'Completada';
       await solicitud.save({ transaction: t });
 
-      await crearLote({
+      const entradaCreada = await crearLote({
         producto_id: solicitud.producto_id,
         proveedor_id: solicitud.proveedor_id,
         cantidad: cantidadRecibida,
-        fecha_vencimiento: solicitud.producto.maneja_vencimiento ? fechaVencimiento : null,
+        fecha_vencimiento: producto.maneja_vencimiento ? fechaVencimiento.trim() : null,
         usuario_id: req.usuario.id,
         solicitud_id: solicitud.id,
-        codigo_lote: req.body.codigo_lote,
-        costo_unitario: costoUnitario != null ? Number(costoUnitario) : null,
+        codigo_lote: loteRes.valor,
+        costo_unitario: costoRes.valor,
       }, t);
 
+      // Si llega menos de lo aprobado, crear UNA solicitud hija Pendiente por
+      // el saldo restante vinculada por solicitud_origen_id (DEC-SOL-20).
+      const cantidadRestante = solicitud.cantidad - cantidadRecibida;
+      let seguimientoId = null;
       if (cantidadRestante > 0) {
         const seguimiento = await SolicitudReposicion.create({
           producto_id: solicitud.producto_id,
           cantidad: cantidadRestante,
           proveedor_id: solicitud.proveedor_id,
           estado: 'Pendiente',
-          usuario_solicitante_id: req.usuario.id,
+          usuario_solicitante_id: solicitud.usuario_solicitante_id || req.usuario.id,
           solicitud_origen_id: solicitud.id,
         }, { transaction: t });
-        return seguimiento.id;
+        seguimientoId = seguimiento.id;
       }
-      return null;
-    });
 
-    const solicitudCompleta = await SolicitudReposicion.findByPk(solicitud.id, {
-      include: INCLUDE_SOLICITUD,
-    });
-
-    const respuesta = presentarSolicitud(solicitudCompleta);
-    if (seguimientoId) {
-      const seguimientoCompleto = await SolicitudReposicion.findByPk(seguimientoId, {
+      const solicitudCompleta = await SolicitudReposicion.findByPk(solicitud.id, {
         include: INCLUDE_SOLICITUD,
+        transaction: t,
       });
-      respuesta.solicitud_seguimiento = presentarSolicitud(seguimientoCompleto);
-    }
+      const seguimientoCompleto = seguimientoId
+        ? await SolicitudReposicion.findByPk(seguimientoId, {
+            include: INCLUDE_SOLICITUD,
+            transaction: t,
+          })
+        : null;
+      const entradaCompleta = await EntradaMercaderia.findByPk(entradaCreada.id, {
+        include: INCLUDES_ENTRADA,
+        transaction: t,
+      });
 
-    return res.status(200).json(respuesta);
+      return { solicitudCompleta, seguimientoCompleto, entradaCompleta };
+    });
+
+    const solicitudPresentada = presentarSolicitudEnriquecida(resultado.solicitudCompleta);
+    const seguimientoPresentado = resultado.seguimientoCompleto
+      ? presentarSolicitudEnriquecida(resultado.seguimientoCompleto)
+      : null;
+    const entradaPresentada = presentarEntrada(resultado.entradaCompleta);
+
+    return res.status(200).json({
+      ...solicitudPresentada,
+      solicitud: solicitudPresentada,
+      solicitud_seguimiento: seguimientoPresentado,
+      solicitud_hija: seguimientoPresentado,
+      entrada: entradaPresentada,
+    });
   } catch (err) {
     if (err.status && err.mensaje) {
       return res.status(err.status).json({ mensaje: err.mensaje });
@@ -646,6 +929,7 @@ const completarSolicitud = async (req, res) => {
 
 module.exports = {
   registrarEntrada,
+  actualizarCostoEntrada,
   listarEntradas,
   registrarBaja,
   listarBajas,

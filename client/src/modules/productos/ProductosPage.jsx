@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Plus, Search, Pencil, EyeOff, Eye, X, Trash2, AlertTriangle, Loader2, Package, ScanLine, Layers } from 'lucide-react';
 import api from '../../utils/axios';
-import { formatMoneda, formatStock, formatFecha, fechaLocalISO } from '../../utils/format';
+import { formatMoneda, formatStock, formatFecha, sanitizarMonto, handlePasteMonto } from '../../utils/format';
 import { useAuth } from '../../context/AuthContext';
 import { rolSatisface } from '../../utils/roles';
 import { useStockSync } from '../../context/StockSyncContext';
@@ -24,26 +24,39 @@ const ALERTA_POR_QUERY = {
 };
 const PRECIO_MAX = 999999.99;
 
-// Deja solo dígitos y un único punto decimal (bloquea "e", "+", "-", letras, etc.)
-// y limita a 6 dígitos enteros + 2 decimales, igual que el monto recibido en Ventas.
+// Fecha de HOY en zona horaria oficial de Perú (America/Lima) en formato YYYY-MM-DD.
+function hoyPeruISO() {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' }).format(new Date());
+}
+
+function sumarDiasISO(fechaStr, dias) {
+  const [anio, mes, dia] = fechaStr.split('-').map(Number);
+  const d = new Date(Date.UTC(anio, mes - 1, dia + dias));
+  const yyyy = d.getUTCFullYear();
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function esCancelacion(err) {
+  return err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError' || err?.name === 'AbortError';
+}
+
+function obtenerStockVendible(producto) {
+  if (!producto) return 0;
+  return producto.stock_vigente != null ? Number(producto.stock_vigente) : Number(producto.stock || 0);
+}
+
+function obtenerStockVencido(producto) {
+  if (!producto) return 0;
+  if (producto.stock_vencido != null) return Number(producto.stock_vencido);
+  return Math.max(0, Number(producto.stock || 0) - obtenerStockVendible(producto));
+}
+
+// Normaliza coma decimal (",") a punto ("."), elimina caracteres no numéricos
+// y limita a 6 dígitos enteros + 2 decimales.
 function sanitizarPrecio(valor) {
-  let limpio = String(valor).replace(/[^0-9.]/g, '');
-
-  const primerPunto = limpio.indexOf('.');
-  if (primerPunto !== -1) {
-    limpio = limpio.slice(0, primerPunto + 1) + limpio.slice(primerPunto + 1).replace(/\./g, '');
-  }
-
-  let [entero, decimal] = limpio.split('.');
-  entero = (entero || '').slice(0, 6);
-  if (decimal !== undefined) {
-    decimal = decimal.slice(0, 2);
-    limpio = `${entero}.${decimal}`;
-  } else {
-    limpio = entero;
-  }
-
-  return limpio;
+  return sanitizarMonto(valor);
 }
 
 function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categorias, productos, onProductoExistente }) {
@@ -63,6 +76,7 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
   const [autocompletado, setAutocompletado] = useState(false);
   const [mensajeBusqueda, setMensajeBusqueda] = useState(null);
   const inputCodigoRef = useRef(null);
+  const buscarAbortRef = useRef(null);
   const esCreacion = !productoEditando;
 
   useEffect(() => {
@@ -71,7 +85,7 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
         setNombre(productoEditando.nombre || '');
         setMarca(productoEditando.marca || '');
         setCategoriaId(productoEditando.categoria?.id ?? productoEditando.categoria_id ?? productoEditando.categoriaId ?? '');
-        setPrecio(productoEditando.precio ?? '');
+        setPrecio(productoEditando.precio != null ? String(productoEditando.precio) : '');
         setStockMinimo(productoEditando.stock_minimo ?? '');
         setManejaVencimiento(productoEditando.maneja_vencimiento !== false);
         setCodigoBarras(productoEditando.codigo_barras ?? '');
@@ -90,7 +104,13 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
       setImagenPreview(null);
       setAutocompletado(false);
       setMensajeBusqueda(null);
+    } else {
+      buscarAbortRef.current?.abort();
     }
+
+    return () => {
+      buscarAbortRef.current?.abort();
+    };
     // categorias se usa solo para el valor por defecto al crear; no debe
     // re-disparar este efecto cuando el padre la recarga en segundo plano
     // (si no, se borraría el formulario a mitad de que el usuario lo llena).
@@ -102,11 +122,18 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
   const handleBuscarCodigo = async () => {
     const codigo = codigoBarras.trim();
     if (!codigo || buscandoCodigo) return;
+    buscarAbortRef.current?.abort();
+    const controller = new AbortController();
+    buscarAbortRef.current = controller;
+
     setBuscandoCodigo(true);
     setYaExiste(null);
     setMensajeBusqueda(null);
     try {
-      const { data } = await api.get(`/productos/buscar-codigo/${encodeURIComponent(codigo)}`);
+      const { data } = await api.get(`/productos/buscar-codigo/${encodeURIComponent(codigo)}`, {
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
       if (data.ya_existe) {
         setYaExiste(data.producto);
       } else if (data.encontrado) {
@@ -119,10 +146,13 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
       } else {
         setMensajeBusqueda({ tipo: 'info', texto: 'No se encontró información para este código. Completa los datos manualmente.' });
       }
-    } catch {
+    } catch (err) {
+      if (esCancelacion(err)) return;
       setMensajeBusqueda({ tipo: 'info', texto: 'No se pudo consultar el código de barras. Completa los datos manualmente.' });
     } finally {
-      setBuscandoCodigo(false);
+      if (!controller.signal.aborted) {
+        setBuscandoCodigo(false);
+      }
     }
   };
 
@@ -132,6 +162,34 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
 
     const nombreLimpio = nombre.trim();
     const marcaLimpia = marca.trim();
+    if (!nombreLimpio) {
+      setError('El nombre del producto es requerido');
+      return;
+    }
+    if (!marcaLimpia) {
+      setError('La marca es requerida');
+      return;
+    }
+
+    const precioNormalizado = sanitizarPrecio(precio);
+    const precioNum = Number(precioNormalizado);
+    if (!precioNormalizado || !Number.isFinite(precioNum) || precioNum <= 0) {
+      setError('El precio debe ser mayor a 0');
+      return;
+    }
+    if (precioNum > PRECIO_MAX) {
+      setError(`El precio no puede superar ${PRECIO_MAX.toFixed(2)}`);
+      return;
+    }
+
+    if (stockMinimo !== '' && stockMinimo !== null && stockMinimo !== undefined) {
+      const stockMinStr = String(stockMinimo).trim();
+      if (!/^\d+$/.test(stockMinStr)) {
+        setError('El stock mínimo debe ser un número entero mayor o igual a 0');
+        return;
+      }
+    }
+
     // Chequeo local antes de golpear al backend (mismo criterio: sin
     // mayúsculas/espacios) para feedback instantáneo, igual que ya hacen
     // Categorías y Proveedores.
@@ -149,9 +207,14 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
     setLoading(true);
 
     try {
+      const codigoLimpio = codigoBarras.trim();
       const payload = {
-        nombre: nombreLimpio, marca: marcaLimpia, categoria_id: categoriaId, precio: parseFloat(precio), codigo_barras: codigoBarras || null,
-        stock_minimo: stockMinimo !== '' ? parseInt(stockMinimo, 10) : null,
+        nombre: nombreLimpio,
+        marca: marcaLimpia,
+        categoria_id: categoriaId,
+        precio: precioNum,
+        codigo_barras: codigoLimpio || null,
+        stock_minimo: stockMinimo !== '' && stockMinimo !== null ? parseInt(String(stockMinimo), 10) : null,
         maneja_vencimiento: manejaVencimiento,
       };
 
@@ -314,11 +377,7 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
                 onKeyDown={(e) => {
                   if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
                 }}
-                onPaste={(e) => {
-                  e.preventDefault();
-                  const texto = e.clipboardData.getData('text');
-                  setPrecio((prev) => sanitizarPrecio(prev + texto));
-                }}
+                onPaste={(e) => handlePasteMonto(e, precio, setPrecio)}
                 required
                 className="w-full rounded-lg border border-gray-200 px-4 py-2 pl-10 focus:outline-none focus:ring-2 focus:ring-indigo-400"
               />
@@ -408,19 +467,35 @@ function ModalLotes({ abierto, onCerrar, producto }) {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (abierto && producto) {
-      setCargando(true);
-      setError('');
-      api.get('/inventario/entradas', { params: { producto_id: producto.id } })
-        .then(({ data }) => setLotes(Array.isArray(data) ? data : []))
-        .catch(() => setError('Error al cargar los lotes de este producto'))
-        .finally(() => setCargando(false));
-    }
+    if (!abierto || !producto) return undefined;
+    const controller = new AbortController();
+    setCargando(true);
+    setError('');
+    api.get('/inventario/entradas', {
+      params: { producto_id: producto.id },
+      signal: controller.signal,
+    })
+      .then(({ data }) => {
+        if (!controller.signal.aborted) {
+          setLotes(Array.isArray(data) ? data : []);
+        }
+      })
+      .catch((err) => {
+        if (esCancelacion(err)) return;
+        setError('Error al cargar los lotes de este producto');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setCargando(false);
+        }
+      });
+
+    return () => controller.abort();
   }, [abierto, producto]);
 
   if (!abierto || !producto) return null;
 
-  const hoy = fechaLocalISO(new Date());
+  const hoy = hoyPeruISO();
 
   const estadoLote = (l) => {
     if (l.cantidad_restante === 0) return { texto: 'Agotado', clase: 'bg-gray-100 text-gray-500' };
@@ -539,6 +614,9 @@ function ModalSolicitud({ abierto, onCerrar, producto, proveedores, onCreada }) 
 
   if (!abierto || !producto) return null;
 
+  const vendible = obtenerStockVendible(producto);
+  const vencido = obtenerStockVencido(producto);
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setEnviando(true);
@@ -566,7 +644,12 @@ function ModalSolicitud({ abierto, onCerrar, producto, proveedores, onCreada }) 
         </div>
         <div className="mb-4 space-y-1 rounded-lg bg-gray-50 p-3 text-sm">
           <p><span className="font-medium text-gray-700">Producto:</span> {producto.nombre} - {producto.marca}</p>
-          <p><span className="font-medium text-gray-700">Stock actual:</span> {producto.stock} und(s)</p>
+          <p>
+            <span className="font-medium text-gray-700">Stock vendible:</span> {vendible} und(s)
+            {vencido > 0 && (
+              <span className="ml-2 text-xs text-red-600">({producto.stock} físico · {vencido} venc.)</span>
+            )}
+          </p>
         </div>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
@@ -608,40 +691,133 @@ function ModalSolicitud({ abierto, onCerrar, producto, proveedores, onCreada }) 
   );
 }
 
-const MOTIVOS_BAJA = ['Vencido', 'Dañado', 'Robo o faltante', 'Consumo interno', 'Otro'];
+const MOTIVOS_BAJA = ['Vencido', 'Dañado', 'Robo o faltante', 'Consumo interno', 'Error de registro', 'Otro'];
 
 function ModalBaja({ abierto, onCerrar, producto, onRegistrada }) {
   const [cantidad, setCantidad] = useState('');
   const [motivo, setMotivo] = useState('Vencido');
-  const [motivoDetalle, setMotivoDetalle] = useState('');
+  const [entradaId, setEntradaId] = useState('');
+  const [observacion, setObservacion] = useState('');
+  const [lotes, setLotes] = useState([]);
+  const [cargandoLotes, setCargandoLotes] = useState(false);
+  const [errorLotes, setErrorLotes] = useState('');
   const [enviando, setEnviando] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (abierto && producto) {
-      setCantidad('1');
-      setMotivo('Vencido');
-      setMotivoDetalle('');
-      setError('');
-    }
+    if (!abierto || !producto) return undefined;
+    const controller = new AbortController();
+    const tieneVencido = obtenerStockVencido(producto) > 0;
+    setMotivo(tieneVencido ? 'Vencido' : 'Dañado');
+    setEntradaId('');
+    setCantidad('1');
+    setObservacion('');
+    setError('');
+    setErrorLotes('');
+    setLotes([]);
+    setCargandoLotes(true);
+
+    api.get('/inventario/entradas', {
+      params: { producto_id: producto.id },
+      signal: controller.signal,
+    })
+      .then(({ data }) => {
+        if (controller.signal.aborted) return;
+        const hoy = hoyPeruISO();
+        const activos = (Array.isArray(data) ? data : [])
+          .filter((l) => Number(l.cantidad_restante) > 0)
+          .map((l) => ({
+            ...l,
+            vencido: Boolean(l.fecha_vencimiento && l.fecha_vencimiento <= hoy),
+          }))
+          .sort((a, b) => {
+            const fa = a.fecha_vencimiento || '9999-99-99';
+            const fb = b.fecha_vencimiento || '9999-99-99';
+            if (fa !== fb) return fa < fb ? -1 : 1;
+            return new Date(a.createdAt) - new Date(b.createdAt);
+          });
+        setLotes(activos);
+      })
+      .catch((err) => {
+        if (esCancelacion(err)) return;
+        setErrorLotes('No se pudieron cargar los lotes del producto');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setCargandoLotes(false);
+        }
+      });
+
+    return () => controller.abort();
   }, [abierto, producto]);
 
   if (!abierto || !producto) return null;
 
+  const lotesVencidos = lotes.filter((l) => l.vencido);
+  const lotesVigentes = lotes.filter((l) => !l.vencido);
+  const lotesElegibles = motivo === 'Vencido' ? lotesVencidos : lotesVigentes;
+  const loteSeleccionado = lotesElegibles.find((l) => String(l.id) === String(entradaId)) || null;
+
+  const totalVencido = cargandoLotes
+    ? obtenerStockVencido(producto)
+    : lotesVencidos.reduce((acc, l) => acc + Number(l.cantidad_restante || 0), 0);
+  const totalVigente = cargandoLotes
+    ? obtenerStockVendible(producto)
+    : lotesVigentes.reduce((acc, l) => acc + Number(l.cantidad_restante || 0), 0);
+
+  const saldoElegible = loteSeleccionado
+    ? Number(loteSeleccionado.cantidad_restante || 0)
+    : motivo === 'Vencido'
+      ? totalVencido
+      : totalVigente;
+
+  const handleMotivoChange = (nuevoMotivo) => {
+    setMotivo(nuevoMotivo);
+    setEntradaId('');
+    setError('');
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
-    const c = parseInt(cantidad, 10);
-    if (!c || c <= 0) { setError('La cantidad debe ser mayor a 0'); return; }
-    if (c > (producto.stock || 0)) { setError(`Stock insuficiente (disponible: ${producto.stock})`); return; }
-    setEnviando(true);
     setError('');
+
+    if (motivo === 'Dañado' && !entradaId) {
+      setError('Para dar de baja un producto dañado debes seleccionar el lote específico afectado');
+      return;
+    }
+
+    const c = parseInt(cantidad, 10);
+    if (!Number.isInteger(c) || c <= 0) {
+      setError('La cantidad debe ser un número entero mayor a 0');
+      return;
+    }
+    if (saldoElegible <= 0) {
+      setError(
+        motivo === 'Vencido'
+          ? 'No existen unidades vencidas disponibles para dar de baja'
+          : 'No existen unidades vigentes disponibles para este motivo'
+      );
+      return;
+    }
+    if (c > saldoElegible) {
+      setError(`La cantidad excede el saldo elegible (${saldoElegible} und(s))`);
+      return;
+    }
+
+    setEnviando(true);
     try {
-      await api.post('/inventario/bajas', {
+      const detalleLimpio = observacion.trim() || null;
+      const payload = {
         producto_id: producto.id,
         cantidad: c,
         motivo,
-        motivo_detalle: motivoDetalle || null,
-      });
+        observacion: detalleLimpio,
+        motivo_detalle: detalleLimpio,
+      };
+      if (entradaId) {
+        payload.entrada_id = Number(entradaId);
+      }
+      await api.post('/inventario/bajas', payload);
       onRegistrada();
     } catch (err) {
       setError(err.response?.data?.mensaje || 'Error al registrar baja');
@@ -650,8 +826,11 @@ function ModalBaja({ abierto, onCerrar, producto, onRegistrada }) {
     }
   };
 
+  const vendible = obtenerStockVendible(producto);
+  const vencido = obtenerStockVencido(producto);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
       <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-lg font-bold text-gray-800">Dar de Baja</h2>
@@ -662,38 +841,20 @@ function ModalBaja({ abierto, onCerrar, producto, onRegistrada }) {
 
         <div className="mb-4 space-y-1 rounded-lg bg-gray-50 p-3 text-sm">
           <p><span className="font-medium text-gray-700">Producto:</span> {producto.nombre}</p>
-          <p><span className="font-medium text-gray-700">Stock actual:</span> {producto.stock} und(s)</p>
+          <p>
+            <span className="font-medium text-gray-700">Stock físico:</span> {producto.stock} und(s)
+            <span className="ml-2 text-xs text-gray-500">
+              ({vendible} vendible{vencido > 0 ? ` · ${vencido} venc.` : ''})
+            </span>
+          </p>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="mb-1 block text-sm font-medium text-gray-700">Cantidad</label>
-            <div className="flex gap-2">
-              <input
-                type="number"
-                min={1}
-                value={cantidad}
-                onChange={(e) => setCantidad(e.target.value)}
-                required
-                className="flex-1 rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
-              />
-              {producto.stock > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setCantidad(String(producto.stock))}
-                  className="rounded-lg border border-gray-200 px-3 py-2 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-50"
-                >
-                  Todo
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div>
             <label className="mb-1 block text-sm font-medium text-gray-700">Motivo</label>
             <select
               value={motivo}
-              onChange={(e) => setMotivo(e.target.value)}
+              onChange={(e) => handleMotivoChange(e.target.value)}
               required
               className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
             >
@@ -705,13 +866,83 @@ function ModalBaja({ abierto, onCerrar, producto, onRegistrada }) {
 
           <div>
             <label className="mb-1 block text-sm font-medium text-gray-700">
-              Detalle <span className="text-gray-400 text-xs">(opcional)</span>
+              Lote {motivo === 'Dañado' ? <span className="text-red-500">*</span> : <span className="text-xs text-gray-400">(opcional)</span>}
+            </label>
+            {cargandoLotes ? (
+              <div className="flex items-center gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-500">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Cargando lotes del producto...
+              </div>
+            ) : errorLotes ? (
+              <div className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700">{errorLotes}</div>
+            ) : (
+              <select
+                value={entradaId}
+                onChange={(e) => { setEntradaId(e.target.value); setError(''); }}
+                required={motivo === 'Dañado'}
+                className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+              >
+                <option value="">
+                  {motivo === 'Dañado'
+                    ? 'Seleccionar lote vigente afectado...'
+                    : motivo === 'Vencido'
+                      ? `Todos los lotes vencidos (${totalVencido} und(s))`
+                      : `Automático FEFO solo stock vigente (${totalVigente} und(s))`}
+                </option>
+                {lotesElegibles.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {`${l.codigo_lote || `Lote #${l.id}`} — ${l.fecha_vencimiento ? `Vence ${formatFecha(l.fecha_vencimiento)}` : 'Sin venc.'} (Disp: ${l.cantidad_restante})`}
+                  </option>
+                ))}
+              </select>
+            )}
+            {!cargandoLotes && !errorLotes && lotesElegibles.length === 0 && (
+              <p className="mt-1 text-xs text-amber-600">
+                {motivo === 'Vencido'
+                  ? 'No hay lotes vencidos con saldo restante para este producto.'
+                  : 'No hay lotes vigentes con saldo restante para este producto.'}
+              </p>
+            )}
+          </div>
+
+          <div>
+            <label className="mb-1 block text-sm font-medium text-gray-700">Cantidad</label>
+            <div className="flex gap-2">
+              <input
+                type="number"
+                min={1}
+                max={saldoElegible > 0 ? saldoElegible : undefined}
+                value={cantidad}
+                onChange={(e) => setCantidad(e.target.value)}
+                onKeyDown={(e) => { if (['e', 'E', '+', '-', '.'].includes(e.key)) e.preventDefault(); }}
+                required
+                className="flex-1 rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+              />
+              {saldoElegible > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setCantidad(String(saldoElegible))}
+                  className="rounded-lg border border-gray-200 px-3 py-2 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-50"
+                  title={`Usar todo el saldo elegible (${saldoElegible})`}
+                >
+                  Todo ({saldoElegible})
+                </button>
+              )}
+            </div>
+            <p className="mt-1 text-xs text-gray-400">
+              Saldo elegible para "{motivo}": <span className="font-medium text-gray-600">{saldoElegible} und(s)</span>
+            </p>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-sm font-medium text-gray-700">
+              Observación <span className="text-gray-400 text-xs">(opcional)</span>
             </label>
             <input
               type="text"
-              value={motivoDetalle}
-              onChange={(e) => setMotivoDetalle(e.target.value)}
-              placeholder="Ej: Lote vencido el 15/06"
+              value={observacion}
+              onChange={(e) => setObservacion(e.target.value)}
+              placeholder="Ej: Lote vencido o empaque roto"
               className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
             />
           </div>
@@ -728,7 +959,7 @@ function ModalBaja({ abierto, onCerrar, producto, onRegistrada }) {
             </button>
             <button
               type="submit"
-              disabled={enviando}
+              disabled={enviando || cargandoLotes || saldoElegible <= 0}
               className="flex items-center gap-2 rounded-lg bg-[#ef4444] px-4 py-2 text-sm text-white transition-colors hover:bg-red-600 disabled:opacity-70"
             >
               {enviando && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -750,6 +981,7 @@ export default function ProductosPage() {
   const [categorias, setCategorias] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [advertenciasCarga, setAdvertenciasCarga] = useState([]);
   const [modalAbierto, setModalAbierto] = useState(false);
   const [productoEditando, setProductoEditando] = useState(null);
   // Se leen una sola vez al entrar (ej. llegando desde el Dashboard con
@@ -785,17 +1017,42 @@ export default function ProductosPage() {
   const cargarDatos = async (silencioso = false) => {
     if (!silencioso) setLoading(true);
     setError('');
+    setAdvertenciasCarga([]);
     try {
-      const [resProductos, resCategorias, resVenc, resProv] = await Promise.all([
+      const [resProductos, resCategorias, resVenc, resProv] = await Promise.allSettled([
         api.get('/productos'),
         api.get('/categorias'),
-        api.get('/productos/vencer?dias=30').catch(() => ({ data: [] })),
-        api.get('/proveedores?soloActivos=true').catch(() => ({ data: [] })),
+        api.get('/productos/vencer?dias=30'),
+        api.get('/proveedores?soloActivos=true'),
       ]);
-      setProductos(Array.isArray(resProductos.data) ? resProductos.data : []);
-      setCategorias(Array.isArray(resCategorias.data) ? resCategorias.data : []);
-      setDatosVencimiento(Array.isArray(resVenc.data) ? resVenc.data : []);
-      setProveedores(Array.isArray(resProv.data) ? resProv.data : []);
+
+      if (resProductos.status === 'rejected' || resCategorias.status === 'rejected') {
+        const fallo = resProductos.status === 'rejected' ? resProductos.reason : resCategorias.reason;
+        if (!silencioso) {
+          setError(fallo?.response?.data?.mensaje || 'Error al cargar datos de productos');
+        }
+        return;
+      }
+
+      setProductos(Array.isArray(resProductos.value.data) ? resProductos.value.data : []);
+      setCategorias(Array.isArray(resCategorias.value.data) ? resCategorias.value.data : []);
+
+      const avisos = [];
+      if (resVenc.status === 'fulfilled') {
+        setDatosVencimiento(Array.isArray(resVenc.value.data) ? resVenc.value.data : []);
+      } else {
+        setDatosVencimiento([]);
+        avisos.push('No se pudieron cargar las alertas de vencimiento (/productos/vencer).');
+      }
+
+      if (resProv.status === 'fulfilled') {
+        setProveedores(Array.isArray(resProv.value.data) ? resProv.value.data : []);
+      } else {
+        setProveedores([]);
+        avisos.push('No se pudo cargar la lista de proveedores activos (/proveedores).');
+      }
+
+      setAdvertenciasCarga(avisos);
     } catch (err) {
       if (!silencioso) setError(err.response?.data?.mensaje || 'Error al cargar datos');
     } finally {
@@ -835,19 +1092,18 @@ export default function ProductosPage() {
     }
   };
 
-  // Mismo umbral por producto que usa el Dashboard (stock_minimo propio, o 5
-  // si no tiene uno definido) — antes acá se usaba un "≤5" fijo para todos,
-  // que no coincidía con el "Stock crítico" del Dashboard para productos con
-  // su propio stock_minimo, y rompía la navegación entre ambas pantallas.
+  // DEC-INV-01 + DEC-PRO-20: evaluar agotados y stock bajo sobre stock_vigente
+  // (vendible) frente a stock_minimo ?? 5 — nunca sobre stock físico vencido.
   const umbralStockBajo = (p) => p.stock_minimo ?? 5;
-  const esAgotado = (p) => esActivo(p) && p.stock === 0;
-  const esStockBajo = (p) => esActivo(p) && p.stock > 0 && p.stock <= umbralStockBajo(p);
+  const esAgotado = (p) => esActivo(p) && obtenerStockVendible(p) === 0;
+  const esStockBajo = (p) => {
+    const vendible = obtenerStockVendible(p);
+    return esActivo(p) && vendible > 0 && vendible <= umbralStockBajo(p);
+  };
 
   const conteoAlertas = useMemo(() => {
-    const hoy = new Date();
-    hoy.setHours(0, 0, 0, 0);
-    const limite = new Date(hoy);
-    limite.setDate(limite.getDate() + 30);
+    const hoy = hoyPeruISO();
+    const limite = sumarDiasISO(hoy, 30);
 
     const idsVencEntrada = new Set(datosVencimiento.filter((d) => d.stock_vencido > 0).map((d) => d.id));
     const idsPorVencerEntrada = new Set(datosVencimiento.filter((d) => d.stock_por_vencer > 0).map((d) => d.id));
@@ -855,9 +1111,12 @@ export default function ProductosPage() {
     const idsVencProducto = new Set();
     const idsPorVencerProducto = new Set();
     for (const p of productos) {
+      if (obtenerStockVencido(p) > 0) {
+        idsVencProducto.add(p.id);
+      }
       if (!p.proxima_fecha_vencimiento) continue;
-      const fv = new Date(p.proxima_fecha_vencimiento + 'T00:00:00');
-      if (fv < hoy) idsVencProducto.add(p.id);
+      const fv = p.proxima_fecha_vencimiento;
+      if (fv <= hoy) idsVencProducto.add(p.id);
       else if (fv <= limite) idsPorVencerProducto.add(p.id);
     }
 
@@ -868,12 +1127,11 @@ export default function ProductosPage() {
     return { agotado, stockBajo, idsVencidos, idsPorVencer };
   }, [productos, datosVencimiento]);
 
+  const hoyActual = hoyPeruISO();
+  const limiteActual = sumarDiasISO(hoyActual, 30);
+
   const filtrados = productos.filter((p) => {
-    const hoy = new Date();
-    hoy.setHours(0, 0, 0, 0);
-    const limite = new Date(hoy);
-    limite.setDate(limite.getDate() + 30);
-    const fvProd = p.proxima_fecha_vencimiento ? new Date(p.proxima_fecha_vencimiento + 'T00:00:00') : null;
+    const fvProd = p.proxima_fecha_vencimiento || null;
 
     const coincideTexto =
       p.nombre?.toLowerCase().includes(busqueda.toLowerCase()) ||
@@ -890,8 +1148,8 @@ export default function ProductosPage() {
       (filtroAlerta === 'Crítico' && (esAgotado(p) || esStockBajo(p))) ||
       (filtroAlerta === 'Agotado' && esAgotado(p)) ||
       (filtroAlerta === 'Stock bajo' && esStockBajo(p)) ||
-      (filtroAlerta === 'Vencido' && (conteoAlertas.idsVencidos.has(p.id) || (fvProd && fvProd < hoy))) ||
-      (filtroAlerta === 'Por vencer' && (conteoAlertas.idsPorVencer.has(p.id) || (fvProd && fvProd >= hoy && fvProd <= limite)));
+      (filtroAlerta === 'Vencido' && (conteoAlertas.idsVencidos.has(p.id) || (fvProd && fvProd <= hoyActual))) ||
+      (filtroAlerta === 'Por vencer' && (conteoAlertas.idsPorVencer.has(p.id) || (fvProd && fvProd > hoyActual && fvProd <= limiteActual)));
     return coincideTexto && coincideCategoria && coincideEstado && coincideAlerta;
   });
 
@@ -903,9 +1161,10 @@ export default function ProductosPage() {
     paginaActual * ITEMS_POR_PAGINA
   );
 
-  const stockColor = (stock) => {
-    if (stock === 0) return 'bg-red-50';
-    if (stock <= 5) return 'bg-amber-50';
+  const stockColor = (p) => {
+    const vendible = obtenerStockVendible(p);
+    if (vendible === 0) return 'bg-red-50';
+    if (vendible <= umbralStockBajo(p)) return 'bg-amber-50';
     return '';
   };
 
@@ -913,6 +1172,27 @@ export default function ProductosPage() {
     <div className="space-y-6">
       <Toast mensaje={toast.mensaje} tipo={toast.tipo} visible={toast.visible} onCerrar={cerrar} />
       <Breadcrumb items={[{ label: 'Inicio', path: '/dashboard' }, { label: 'Productos' }]} />
+
+      {advertenciasCarga.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <div className="space-y-0.5">
+              <p className="font-medium">Carga parcial de datos secundarios</p>
+              {advertenciasCarga.map((aviso, idx) => (
+                <p key={idx} className="text-xs text-amber-700">{aviso}</p>
+              ))}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => cargarDatos(false)}
+            className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-medium text-amber-800 transition-colors hover:bg-amber-100"
+          >
+            Reintentar
+          </button>
+        </div>
+      )}
 
       {(conteoAlertas.agotado > 0 || conteoAlertas.stockBajo > 0 || conteoAlertas.idsVencidos.size > 0 || conteoAlertas.idsPorVencer.size > 0) && (
         <div className="flex flex-wrap gap-2 rounded-2xl border border-gray-100 bg-white p-4 shadow-sm">
@@ -1032,10 +1312,21 @@ export default function ProductosPage() {
       {loading ? (
         <Spinner texto="Cargando productos..." />
       ) : error ? (
-        <div className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">{error}</div>
+        <div className="flex items-center justify-between gap-3 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => cargarDatos(false)}
+            className="rounded-lg border border-red-200 bg-white px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
+          >
+            Reintentar
+          </button>
+        </div>
       ) : filtrados.length === 0 ? (
         <div className="flex h-64 items-center justify-center text-sm text-gray-400">
-          No hay productos registrados
+          {productos.length === 0
+            ? 'No hay productos registrados'
+            : 'No se encontraron productos con los filtros actuales'}
         </div>
       ) : (
         <>
@@ -1055,15 +1346,30 @@ export default function ProductosPage() {
                 </tr>
               </thead>
               <tbody>
-                {productosPagina.map((p, i) => (
-                  <tr key={p.id} className={`${stockColor(p.stock)} ${i % 2 === 0 ? 'bg-white' : ''}`}>
+                {productosPagina.map((p, i) => {
+                  const vendible = obtenerStockVendible(p);
+                  const vencido = obtenerStockVencido(p);
+                  const bgFila = stockColor(p) || (i % 2 === 0 ? 'bg-white' : 'bg-gray-50/40');
+                  return (
+                  <tr key={p.id} className={bgFila}>
                     <td className="px-4 py-3 text-gray-800">{p.nombre}</td>
                     <td className="px-4 py-3 text-gray-500">{p.marca}</td>
                     <td className="px-4 py-3 text-gray-500">
                       {p.categoria?.nombre || categorias.find((c) => String(c.id) === String(p.categoria?.id))?.nombre || '-'}
                     </td>
                     <td className="px-4 py-3 text-gray-800">{formatMoneda(p.precio)}</td>
-                    <td className="px-4 py-3 text-gray-600">{formatStock(p.stock)}</td>
+                    <td className="px-4 py-3 text-gray-600">
+                      <div className="flex flex-col gap-0.5">
+                        <span className={vendible === 0 ? 'font-semibold text-red-600' : 'text-gray-700'}>
+                          {vencido > 0 ? `${vendible} vendible` : formatStock(vendible)}
+                        </span>
+                        {vencido > 0 && (
+                          <span className="inline-flex w-fit items-center rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-medium text-red-700">
+                            {p.stock} físico ({vencido} venc.)
+                          </span>
+                        )}
+                      </div>
+                    </td>
                     <td className="px-4 py-3 text-gray-600">{p.stock_minimo != null ? p.stock_minimo : '—'}</td>
                     <td className="px-4 py-3 text-gray-600">{p.proxima_fecha_vencimiento ? formatFecha(p.proxima_fecha_vencimiento) : '-'}</td>
                     <td className="px-4 py-3">
@@ -1108,7 +1414,7 @@ export default function ProductosPage() {
                             <Eye className="h-4 w-4" />
                           )}
                         </button>
-                        {puedeDarBaja && (
+                        {puedeDarBaja && esActivo(p) && (p.stock || 0) > 0 && (
                           <button
                             onClick={() => setModalBaja(p)}
                             className="rounded-lg p-1.5 text-red-500 transition-colors hover:bg-red-50"
@@ -1117,7 +1423,7 @@ export default function ProductosPage() {
                             <Trash2 className="h-4 w-4" />
                           </button>
                         )}
-                        {esActivo(p) && p.stock <= 5 && (
+                        {esActivo(p) && vendible <= umbralStockBajo(p) && (
                           <button
                             onClick={() => setModalSolicitud(p)}
                             className="rounded-lg p-1.5 text-amber-600 transition-colors hover:bg-amber-50"
@@ -1129,7 +1435,8 @@ export default function ProductosPage() {
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1138,11 +1445,11 @@ export default function ProductosPage() {
             <div className="flex items-center gap-6 text-xs text-gray-500">
               <div className="flex items-center gap-2">
                 <span className="inline-block h-3 w-3 rounded-sm bg-red-100 border border-red-200" />
-                Sin stock
+                Sin stock vendible
               </div>
               <div className="flex items-center gap-2">
                 <span className="inline-block h-3 w-3 rounded-sm bg-amber-100 border border-amber-200" />
-                Stock crítico (&le;5)
+                Stock bajo (&le; mín. / 5)
               </div>
               <div className="flex items-center gap-2">
                 <span className="inline-block h-3 w-3 rounded-sm bg-white border border-gray-300" />

@@ -1,31 +1,44 @@
 const { Op } = require('sequelize');
 const { Categoria, Producto } = require('../models');
 const { presentarCategoria, presentarLista } = require('../presenters/categoria.presenter');
+const { escaparLike } = require('../utils/ruc');
+
+const responderErrorCategoria = (res, err, contexto, mensajeDuplicado = 'La categoría ya existe') => {
+  if (err?.name === 'SequelizeUniqueConstraintError') {
+    return res.status(409).json({ mensaje: mensajeDuplicado });
+  }
+  if (err?.name === 'SequelizeValidationError') {
+    return res.status(400).json({ mensaje: err.errors?.[0]?.message || 'Datos de categoría inválidos' });
+  }
+  console.error(`Error en ${contexto}:`, err);
+  return res.status(500).json({ mensaje: 'Error interno del servidor' });
+};
 
 // ─── Listar todas las categorías ──────────────────────────────────────────────
 const listar = async (req, res) => {
   try {
-    const categorias = await Categoria.findAll();
+    const where = {};
+    if (typeof req.query?.buscar === 'string' && req.query.buscar.trim()) {
+      where.nombre = { [Op.iLike]: `%${escaparLike(req.query.buscar.trim())}%` };
+    }
+    const categorias = await Categoria.findAll({ where });
     return res.status(200).json(presentarLista(categorias));
   } catch (err) {
-    console.error('Error en listar categorías:', err);
-    return res.status(500).json({ mensaje: 'Error interno del servidor' });
+    return responderErrorCategoria(res, err, 'listar categorías');
   }
 };
 
 // ─── Crear una nueva categoría ────────────────────────────────────────────────
 const crear = async (req, res) => {
   try {
-    const nombre = req.body.nombre?.trim();
+    const nombre = typeof req.body.nombre === 'string' ? req.body.nombre.trim() : '';
     if (!nombre) {
       return res.status(400).json({ mensaje: 'El nombre no puede estar vacío' });
     }
 
-    // Comparación insensible a mayúsculas/minúsculas (iLike, sin comodines
-    // funciona como igualdad case-insensitive en Postgres): antes el chequeo
-    // era exacto y sin trim, así que "Bebidas", "bebidas" y "Bebidas " con
-    // espacio quedaban como categorías distintas.
-    const existe = await Categoria.findOne({ where: { nombre: { [Op.iLike]: nombre } } });
+    const existe = await Categoria.findOne({
+      where: { nombre: { [Op.iLike]: escaparLike(nombre) } },
+    });
     if (existe) {
       return res.status(400).json({ mensaje: 'La categoría ya existe' });
     }
@@ -33,8 +46,7 @@ const crear = async (req, res) => {
     const nueva = await Categoria.create({ nombre });
     return res.status(201).json(presentarCategoria(nueva));
   } catch (err) {
-    console.error('Error en crear categoría:', err);
-    return res.status(500).json({ mensaje: 'Error interno del servidor' });
+    return responderErrorCategoria(res, err, 'crear categoría', 'La categoría ya existe');
   }
 };
 
@@ -47,13 +59,13 @@ const actualizar = async (req, res) => {
     }
 
     if (req.body.nombre !== undefined) {
-      const nombre = req.body.nombre.trim();
+      const nombre = typeof req.body.nombre === 'string' ? req.body.nombre.trim() : '';
       if (!nombre) {
         return res.status(400).json({ mensaje: 'El nombre no puede estar vacío' });
       }
 
       const existe = await Categoria.findOne({
-        where: { nombre: { [Op.iLike]: nombre }, id: { [Op.ne]: categoria.id } },
+        where: { nombre: { [Op.iLike]: escaparLike(nombre) }, id: { [Op.ne]: categoria.id } },
       });
       if (existe) {
         return res.status(400).json({ mensaje: 'Ya existe una categoría con ese nombre' });
@@ -64,8 +76,7 @@ const actualizar = async (req, res) => {
 
     return res.status(200).json(presentarCategoria(categoria));
   } catch (err) {
-    console.error('Error en actualizar categoría:', err);
-    return res.status(500).json({ mensaje: 'Error interno del servidor' });
+    return responderErrorCategoria(res, err, 'actualizar categoría', 'Ya existe una categoría con ese nombre');
   }
 };
 
@@ -89,8 +100,7 @@ const eliminar = async (req, res) => {
     await categoria.destroy();
     return res.status(200).json({ mensaje: 'Categoría eliminada' });
   } catch (err) {
-    console.error('Error en eliminar categoría:', err);
-    return res.status(500).json({ mensaje: 'Error interno del servidor' });
+    return responderErrorCategoria(res, err, 'eliminar categoría');
   }
 };
 

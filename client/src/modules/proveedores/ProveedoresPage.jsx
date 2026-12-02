@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { Plus, Search, Pencil, UserX, UserCheck, X, Loader2 } from 'lucide-react';
+import { useState, useEffect, useRef } from 'react';
+import { Plus, Search, Pencil, UserX, UserCheck, X, Loader2, AlertTriangle, ShieldAlert, CheckCircle2 } from 'lucide-react';
 import { parsePhoneNumberFromString, getCountryCallingCode } from 'libphonenumber-js';
 import api from '../../utils/axios';
 import Breadcrumb from '../../components/Breadcrumb';
@@ -11,6 +11,7 @@ import { rolSatisface } from '../../utils/roles';
 import useToast from '../../hooks/useToast';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const FACTORES_RUC = [5, 4, 3, 2, 7, 6, 5, 4, 3, 2];
 
 const PAISES_TELEFONO = [
   { code: 'PE', nombre: 'Perú' },
@@ -25,6 +26,32 @@ const PAISES_TELEFONO = [
   { code: 'ES', nombre: 'España' },
   { code: 'CN', nombre: 'China' },
 ];
+
+// Valida RUC peruano (11 dígitos, prefijo 10 o 20 y dígito verificador SUNAT Módulo 11),
+// idéntico a server/utils/ruc.js.
+function validarRucPeruUI(ruc) {
+  const valor = String(ruc ?? '').trim();
+  if (!/^\d{11}$/.test(valor)) {
+    return { ok: false, ruc: null, error: 'El RUC debe tener exactamente 11 dígitos numéricos' };
+  }
+  if (!valor.startsWith('10') && !valor.startsWith('20')) {
+    return { ok: false, ruc: null, error: 'El RUC debe iniciar con 10 (persona natural) o 20 (persona jurídica)' };
+  }
+  let suma = 0;
+  for (let i = 0; i < 10; i += 1) {
+    suma += Number(valor[i]) * FACTORES_RUC[i];
+  }
+  const complemento = 11 - (suma % 11);
+  const digitoEsperado = complemento === 10 ? 0 : complemento === 11 ? 1 : complemento;
+  if (Number(valor[10]) !== digitoEsperado) {
+    return { ok: false, ruc: null, error: 'El RUC no es válido (dígito verificador SUNAT incorrecto)' };
+  }
+  return { ok: true, ruc: valor, error: null };
+}
+
+function esCancelacion(err) {
+  return err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError' || err?.name === 'AbortError';
+}
 
 // Valida el correo; string vacío se considera válido (el campo es opcional).
 function validarCorreo(valor) {
@@ -60,15 +87,20 @@ function ModalProveedor({ abierto, onCerrar, onGuardar, proveedorEditando, prove
   const [verificandoRuc, setVerificandoRuc] = useState(false);
   const [rucValidado, setRucValidado] = useState(false);
   const [razonSocialRuc, setRazonSocialRuc] = useState('');
-  // true cuando "nombre" refleja la razón social oficial de SUNAT: en ese
-  // caso el campo queda de solo lectura. Independiente de rucValidado (que
-  // gobierna si se puede enviar el formulario) para poder ofrecer un escape
-  // manual sin invalidar la verificación del RUC.
   const [nombreBloqueado, setNombreBloqueado] = useState(false);
+  // Estados de consulta SUNAT (DEC-PRV-20):
+  // 'inicial' | 'verificado' | 'bloqueado' | 'no_disponible'
+  const [estadoConsulta, setEstadoConsulta] = useState('inicial');
+  const [altaManual, setAltaManual] = useState(false);
+  const [motivoAltaManual, setMotivoAltaManual] = useState('');
+  const consultaAbortRef = useRef(null);
+  const consultaSeqRef = useRef(0);
   const esCreacion = !proveedorEditando;
 
   useEffect(() => {
     if (abierto) {
+      consultaAbortRef.current?.abort();
+      consultaSeqRef.current += 1;
       setNombre(proveedorEditando?.nombre || '');
       setRuc(proveedorEditando?.ruc || '');
 
@@ -86,68 +118,161 @@ function ModalProveedor({ abierto, onCerrar, onGuardar, proveedorEditando, prove
         setCorreoContacto('');
       }
 
-      // Un proveedor ya guardado se asume verificado; solo se re-exige si cambian el RUC.
-      setRucValidado(esCreacion ? false : true);
-      setNombreBloqueado(esCreacion ? false : true);
+      // Un proveedor ya guardado conserva su estado; solo se exige re-verificación si cambia el RUC.
+      const esPendientePrevio =
+        proveedorEditando?.alta_manual ||
+        proveedorEditando?.verificacion_sunat_estado === 'pendiente_verificacion';
+      setRucValidado(!esCreacion);
+      setNombreBloqueado(!esCreacion && !esPendientePrevio);
       setRazonSocialRuc('');
+      setEstadoConsulta(esCreacion ? 'inicial' : (esPendientePrevio ? 'inicial' : 'verificado'));
+      setAltaManual(false);
+      setMotivoAltaManual('');
+      setVerificandoRuc(false);
       setError('');
       setErrorRuc('');
       setErrorContacto('');
+    } else {
+      consultaAbortRef.current?.abort();
+      consultaSeqRef.current += 1;
     }
+
+    return () => {
+      consultaAbortRef.current?.abort();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [abierto, proveedorEditando]);
 
   if (!abierto) return null;
 
   const verificarRuc = async () => {
-    if (ruc.length !== 11) return;
+    setError('');
     setErrorRuc('');
     setRucValidado(false);
     setNombreBloqueado(false);
     setRazonSocialRuc('');
-    if (ruc.startsWith('10')) {
-      setErrorRuc('RUC de persona natural (10) no válido para proveedor; debe ser RUC de empresa (20)');
+    setAltaManual(false);
+    setMotivoAltaManual('');
+
+    const validacion = validarRucPeruUI(ruc);
+    if (!validacion.ok) {
+      setEstadoConsulta('bloqueado');
+      setErrorRuc(validacion.error);
       return;
     }
+
+    consultaAbortRef.current?.abort();
+    const controller = new AbortController();
+    consultaAbortRef.current = controller;
+    const seq = ++consultaSeqRef.current;
+
+    setEstadoConsulta('inicial');
     setVerificandoRuc(true);
+
     try {
-      const { data } = await api.get(`/consulta/ruc/${ruc}`);
-      if (data.estado && data.estado.toUpperCase() !== 'ACTIVO') {
-        setErrorRuc(`RUC dado de baja en SUNAT (estado: ${data.estado})`);
+      const { data } = await api.get(`/consulta/ruc/${validacion.ruc}`, {
+        signal: controller.signal,
+      });
+      if (seq !== consultaSeqRef.current || controller.signal.aborted) return;
+
+      const estado = typeof data?.estado === 'string' ? data.estado.trim().toUpperCase() : '';
+      const condicion = typeof data?.condicion === 'string' ? data.condicion.trim().toUpperCase() : '';
+
+      if (estado !== 'ACTIVO') {
+        setEstadoConsulta('bloqueado');
+        setErrorRuc(
+          data?.estado
+            ? `RUC no habilitado en SUNAT (estado: ${data.estado}). No se puede registrar este proveedor.`
+            : 'SUNAT no confirmó el estado ACTIVO del RUC. No se puede registrar este proveedor.'
+        );
         return;
       }
-      if (data.condicion && data.condicion.toUpperCase() !== 'HABIDO') {
-        setErrorRuc(`RUC con domicilio no habido en SUNAT (condición: ${data.condicion})`);
+
+      if (condicion !== 'HABIDO') {
+        setEstadoConsulta('bloqueado');
+        setErrorRuc(
+          data?.condicion
+            ? `RUC con domicilio no habilitado en SUNAT (condición: ${data.condicion}). No se puede registrar este proveedor.`
+            : 'SUNAT no confirmó la condición HABIDO del RUC. No se puede registrar este proveedor.'
+        );
         return;
       }
-      setRazonSocialRuc(data.razon_social || '');
+
+      const razonSocial = (data?.razon_social || data?.nombre || '').trim();
+      setRazonSocialRuc(razonSocial);
       setRucValidado(true);
-      // A partir de acá el campo Nombre queda de solo lectura (ver input más
-      // abajo), así que el nombre real siempre debe ser el oficial de SUNAT,
-      // no lo que el usuario haya tecleado antes de verificar.
-      if (data.razon_social) {
-        setNombre(data.razon_social);
+      setEstadoConsulta('verificado');
+      if (razonSocial) {
+        setNombre(razonSocial);
         setNombreBloqueado(true);
       }
     } catch (err) {
-      setErrorRuc(err.response?.data?.mensaje || 'No se encontró información para ese RUC en SUNAT');
+      if (esCancelacion(err) || seq !== consultaSeqRef.current) return;
+
+      const status = err.response?.status;
+      const codigo = err.response?.data?.codigo;
+      const mensajeSrv = err.response?.data?.mensaje;
+
+      // Indisponibilidad real del servicio SUNAT (503/502/504, código explícito o error de red/timeout)
+      const esIndisponible =
+        !err.response ||
+        status === 503 ||
+        status === 502 ||
+        status === 504 ||
+        codigo === 'SUNAT_NO_DISPONIBLE';
+
+      if (esIndisponible) {
+        setEstadoConsulta('no_disponible');
+        setErrorRuc('');
+        setNombreBloqueado(false);
+        return;
+      }
+
+      // 404 (no encontrado) u otro rechazo definitivo: bloqueo estricto sin bypass manual
+      setEstadoConsulta('bloqueado');
+      setErrorRuc(mensajeSrv || 'RUC no encontrado en SUNAT. No se puede registrar este proveedor.');
     } finally {
-      setVerificandoRuc(false);
+      if (seq === consultaSeqRef.current) {
+        setVerificandoRuc(false);
+      }
     }
   };
+
+  const puedeEnviarManual =
+    estadoConsulta === 'no_disponible' &&
+    altaManual &&
+    motivoAltaManual.trim().length >= 5 &&
+    nombre.trim().length > 0;
+
+  const rucNoCambioEnEdicion = !esCreacion && ruc === proveedorEditando?.ruc;
+  const puedeGuardar = !loading && !verificandoRuc && !errorContacto && (rucValidado || puedeEnviarManual || rucNoCambioEnEdicion);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
 
-    if (ruc.length !== 11) {
-      setErrorRuc('Debe tener exactamente 11 dígitos');
+    const validacionRuc = validarRucPeruUI(ruc);
+    if (!validacionRuc.ok) {
+      setErrorRuc(validacionRuc.error);
       return;
     }
-    if (!rucValidado) {
-      setErrorRuc('Debes verificar el RUC con SUNAT antes de continuar');
-      return;
+
+    if (!rucValidado && !rucNoCambioEnEdicion) {
+      if (estadoConsulta === 'no_disponible') {
+        if (!altaManual) {
+          setError('Activa la opción de alta manual excepcional e indica el motivo para continuar.');
+          return;
+        }
+        if (motivoAltaManual.trim().length < 5) {
+          setError('El motivo del alta manual excepcional debe tener al menos 5 caracteres.');
+          return;
+        }
+      } else {
+        setErrorRuc('Debes verificar el RUC con SUNAT antes de continuar');
+        return;
+      }
     }
+
     const resultadoContacto = tipoContacto === 'correo'
       ? validarCorreo(correoContacto)
       : validarCelular(numeroCelular, paisCelular);
@@ -162,9 +287,7 @@ function ModalProveedor({ abierto, onCerrar, onGuardar, proveedorEditando, prove
       setError('El nombre no puede estar vacío');
       return;
     }
-    // Chequeo local antes de golpear al backend (mismo criterio: sin
-    // mayúsculas/espacios) — relevante sobre todo cuando se usa "Editar
-    // manualmente" para salir del nombre bloqueado por SUNAT.
+
     const duplicado = proveedores?.some(
       (p) => p.id !== proveedorEditando?.id && p.nombre.trim().toLowerCase() === nombreLimpio.toLowerCase()
     );
@@ -176,7 +299,16 @@ function ModalProveedor({ abierto, onCerrar, onGuardar, proveedorEditando, prove
     setLoading(true);
 
     try {
-      const payload = { nombre: nombreLimpio, ruc, contacto: resultadoContacto.valor };
+      const payload = {
+        nombre: nombreLimpio,
+        ruc: validacionRuc.ruc,
+        contacto: resultadoContacto.valor,
+      };
+      if (estadoConsulta === 'no_disponible' && altaManual) {
+        payload.alta_manual = true;
+        payload.motivo_alta_manual = motivoAltaManual.trim();
+      }
+
       if (esCreacion) {
         await api.post('/proveedores', payload);
       } else {
@@ -184,16 +316,27 @@ function ModalProveedor({ abierto, onCerrar, onGuardar, proveedorEditando, prove
       }
       onGuardar();
     } catch (err) {
-      setError(err.response?.data?.mensaje || err.response?.data?.message || 'Error al guardar');
+      const status = err.response?.status;
+      const codigo = err.response?.data?.codigo;
+      const mensajeSrv = err.response?.data?.mensaje || err.response?.data?.message;
+
+      if (status === 503 || codigo === 'SUNAT_NO_DISPONIBLE') {
+        setEstadoConsulta('no_disponible');
+        setRucValidado(false);
+        setNombreBloqueado(false);
+        setError(mensajeSrv || 'Servicio de verificación SUNAT no disponible temporalmente.');
+      } else {
+        setError(mensajeSrv || 'Error al guardar');
+      }
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-      <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
-        <div className="mb-4 flex items-center justify-between">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+      <div className="flex max-h-[90vh] w-full max-w-md flex-col rounded-2xl bg-white shadow-xl">
+        <div className="flex items-center justify-between border-b border-gray-100 p-6 pb-4">
           <h2 className="text-lg font-bold text-gray-800">
             {esCreacion ? 'Nuevo Proveedor' : 'Editar Proveedor'}
           </h2>
@@ -202,138 +345,209 @@ function ModalProveedor({ abierto, onCerrar, onGuardar, proveedorEditando, prove
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="mb-1 block text-sm font-medium text-gray-700">Nombre</label>
-            <input
-              type="text"
-              value={nombre}
-              onChange={(e) => setNombre(e.target.value)}
-              readOnly={nombreBloqueado}
-              required
-              className={`w-full rounded-lg border px-4 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-400 ${
-                nombreBloqueado ? 'border-gray-200 bg-gray-50 text-gray-600' : 'border-gray-200'
-              }`}
-            />
-            {nombreBloqueado && (
-              <p className="mt-1 text-xs text-gray-400">
-                Nombre oficial según SUNAT — no editable.
-              </p>
-            )}
-          </div>
-
-          <div>
-            <label className="mb-1 block text-sm font-medium text-gray-700">RUC</label>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                maxLength={11}
-                value={ruc}
-                onChange={(e) => {
-                  setRuc(e.target.value.replace(/\D/g, ''));
-                  setRucValidado(false);
-                  setNombreBloqueado(false);
-                  setRazonSocialRuc('');
-                  setErrorRuc('');
-                }}
-                onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), verificarRuc())}
-                required
-                placeholder="00000000000"
-                className="flex-1 rounded-lg border border-gray-200 px-4 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-400"
-              />
-              <button
-                type="button"
-                onClick={verificarRuc}
-                disabled={ruc.length !== 11 || verificandoRuc}
-                title="Verificar RUC en SUNAT"
-                className="rounded-lg bg-indigo-500 px-3 py-2 text-white transition-colors hover:bg-indigo-600 disabled:opacity-50"
-              >
-                {verificandoRuc ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-              </button>
-            </div>
-            {errorRuc && (
-              <p className="mt-1 text-xs text-red-500">{errorRuc}</p>
-            )}
-            {razonSocialRuc && (
-              <p className="mt-1 text-xs font-medium text-emerald-600">{razonSocialRuc}</p>
-            )}
-          </div>
-
-          <div>
-            <label className="mb-1 block text-sm font-medium text-gray-700">Contacto</label>
-            <div className="mb-2 flex gap-2">
-              <button
-                type="button"
-                onClick={() => { setTipoContacto('celular'); setErrorContacto(''); }}
-                className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
-                  tipoContacto === 'celular'
-                    ? 'bg-indigo-100 text-indigo-700'
-                    : 'bg-gray-100 text-gray-500 hover:bg-gray-200'
-                }`}
-              >
-                Celular
-              </button>
-              <button
-                type="button"
-                onClick={() => { setTipoContacto('correo'); setErrorContacto(''); }}
-                className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
-                  tipoContacto === 'correo'
-                    ? 'bg-indigo-100 text-indigo-700'
-                    : 'bg-gray-100 text-gray-500 hover:bg-gray-200'
-                }`}
-              >
-                Correo
-              </button>
-            </div>
-
-            {tipoContacto === 'celular' ? (
+        <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+          <div className="space-y-4 overflow-y-auto p-6">
+            <div>
+              <label className="mb-1 block text-sm font-medium text-gray-700">RUC (10 o 20)</label>
               <div className="flex gap-2">
-                <select
-                  value={paisCelular}
-                  onChange={(e) => { setPaisCelular(e.target.value); setErrorContacto(''); }}
-                  className="rounded-lg border border-gray-200 px-2 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
-                >
-                  {PAISES_TELEFONO.map((p) => (
-                    <option key={p.code} value={p.code}>
-                      {p.nombre} (+{getCountryCallingCode(p.code)})
-                    </option>
-                  ))}
-                </select>
                 <input
                   type="text"
-                  value={numeroCelular}
-                  onChange={(e) => { setNumeroCelular(e.target.value.replace(/\D/g, '')); setErrorContacto(''); }}
-                  onBlur={() => {
-                    const r = validarCelular(numeroCelular, paisCelular);
-                    setErrorContacto(r.ok ? '' : r.error);
+                  maxLength={11}
+                  value={ruc}
+                  onChange={(e) => {
+                    const nuevoRuc = e.target.value.replace(/\D/g, '');
+                    consultaAbortRef.current?.abort();
+                    consultaSeqRef.current += 1;
+                    setVerificandoRuc(false);
+                    setRuc(nuevoRuc);
+                    setRucValidado(false);
+                    setNombreBloqueado(false);
+                    setRazonSocialRuc('');
+                    setErrorRuc('');
+                    setEstadoConsulta('inicial');
+                    setAltaManual(false);
+                    setMotivoAltaManual('');
                   }}
-                  placeholder="Número de celular"
+                  onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), verificarRuc())}
+                  required
+                  placeholder="10XXXXXXXXX o 20XXXXXXXXX"
                   className="flex-1 rounded-lg border border-gray-200 px-4 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-400"
                 />
+                <button
+                  type="button"
+                  onClick={verificarRuc}
+                  disabled={ruc.length !== 11 || verificandoRuc}
+                  title="Verificar RUC en SUNAT"
+                  className="rounded-lg bg-indigo-500 px-3 py-2 text-white transition-colors hover:bg-indigo-600 disabled:opacity-50"
+                >
+                  {verificandoRuc ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+                </button>
               </div>
-            ) : (
+
+              {estadoConsulta === 'verificado' && razonSocialRuc && (
+                <div className="mt-2 flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                  <span>SUNAT verificado (ACTIVO · HABIDO): <b>{razonSocialRuc}</b></span>
+                </div>
+              )}
+
+              {estadoConsulta === 'bloqueado' && errorRuc && (
+                <div className="mt-2 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                  <span>{errorRuc}</span>
+                </div>
+              )}
+
+              {estadoConsulta !== 'bloqueado' && errorRuc && (
+                <p className="mt-1 text-xs text-red-500">{errorRuc}</p>
+              )}
+
+              {estadoConsulta === 'no_disponible' && (
+                <div className="mt-2 space-y-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                    <div>
+                      <p className="font-semibold">Servicio de verificación SUNAT no disponible temporalmente</p>
+                      <p className="mt-0.5 text-amber-700">
+                        Puedes reintentar la consulta o registrar el proveedor de manera excepcional indicando el motivo. Quedará marcado con <b>verificación pendiente</b>.
+                      </p>
+                    </div>
+                  </div>
+
+                  <label className="flex cursor-pointer items-center gap-2 font-medium text-amber-900">
+                    <input
+                      type="checkbox"
+                      checked={altaManual}
+                      onChange={(e) => {
+                        setAltaManual(e.target.checked);
+                        setError('');
+                      }}
+                      className="h-4 w-4 rounded border-amber-300 text-amber-600 focus:ring-amber-500"
+                    />
+                    Registrar con alta manual excepcional (verificación pendiente)
+                  </label>
+
+                  {altaManual && (
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-amber-900">
+                        Motivo del alta manual excepcional <span className="text-red-500">*</span>
+                      </label>
+                      <textarea
+                        rows={2}
+                        maxLength={255}
+                        value={motivoAltaManual}
+                        onChange={(e) => {
+                          setMotivoAltaManual(e.target.value);
+                          setError('');
+                        }}
+                        required
+                        placeholder="Ej: Caída del servicio SUNAT al recibir mercadería urgente con guía de remisión"
+                        className="w-full rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs text-gray-800 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                      />
+                      <p className="mt-0.5 text-[11px] text-amber-700">
+                        Mínimo 5 caracteres ({motivoAltaManual.trim().length}/255).
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label className="mb-1 block text-sm font-medium text-gray-700">Nombre / Razón Social</label>
               <input
                 type="text"
-                value={correoContacto}
-                onChange={(e) => { setCorreoContacto(e.target.value); setErrorContacto(''); }}
-                onBlur={() => {
-                  const r = validarCorreo(correoContacto);
-                  setErrorContacto(r.ok ? '' : r.error);
-                }}
-                placeholder="proveedor@ejemplo.com"
-                className="w-full rounded-lg border border-gray-200 px-4 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                value={nombre}
+                onChange={(e) => setNombre(e.target.value)}
+                readOnly={nombreBloqueado}
+                required
+                className={`w-full rounded-lg border px-4 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-400 ${
+                  nombreBloqueado ? 'border-gray-200 bg-gray-50 text-gray-600' : 'border-gray-200'
+                }`}
               />
-            )}
-            {errorContacto && (
-              <p className="mt-1 text-xs text-red-500">{errorContacto}</p>
+              {nombreBloqueado && (
+                <p className="mt-1 text-xs text-gray-400">
+                  Nombre oficial según SUNAT — no editable.
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label className="mb-1 block text-sm font-medium text-gray-700">Contacto</label>
+              <div className="mb-2 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => { setTipoContacto('celular'); setErrorContacto(''); }}
+                  className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+                    tipoContacto === 'celular'
+                      ? 'bg-indigo-100 text-indigo-700'
+                      : 'bg-gray-100 text-gray-500 hover:bg-gray-200'
+                  }`}
+                >
+                  Celular
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setTipoContacto('correo'); setErrorContacto(''); }}
+                  className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+                    tipoContacto === 'correo'
+                      ? 'bg-indigo-100 text-indigo-700'
+                      : 'bg-gray-100 text-gray-500 hover:bg-gray-200'
+                  }`}
+                >
+                  Correo
+                </button>
+              </div>
+
+              {tipoContacto === 'celular' ? (
+                <div className="flex gap-2">
+                  <select
+                    value={paisCelular}
+                    onChange={(e) => { setPaisCelular(e.target.value); setErrorContacto(''); }}
+                    className="rounded-lg border border-gray-200 px-2 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                  >
+                    {PAISES_TELEFONO.map((p) => (
+                      <option key={p.code} value={p.code}>
+                        {p.nombre} (+{getCountryCallingCode(p.code)})
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    value={numeroCelular}
+                    onChange={(e) => { setNumeroCelular(e.target.value.replace(/\D/g, '')); setErrorContacto(''); }}
+                    onBlur={() => {
+                      const r = validarCelular(numeroCelular, paisCelular);
+                      setErrorContacto(r.ok ? '' : r.error);
+                    }}
+                    placeholder="Número de celular"
+                    className="flex-1 rounded-lg border border-gray-200 px-4 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                  />
+                </div>
+              ) : (
+                <input
+                  type="text"
+                  value={correoContacto}
+                  onChange={(e) => { setCorreoContacto(e.target.value); setErrorContacto(''); }}
+                  onBlur={() => {
+                    const r = validarCorreo(correoContacto);
+                    setErrorContacto(r.ok ? '' : r.error);
+                  }}
+                  placeholder="proveedor@ejemplo.com"
+                  className="w-full rounded-lg border border-gray-200 px-4 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                />
+              )}
+              {errorContacto && (
+                <p className="mt-1 text-xs text-red-500">{errorContacto}</p>
+              )}
+            </div>
+
+            {error && (
+              <div className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-600">{error}</div>
             )}
           </div>
 
-          {error && (
-            <div className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-600">{error}</div>
-          )}
-
-          <div className="flex justify-end gap-3">
+          <div className="flex justify-end gap-3 border-t border-gray-100 p-6 pt-4">
             <button
               type="button"
               onClick={onCerrar}
@@ -343,8 +557,8 @@ function ModalProveedor({ abierto, onCerrar, onGuardar, proveedorEditando, prove
             </button>
             <button
               type="submit"
-              disabled={loading || !rucValidado || !!errorContacto}
-              className="flex items-center gap-2 rounded-lg bg-[#6366f1] px-4 py-2 text-sm text-white transition-colors hover:bg-indigo-600 disabled:opacity-70"
+              disabled={!puedeGuardar}
+              className="flex items-center gap-2 rounded-lg bg-[#6366f1] px-4 py-2 text-sm text-white transition-colors hover:bg-indigo-600 disabled:opacity-50"
             >
               {loading && <div className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" />}
               Guardar
@@ -369,6 +583,7 @@ export default function ProveedoresPage() {
   const [confirmarEstado, setConfirmarEstado] = useState(null);
 
   const cargarProveedores = async () => {
+    setError('');
     try {
       const { data } = await api.get('/proveedores');
       setProveedores(Array.isArray(data) ? data : []);
@@ -391,6 +606,8 @@ export default function ProveedoresPage() {
   };
 
   const esActivo = (p) => p.activo === true || p.activo == null;
+  const esVerificacionPendiente = (p) =>
+    Boolean(p.alta_manual) || p.verificacion_sunat_estado === 'pendiente_verificacion';
 
   const toggleEstado = async () => {
     if (!confirmarEstado) return;
@@ -460,10 +677,21 @@ export default function ProveedoresPage() {
       {loading ? (
         <Spinner texto="Cargando proveedores..." />
       ) : error ? (
-        <div className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">{error}</div>
+        <div className="flex items-center justify-between gap-3 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => { setLoading(true); cargarProveedores(); }}
+            className="rounded-lg border border-red-200 bg-white px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
+          >
+            Reintentar
+          </button>
+        </div>
       ) : filtrados.length === 0 ? (
         <div className="flex h-64 items-center justify-center text-sm text-gray-400">
-          No hay proveedores registrados
+          {proveedores.length === 0
+            ? 'No hay proveedores registrados'
+            : 'No se encontraron proveedores para ese filtro'}
         </div>
       ) : (
         <div className="overflow-x-auto rounded-2xl border border-gray-100 shadow-sm">
@@ -473,12 +701,15 @@ export default function ProveedoresPage() {
                 <th className="px-4 py-3 font-medium">Nombre</th>
                 <th className="px-4 py-3 font-medium">RUC</th>
                 <th className="px-4 py-3 font-medium">Contacto</th>
+                <th className="px-4 py-3 font-medium">Verificación SUNAT</th>
                 <th className="px-4 py-3 font-medium">Estado</th>
                 <th className="px-4 py-3 font-medium">Acciones</th>
               </tr>
             </thead>
             <tbody>
-              {filtrados.map((p, i) => (
+              {filtrados.map((p, i) => {
+                const pendiente = esVerificacionPendiente(p);
+                return (
                 <tr key={p.id} className={i % 2 === 0 ? 'bg-white' : 'bg-gray-50'}>
                   <td className="px-4 py-3 text-gray-800">{p.nombre}</td>
                   <td className="px-4 py-3 text-gray-500">{p.ruc}</td>
@@ -487,6 +718,30 @@ export default function ProveedoresPage() {
                       <span className="text-gray-500">{p.contacto}</span>
                     ) : (
                       <span className="text-gray-400">&mdash;</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-3">
+                    {pendiente ? (
+                      <div className="space-y-1">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800">
+                          <AlertTriangle className="h-3 w-3" />
+                          Verificación pendiente
+                        </span>
+                        {p.motivo_alta_manual && (
+                          <p className="text-xs text-gray-600">
+                            <span className="font-medium">Motivo:</span> {p.motivo_alta_manual}
+                          </p>
+                        )}
+                        {p.autorizadorManual?.nombre && (
+                          <p className="text-xs text-gray-500">
+                            <span className="font-medium">Autorizado por:</span> {p.autorizadorManual.nombre}
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-medium text-emerald-700">
+                        Verificado
+                      </span>
                     )}
                   </td>
                   <td className="px-4 py-3">
@@ -529,7 +784,8 @@ export default function ProveedoresPage() {
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

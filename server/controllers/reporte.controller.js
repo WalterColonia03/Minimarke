@@ -1,5 +1,14 @@
 const { Op, QueryTypes } = require('sequelize');
-const { sequelize, Venta, DetalleVenta, Producto, Categoria, Proveedor, SolicitudReposicion } = require('../models');
+const {
+  sequelize,
+  Venta,
+  DetalleVenta,
+  Producto,
+  Categoria,
+  Proveedor,
+  SolicitudReposicion,
+  EntradaMercaderia,
+} = require('../models');
 const {
   presentarResumenVentas,
   presentarProductoTop,
@@ -8,7 +17,7 @@ const {
   presentarMargenProducto,
   presentarMerma,
 } = require('../presenters/reporte.presenter');
-const { construirFiltroFechaPeru } = require('../utils/fechas');
+const { construirFiltroFechaPeru, hoyPeru } = require('../utils/fechas');
 
 const MAX_INT_PG = 2147483647;
 
@@ -167,6 +176,38 @@ const ventasPorMetodoPago = async (req, res) => {
   }
 };
 
+// Suma cantidad_restante de lotes vigentes (sin fecha o fecha_vencimiento > hoyPeru())
+// en una sola consulta agrupada (sin N+1), alineado 1:1 con POS (DEC-INV-01 / DEC-DAS-02).
+const obtenerStockVigentePorProducto = async (productoIds, fechaHoy = hoyPeru()) => {
+  if (!productoIds.length) return new Map();
+  const filas = await EntradaMercaderia.findAll({
+    attributes: [
+      'producto_id',
+      [sequelize.fn('SUM', sequelize.col('cantidad_restante')), 'stock_vigente'],
+    ],
+    where: {
+      producto_id: { [Op.in]: productoIds },
+      cantidad_restante: { [Op.gt]: 0 },
+      [Op.or]: [
+        { fecha_vencimiento: null },
+        { fecha_vencimiento: { [Op.gt]: fechaHoy } },
+      ],
+    },
+    group: ['producto_id'],
+    raw: true,
+  });
+  return new Map(filas.map((f) => [f.producto_id, parseInt(f.stock_vigente, 10) || 0]));
+};
+
+const calcularStockProducto = (producto, mapaVigentes) => {
+  const stock = Number(producto.stock) || 0;
+  const stock_vigente = producto.maneja_vencimiento === false
+    ? stock
+    : (mapaVigentes.get(producto.id) || 0);
+  const stock_vencido = Math.max(0, stock - stock_vigente);
+  return { stock, stock_vigente, stock_vencido };
+};
+
 const stockCritico = async (req, res) => {
   try {
     const { umbral } = req.query;
@@ -182,33 +223,43 @@ const stockCritico = async (req, res) => {
     const limite = umbralParsed.valor;
 
     const productos = await Producto.findAll({
-      where: {
-        activo: true,
-        [Op.and]: [
-          sequelize.where(
-            sequelize.col('Producto.stock'),
-            Op.lte,
-            sequelize.fn('COALESCE', sequelize.col('Producto.stock_minimo'), limite)
-          ),
-        ],
-      },
+      where: { activo: true },
       include: { association: 'categoria', attributes: ['id', 'nombre'] },
-      order: [['stock', 'ASC'], ['nombre', 'ASC'], ['id', 'ASC']],
+      order: [['nombre', 'ASC'], ['id', 'ASC']],
     });
 
-    return res.status(200).json(
-      productos.map((p) => ({
-        id: p.id,
-        nombre: p.nombre,
-        marca: p.marca,
-        stock: p.stock,
-        stock_minimo: p.stock_minimo ?? null,
-        umbral_aplicado: p.stock_minimo ?? limite,
-        categoria: p.categoria
-          ? { id: p.categoria.id, nombre: p.categoria.nombre }
-          : null,
-      }))
-    );
+    const idsPerecibles = productos
+      .filter((p) => p.maneja_vencimiento !== false)
+      .map((p) => p.id);
+    const mapaVigentes = await obtenerStockVigentePorProducto(idsPerecibles, hoyPeru());
+
+    const resultado = productos
+      .map((p) => {
+        const { stock, stock_vigente, stock_vencido } = calcularStockProducto(p, mapaVigentes);
+        const umbral_aplicado = p.stock_minimo ?? limite;
+        return {
+          id: p.id,
+          nombre: p.nombre,
+          marca: p.marca,
+          stock,
+          stock_vigente,
+          stock_vencido,
+          stock_minimo: p.stock_minimo ?? null,
+          umbral_aplicado,
+          maneja_vencimiento: p.maneja_vencimiento !== false,
+          categoria: p.categoria
+            ? { id: p.categoria.id, nombre: p.categoria.nombre }
+            : null,
+        };
+      })
+      .filter((item) => item.stock_vigente <= item.umbral_aplicado)
+      .sort((a, b) =>
+        a.stock_vigente - b.stock_vigente
+        || a.nombre.localeCompare(b.nombre)
+        || a.id - b.id
+      );
+
+    return res.status(200).json(resultado);
   } catch (err) {
     console.error('Error en stockCritico:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
@@ -218,24 +269,56 @@ const stockCritico = async (req, res) => {
 const resumenInventario = async (req, res) => {
   try {
     const [
-      total_productos,
+      productosActivos,
       total_categorias,
       total_proveedores,
-      productos_sin_stock,
       solicitudes_pendientes,
     ] = await Promise.all([
-      Producto.count({ where: { activo: true } }),
+      Producto.findAll({
+        where: { activo: true },
+        attributes: ['id', 'stock', 'stock_minimo', 'maneja_vencimiento'],
+        raw: true,
+      }),
       Categoria.count(),
       Proveedor.count({ where: { activo: true } }),
-      Producto.count({ where: { stock: 0, activo: true } }),
       SolicitudReposicion.count({ where: { estado: 'Pendiente' } }),
     ]);
 
+    const idsPerecibles = productosActivos
+      .filter((p) => p.maneja_vencimiento !== false)
+      .map((p) => p.id);
+    const mapaVigentes = await obtenerStockVigentePorProducto(idsPerecibles, hoyPeru());
+
+    let sin_stock = 0;
+    let stock_bajo = 0;
+    let unidades_vencidas = 0;
+    let productos_con_vencidos = 0;
+
+    for (const p of productosActivos) {
+      const { stock_vigente, stock_vencido } = calcularStockProducto(p, mapaVigentes);
+      const stockMinimo = p.stock_minimo ?? 5;
+
+      if (stock_vigente === 0) {
+        sin_stock += 1;
+      } else if (stock_vigente <= stockMinimo) {
+        stock_bajo += 1;
+      }
+
+      if (stock_vencido > 0) {
+        productos_con_vencidos += 1;
+        unidades_vencidas += stock_vencido;
+      }
+    }
+
     return res.status(200).json({
-      total_productos,
+      total_productos: productosActivos.length,
       total_categorias,
       total_proveedores,
-      productos_sin_stock,
+      productos_sin_stock: sin_stock,
+      sin_stock,
+      stock_bajo,
+      unidades_vencidas,
+      productos_con_vencidos,
       solicitudes_pendientes,
     });
   } catch (err) {
@@ -262,56 +345,68 @@ const margenProductos = async (req, res) => {
       reemplazos.hasta = filtroFecha.finExclusivo;
     }
 
-    // Pre-agregación exacta por detalle_venta_id: evita fan-out k× cuando una
-    // venta consume múltiples lotes y evita atribuir el subtotal completo de
-    // una línea mixta contra solo el costo de los lotes costeados.
+    // DEC-REP-01: pre-agregación exacta por detalle_venta_id (evita fan-out k×
+    // multilote) separando unidades/ingresos CON costo unitario conocido vs
+    // unidades/ingresos SIN costo (costo_unitario IS NULL o detalle sin consumo).
+    // Se conservan TODOS los productos vendidos (incluidos los 100% sin costo)
+    // para reportar explícitamente las unidades e ingresos fuera del margen.
     const sql = `
       WITH costos_detalle AS (
         SELECT
           cl.detalle_venta_id,
-          SUM(cl.cantidad) AS unidades_consumidas,
           SUM(CASE WHEN em.costo_unitario IS NOT NULL THEN cl.cantidad ELSE 0 END) AS unidades_con_costo,
-          SUM(CASE WHEN em.costo_unitario IS NULL THEN cl.cantidad ELSE 0 END) AS unidades_sin_costo,
-          SUM(CASE WHEN em.costo_unitario IS NOT NULL THEN cl.cantidad * em.costo_unitario ELSE 0 END) AS costo_total_detalle,
-          BOOL_AND(em.costo_unitario IS NOT NULL) AS todo_con_costo
+          SUM(CASE WHEN em.costo_unitario IS NULL THEN cl.cantidad ELSE 0 END) AS unidades_sin_costo_lote,
+          SUM(cl.cantidad) AS unidades_lote_total,
+          SUM(CASE WHEN em.costo_unitario IS NOT NULL THEN cl.cantidad * em.costo_unitario ELSE 0 END) AS costo_total_conocido
         FROM consumos_lote cl
         JOIN entradas_mercaderia em ON em.id = cl.entrada_id
         WHERE cl.tipo = 'Venta'
           AND cl.detalle_venta_id IS NOT NULL
         GROUP BY cl.detalle_venta_id
       ),
-      detalles_costeados AS (
+      detalles_calculados AS (
         SELECT
           dv.producto_id,
+          dv.cantidad AS total_vendido,
+          CAST(dv.subtotal AS NUMERIC) AS ingreso_total,
+          LEAST(dv.cantidad, COALESCE(cd.unidades_con_costo, 0)) AS u_con,
           CASE
-            WHEN cd.todo_con_costo AND cd.unidades_con_costo = dv.cantidad THEN dv.cantidad
-            ELSE cd.unidades_con_costo
-          END AS unidades_vendidas,
-          CASE
-            WHEN cd.todo_con_costo AND cd.unidades_con_costo = dv.cantidad THEN dv.subtotal
-            ELSE ROUND((CAST(dv.subtotal AS NUMERIC) * cd.unidades_con_costo) / NULLIF(dv.cantidad, 0), 2)
-          END AS ingreso_detalle,
-          cd.costo_total_detalle AS costo_detalle
+            WHEN dv.cantidad > 0 THEN
+              ROUND(
+                CAST(dv.subtotal AS NUMERIC) * (LEAST(dv.cantidad, COALESCE(cd.unidades_con_costo, 0))::numeric / dv.cantidad),
+                2
+              )
+            ELSE 0
+          END AS ing_con,
+          COALESCE(cd.costo_total_conocido, 0) AS costo_conocido
         FROM detalle_ventas dv
         JOIN ventas v ON v.id = dv.venta_id
           AND v.estado = 'Completada'
           ${condicionFecha}
         LEFT JOIN costos_detalle cd ON cd.detalle_venta_id = dv.id
-        WHERE COALESCE(cd.unidades_con_costo, 0) > 0
+        WHERE dv.cantidad > 0
       )
       SELECT
         p.id,
         p.nombre,
         p.marca,
         cat.nombre AS categoria,
-        CAST(SUM(dc.unidades_vendidas) AS INTEGER) AS total_vendido,
-        SUM(dc.ingreso_detalle) AS ingreso_total,
-        SUM(dc.costo_detalle) AS costo_total
-      FROM detalles_costeados dc
+        CAST(SUM(dc.total_vendido) AS INTEGER) AS total_vendido,
+        ROUND(SUM(dc.ingreso_total), 2) AS ingreso_total,
+        CAST(SUM(dc.u_con) AS INTEGER) AS unidades_con_costo,
+        ROUND(SUM(dc.ing_con), 2) AS ingreso_con_costo,
+        CAST(SUM(dc.total_vendido - dc.u_con) AS INTEGER) AS unidades_sin_costo,
+        ROUND(SUM(dc.ingreso_total - dc.ing_con), 2) AS ingreso_sin_costo,
+        ROUND(SUM(dc.costo_conocido), 2) AS costo_total
+      FROM detalles_calculados dc
       JOIN productos p ON p.id = dc.producto_id
       LEFT JOIN categorias cat ON cat.id = p.categoria_id
       GROUP BY p.id, p.nombre, p.marca, cat.nombre
-      ORDER BY (SUM(dc.ingreso_detalle) - SUM(dc.costo_detalle)) DESC, p.nombre ASC, p.id ASC
+      ORDER BY
+        CASE WHEN SUM(dc.ing_con) > 0 THEN 0 ELSE 1 END ASC,
+        (SUM(dc.ing_con) - SUM(dc.costo_conocido)) DESC,
+        p.nombre ASC,
+        p.id ASC
     `;
 
     const rows = await sequelize.query(sql, {

@@ -13,6 +13,13 @@ router.post(
   inventarioController.registrarEntrada
 );
 
+// DEC-INV-21: completar/actualizar costo unitario de un lote existente
+router.patch(
+  '/entradas/:id/costo',
+  verificarRol('Administrador', 'Gerente', 'SuperAdmin'),
+  inventarioController.actualizarCostoEntrada
+);
+
 // Gerente no tiene acceso a Inventario (ver CLAUDE.md — su acceso es
 // Dashboard, ventas de solo consulta, historial, solicitudes y reportes), y
 // el frontend nunca expone esta pantalla para ese rol (App.jsx: ruta

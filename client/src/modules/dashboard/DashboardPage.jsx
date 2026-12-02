@@ -25,7 +25,22 @@ const AÑOS_HISTORIAL_MAXIMO = 10;
 const HORAS_ALERTA_TURNO_ABIERTO = 16;
 const horasAbierto = (turno) => (Date.now() - new Date(turno.fecha_apertura).getTime()) / 3_600_000;
 
-function KpiCard({ titulo, valor, icono: Icono, color, prefijo, onClick }) {
+// DEC-DAS-02: stock vendible (vigente) vs stock físico vencido pendiente de baja.
+const obtenerStockVigente = (p) => {
+  if (p?.stock_vigente !== undefined && p?.stock_vigente !== null) {
+    return Number(p.stock_vigente);
+  }
+  return Number(p?.stock ?? 0);
+};
+
+const obtenerStockVencido = (p) => {
+  if (p?.stock_vencido !== undefined && p?.stock_vencido !== null) {
+    return Number(p.stock_vencido);
+  }
+  return Math.max(0, Number(p?.stock ?? 0) - obtenerStockVigente(p));
+};
+
+function KpiCard({ titulo, valor, icono: Icono, color, prefijo, badge, onClick }) {
   return (
     <button
       type="button"
@@ -38,8 +53,13 @@ function KpiCard({ titulo, valor, icono: Icono, color, prefijo, onClick }) {
           <p className="text-sm text-gray-500">{titulo}</p>
           <p className="mt-1 text-3xl font-bold text-gray-800">
             {prefijo && <span className="text-lg">{prefijo} </span>}
-            {typeof valor === 'number' ? valor.toFixed(2) : valor ?? 0}
+            {prefijo ? Number(valor ?? 0).toFixed(2) : (valor ?? 0)}
           </p>
+          {badge && (
+            <span className="mt-1.5 inline-block rounded-full bg-orange-100 px-2.5 py-0.5 text-xs font-medium text-orange-800">
+              {badge}
+            </span>
+          )}
           <p
             className="mt-2 flex items-center gap-0.5 text-xs font-medium opacity-0 transition-opacity group-hover:opacity-100"
             style={{ color }}
@@ -187,11 +207,13 @@ function TablaIngresosPorMetodo({ datos }) {
 }
 
 function TablaProductos({ productos, soloSinStock }) {
-  const lista = soloSinStock ? productos.filter((p) => p.stock === 0) : productos;
+  const lista = soloSinStock
+    ? productos.filter((p) => obtenerStockVigente(p) === 0)
+    : productos;
   if (!lista || lista.length === 0) {
     return (
       <div className="py-10 text-center text-sm text-gray-400">
-        {soloSinStock ? 'No hay productos sin stock. ✓' : 'No hay productos activos.'}
+        {soloSinStock ? 'No hay productos sin stock vendible. ✓' : 'No hay productos activos.'}
       </div>
     );
   }
@@ -202,33 +224,45 @@ function TablaProductos({ productos, soloSinStock }) {
           <tr className="text-xs uppercase text-gray-400">
             <th className="px-3 py-2 font-medium">Producto</th>
             <th className="px-3 py-2 font-medium">Categoría</th>
-            <th className="px-3 py-2 font-medium">Stock</th>
+            <th className="px-3 py-2 font-medium">Stock vendible</th>
             <th className="px-3 py-2 font-medium">Precio</th>
           </tr>
         </thead>
         <tbody>
-          {lista.map((p) => (
-            <tr key={p.id} className="border-t border-gray-50">
-              <td className="px-3 py-2 text-gray-700">
-                {p.nombre} <span className="text-gray-400">{p.marca}</span>
-              </td>
-              <td className="px-3 py-2 text-gray-500">{p.categoria?.nombre || '—'}</td>
-              <td className="px-3 py-2">
-                <span
-                  className={`inline-block rounded-full px-2 py-0.5 text-xs font-medium ${
-                    p.stock === 0
-                      ? 'bg-red-100 text-red-700'
-                      : p.stock_minimo != null && p.stock <= p.stock_minimo
-                      ? 'bg-yellow-100 text-yellow-700'
-                      : 'bg-gray-100 text-gray-600'
-                  }`}
-                >
-                  {p.stock} und.
-                </span>
-              </td>
-              <td className="px-3 py-2 text-gray-700">{formatMoneda(p.precio)}</td>
-            </tr>
-          ))}
+          {lista.map((p) => {
+            const vigente = obtenerStockVigente(p);
+            const vencido = obtenerStockVencido(p);
+            const minimo = p.stock_minimo ?? 5;
+            return (
+              <tr key={p.id} className="border-t border-gray-50">
+                <td className="px-3 py-2 text-gray-700">
+                  {p.nombre} <span className="text-gray-400">{p.marca}</span>
+                </td>
+                <td className="px-3 py-2 text-gray-500">{p.categoria?.nombre || '—'}</td>
+                <td className="px-3 py-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`inline-block rounded-full px-2 py-0.5 text-xs font-medium ${
+                        vigente === 0
+                          ? 'bg-red-100 text-red-700'
+                          : vigente <= minimo
+                          ? 'bg-yellow-100 text-yellow-700'
+                          : 'bg-gray-100 text-gray-600'
+                      }`}
+                    >
+                      {vigente === 0 ? '0 vendible' : `${vigente} und.`}
+                    </span>
+                    {vencido > 0 && (
+                      <span className="inline-block rounded-full bg-orange-100 px-2 py-0.5 text-xs font-medium text-orange-800">
+                        {vencido} {vencido === 1 ? 'vencida' : 'vencidas'} en almacén
+                      </span>
+                    )}
+                  </div>
+                </td>
+                <td className="px-3 py-2 text-gray-700">{formatMoneda(p.precio)}</td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>
@@ -391,7 +425,11 @@ export default function DashboardPage() {
     }
   }, [fechaInicio, fechaHasta]);
 
-  useEffect(() => { fetchData(); }, [fetchData, stockVersion]);
+  useEffect(() => {
+    setProductosActivosDetalle(null);
+    setSolicitudesPendientesDetalle(null);
+    fetchData();
+  }, [fetchData, stockVersion]);
 
   useEffect(() => {
     const refetchOnFocus = () => { fetchData(true); };
@@ -518,7 +556,13 @@ export default function DashboardPage() {
           </p>
         </div>
         <button
-          onClick={() => fetchData(true)}
+          onClick={() => {
+            setVentasDelMes(null);
+            setVentasPorMetodo(null);
+            setProductosActivosDetalle(null);
+            setSolicitudesPendientesDetalle(null);
+            fetchData(true);
+          }}
           disabled={refreshing}
           className="flex items-center gap-2 rounded-lg border border-gray-200 px-4 py-2 text-sm text-gray-600 transition-colors hover:bg-gray-50 disabled:opacity-50"
         >
@@ -630,7 +674,12 @@ export default function DashboardPage() {
         />
         <KpiCard
           titulo="Sin Stock"
-          valor={inventario?.productos_sin_stock}
+          valor={inventario?.sin_stock ?? inventario?.productos_sin_stock}
+          badge={
+            (inventario?.unidades_vencidas ?? 0) > 0
+              ? `${inventario.unidades_vencidas} ${inventario.unidades_vencidas === 1 ? 'vencida' : 'vencidas'} en almacén`
+              : null
+          }
           icono={AlertTriangle}
           color="#ef4444"
           onClick={() => setModalActivo('sinStock')}
@@ -735,26 +784,37 @@ export default function DashboardPage() {
           </div>
           {stockCritico.length > 0 ? (
             <ul className="space-y-1">
-              {stockCritico.slice(0, 5).map((p, i) => (
-                <li key={i}>
-                  <button
-                    onClick={() => irAProductos(p.stock === 0 ? 'agotado' : 'stockBajo', p.nombre)}
-                    className="flex w-full items-center justify-between rounded-lg px-2 py-2 text-left transition-colors hover:bg-gray-50"
-                    title={`Ver "${p.nombre}" en Productos`}
-                  >
-                    <span className="text-sm text-gray-700">{p.nombre}</span>
-                    <span
-                      className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                        p.stock === 0
-                          ? 'bg-red-100 text-red-700'
-                          : 'bg-yellow-100 text-yellow-700'
-                      }`}
+              {stockCritico.slice(0, 5).map((p, i) => {
+                const vigente = obtenerStockVigente(p);
+                const vencido = obtenerStockVencido(p);
+                return (
+                  <li key={p.id ?? i}>
+                    <button
+                      onClick={() => irAProductos(vigente === 0 ? 'agotado' : 'stockBajo', p.nombre)}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left transition-colors hover:bg-gray-50"
+                      title={`Ver "${p.nombre}" en Productos`}
                     >
-                      {p.stock === 0 ? 'Sin stock' : `${p.stock} und.`}
-                    </span>
-                  </button>
-                </li>
-              ))}
+                      <span className="text-sm text-gray-700">{p.nombre}</span>
+                      <div className="flex flex-wrap items-center justify-end gap-1.5">
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                            vigente === 0
+                              ? 'bg-red-100 text-red-700'
+                              : 'bg-yellow-100 text-yellow-700'
+                          }`}
+                        >
+                          {vigente === 0 ? 'Sin stock' : `${vigente} vendible`}
+                        </span>
+                        {vencido > 0 && (
+                          <span className="rounded-full bg-orange-100 px-2 py-0.5 text-xs font-medium text-orange-800">
+                            {vencido} {vencido === 1 ? 'vencida' : 'vencidas'} en almacén
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           ) : (
             <div className="flex h-40 items-center justify-center gap-2 text-sm text-green-600">
@@ -811,7 +871,7 @@ export default function DashboardPage() {
           {modalActivo === 'sinStock' && (
             <>
               <TablaProductos productos={productosActivosDetalle || []} soloSinStock />
-              {(productosActivosDetalle || []).some((p) => p.stock === 0) && (
+              {(productosActivosDetalle || []).some((p) => obtenerStockVigente(p) === 0) && (
                 <button
                   onClick={() => { cerrarModal(); irAProductos('agotado'); }}
                   className="mt-4 flex items-center gap-0.5 text-sm font-medium text-[#6366f1] hover:underline"

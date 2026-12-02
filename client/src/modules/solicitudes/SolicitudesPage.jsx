@@ -1,7 +1,7 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Loader2, CheckCircle, XCircle, PackageCheck, Plus, X, Check } from 'lucide-react';
 import api from '../../utils/axios';
-import { formatFecha, fechaLocalISO } from '../../utils/format';
+import { formatFecha, propsMonto } from '../../utils/format';
 import { useAuth } from '../../context/AuthContext';
 import { useStockSync } from '../../context/StockSyncContext';
 import { rolSatisface } from '../../utils/roles';
@@ -11,6 +11,7 @@ import Toast from '../../components/Toast';
 import useToast from '../../hooks/useToast';
 
 const ESTADOS = ['Todos', 'Pendiente', 'Aprobada', 'Rechazada', 'Completada'];
+const DIAS_ALERTA_VENCIMIENTO_CERCANO = 7;
 
 const BADGE_COLORS = {
   Pendiente: 'bg-[#fef3c7] text-[#92400e]',
@@ -19,22 +20,54 @@ const BADGE_COLORS = {
   Completada: 'bg-[#f3f4f6] text-[#6b7280]',
 };
 
+const hoyPeru = () =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' }).format(new Date());
+
+const mananaPeru = () => {
+  const hoy = hoyPeru();
+  const [anio, mes, dia] = hoy.split('-').map(Number);
+  const dt = new Date(Date.UTC(anio, mes - 1, dia + 1));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+};
+
+const generarCodigoLote = () => {
+  const ahora = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const fecha = hoyPeru().replace(/-/g, '');
+  const hora = `${pad(ahora.getHours())}${pad(ahora.getMinutes())}${pad(ahora.getSeconds())}`;
+  return `L-${fecha}-${hora}`;
+};
+
+const parsearEnteroUI = (valor, { min = 1 } = {}) => {
+  if (typeof valor !== 'string') return null;
+  const limpio = valor.trim();
+  if (!/^\d+$/.test(limpio)) return null;
+  const num = Number(limpio);
+  if (!Number.isSafeInteger(num) || num < min) return null;
+  return num;
+};
+
+const parsearCostoOpcionalUI = (valor) => {
+  const limpio = String(valor ?? '').trim();
+  if (limpio === '') return null;
+  if (!/^\d+(?:\.\d{1,2})?$/.test(limpio)) return NaN;
+  const num = Number(limpio);
+  if (!Number.isFinite(num) || num < 0 || num > 99999999.99) return NaN;
+  return num;
+};
+
 function ModalCrearSolicitud({ abierto, onCerrar, productos, proveedores, onCreada }) {
   const [productoId, setProductoId] = useState('');
   const [cantidad, setCantidad] = useState('');
   const [proveedorId, setProveedorId] = useState('');
   const [enviando, setEnviando] = useState(false);
   const [error, setError] = useState('');
-  // Guardia síncrona contra doble clic/doble Enter en el mismo tick, antes
-  // de que `disabled={enviando}` llegue a pintarse.
   const enviandoRef = useRef(false);
 
   const productoSeleccionado = productos.find((p) => p.id === Number(productoId));
-  // Advertencia no bloqueante: el producto ya tiene un proveedor habitual
-  // registrado (Producto.proveedor_id), pero no hay catálogo de "qué
-  // productos maneja cada proveedor" en el modelo, así que no se puede
-  // bloquear con certeza — un minimarket real a veces sí compra a un
-  // proveedor alterno. Solo se avisa.
   const proveedorNoHabitual =
     productoSeleccionado?.proveedor && proveedorId && Number(proveedorId) !== productoSeleccionado.proveedor.id;
 
@@ -47,8 +80,6 @@ function ModalCrearSolicitud({ abierto, onCerrar, productos, proveedores, onCrea
     }
   }, [abierto]);
 
-  // Al elegir un producto, precarga su proveedor habitual (si tiene uno
-  // registrado) en vez de dejar el select en blanco.
   const handleProductoChange = (id) => {
     setProductoId(id);
     const producto = productos.find((p) => p.id === Number(id));
@@ -58,13 +89,20 @@ function ModalCrearSolicitud({ abierto, onCerrar, productos, proveedores, onCrea
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (enviandoRef.current) return;
+
+    const cantidadNum = parsearEnteroUI(cantidad, { min: 1 });
+    if (cantidadNum === null) {
+      setError('La cantidad debe ser un número entero mayor a 0');
+      return;
+    }
+
     enviandoRef.current = true;
     setEnviando(true);
     setError('');
     try {
       await api.post('/inventario/solicitudes', {
         producto_id: productoId,
-        cantidad: parseInt(cantidad, 10),
+        cantidad: cantidadNum,
         proveedor_id: proveedorId || undefined,
       });
       onCreada();
@@ -103,8 +141,12 @@ function ModalCrearSolicitud({ abierto, onCerrar, productos, proveedores, onCrea
           <div>
             <label className="mb-1 block text-sm font-medium text-gray-700">Cantidad solicitada</label>
             <input
-              type="number" min="1" value={cantidad}
+              type="number"
+              min="1"
+              step="1"
+              value={cantidad}
               onChange={(e) => setCantidad(e.target.value)}
+              onKeyDown={(e) => { if (['e', 'E', '+', '-', '.', ','].includes(e.key)) e.preventDefault(); }}
               required
               className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
             />
@@ -150,26 +192,26 @@ function ModalAprobar({ abierto, onCerrar, solicitud, productos, proveedores, on
   const [error, setError] = useState('');
   const enviandoRef = useRef(false);
 
-  // El include de /inventario/solicitudes no trae el proveedor_id del
-  // producto, así que se cruza con la lista de productos ya cargada en la
-  // página para saber cuál es su proveedor habitual.
   const productoCompleto = productos?.find((p) => p.id === solicitud?.producto?.id);
   const proveedorNoHabitual =
     productoCompleto?.proveedor && proveedorId && Number(proveedorId) !== productoCompleto.proveedor.id;
+  const fechaHoy = hoyPeru();
 
+  // H-SOL-20: precargar solicitud.proveedor?.id primero (si existe), con respaldo al proveedor habitual del producto.
   useEffect(() => {
-    if (abierto) {
-      setProveedorId(productoCompleto?.proveedor ? String(productoCompleto.proveedor.id) : '');
+    if (abierto && solicitud) {
+      const provInicial = solicitud.proveedor?.id ?? productoCompleto?.proveedor?.id ?? '';
+      setProveedorId(provInicial ? String(provInicial) : '');
       setFechaEstimada('');
       setError('');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [abierto]);
+  }, [abierto, solicitud]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (enviandoRef.current) return;
-    if (fechaEstimada < fechaLocalISO(new Date())) {
+    if (fechaEstimada < hoyPeru()) {
       setError('La fecha estimada no puede ser anterior a hoy');
       return;
     }
@@ -178,7 +220,7 @@ function ModalAprobar({ abierto, onCerrar, solicitud, productos, proveedores, on
     setError('');
     try {
       await api.patch(`/inventario/solicitudes/${solicitud.id}/aprobar`, {
-        proveedor_id: proveedorId,
+        proveedor_id: proveedorId || null,
         fecha_estimada: fechaEstimada,
       });
       onAprobada();
@@ -196,7 +238,7 @@ function ModalAprobar({ abierto, onCerrar, solicitud, productos, proveedores, on
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={onCerrar}>
       <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-bold text-gray-800">Aprobar Solicitud</h2>
+          <h2 className="text-lg font-bold text-gray-800">Aprobar Solicitud #{solicitud.id}</h2>
           <button onClick={onCerrar} className="text-gray-400 hover:text-gray-600"><X className="h-5 w-5" /></button>
         </div>
         <div className="mb-4 space-y-1 rounded-lg bg-gray-50 p-3 text-sm">
@@ -229,7 +271,7 @@ function ModalAprobar({ abierto, onCerrar, solicitud, productos, proveedores, on
             <input
               type="date" value={fechaEstimada}
               onChange={(e) => setFechaEstimada(e.target.value)}
-              min={fechaLocalISO(new Date())}
+              min={fechaHoy}
               required
               className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
             />
@@ -266,12 +308,17 @@ function ModalRechazar({ abierto, onCerrar, solicitud, onRechazada }) {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (enviandoRef.current) return;
+    const motivoLimpio = motivo.trim();
+    if (!motivoLimpio) {
+      setError('El motivo de rechazo es obligatorio');
+      return;
+    }
     enviandoRef.current = true;
     setEnviando(true);
     setError('');
     try {
       await api.patch(`/inventario/solicitudes/${solicitud.id}/rechazar`, {
-        motivo_rechazo: motivo,
+        motivo_rechazo: motivoLimpio,
       });
       onRechazada();
     } catch (err) {
@@ -288,7 +335,7 @@ function ModalRechazar({ abierto, onCerrar, solicitud, onRechazada }) {
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={onCerrar}>
       <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-bold text-gray-800">Rechazar Solicitud</h2>
+          <h2 className="text-lg font-bold text-gray-800">Rechazar Solicitud #{solicitud.id}</h2>
           <button onClick={onCerrar} className="text-gray-400 hover:text-gray-600"><X className="h-5 w-5" /></button>
         </div>
         <div className="mb-4 space-y-1 rounded-lg bg-gray-50 p-3 text-sm">
@@ -304,6 +351,7 @@ function ModalRechazar({ abierto, onCerrar, solicitud, onRechazada }) {
               required
               placeholder="Explica el motivo del rechazo..."
               rows={4}
+              maxLength={255}
               className="w-full resize-none rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
             />
           </div>
@@ -323,24 +371,29 @@ function ModalRechazar({ abierto, onCerrar, solicitud, onRechazada }) {
   );
 }
 
-const DIAS_ALERTA_VENCIMIENTO_CERCANO = 7;
-
 function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada }) {
+  const [cantidadRecibida, setCantidadRecibida] = useState('');
+  const [costoUnitario, setCostoUnitario] = useState('');
+  const [codigoLote, setCodigoLote] = useState('');
   const [fechaVencimiento, setFechaVencimiento] = useState('');
   const [enviando, setEnviando] = useState(false);
   const [error, setError] = useState('');
   const enviandoRef = useRef(false);
 
-  const fechaHoy = useMemo(() => fechaLocalISO(new Date()), []);
+  // Recalculados dinámicamente en calendario oficial America/Lima (DEC-INV-01).
+  const fechaHoy = hoyPeru();
+  const fechaManana = mananaPeru();
   const manejaVencimiento = solicitud?.producto?.maneja_vencimiento !== false;
-  // Advertencia no bloqueante para fechas muy próximas (posible error de
-  // digitación), sin impedir registrar productos de vida corta legítimos.
+
   const diasParaVencer = fechaVencimiento
     ? Math.round((new Date(fechaVencimiento + 'T00:00:00') - new Date(fechaHoy + 'T00:00:00')) / 86400000)
     : null;
 
   useEffect(() => {
     if (abierto && solicitud) {
+      setCantidadRecibida(String(solicitud.cantidad));
+      setCostoUnitario('');
+      setCodigoLote(generarCodigoLote());
       setFechaVencimiento('');
       setError('');
     }
@@ -348,29 +401,64 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada }) {
 
   if (!abierto || !solicitud) return null;
 
+  const crParsed = parsearEnteroUI(cantidadRecibida, { min: 1 });
+  const excedeAprobada = crParsed !== null && crParsed > solicitud.cantidad;
+  const esEntregaParcial = crParsed !== null && crParsed >= 1 && crParsed < solicitud.cantidad;
+  const saldoRestante = esEntregaParcial ? solicitud.cantidad - crParsed : 0;
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (enviandoRef.current) return;
-    const cr = solicitud.cantidad;
+
+    const hoyActual = hoyPeru();
+
+    if (crParsed === null) {
+      setError('La cantidad recibida debe ser un número entero mayor a 0');
+      return;
+    }
+    if (crParsed > solicitud.cantidad) {
+      setError(`La cantidad recibida (${crParsed}) no puede superar la cantidad aprobada (${solicitud.cantidad})`);
+      return;
+    }
+
+    const costoParsed = parsearCostoOpcionalUI(costoUnitario);
+    if (Number.isNaN(costoParsed)) {
+      setError('El costo unitario debe ser un monto válido mayor o igual a 0 (máx. 2 decimales)');
+      return;
+    }
+
+    const loteLimpio = codigoLote.trim();
+    if (loteLimpio.length > 100) {
+      setError('El código de lote no puede superar los 100 caracteres');
+      return;
+    }
+
     if (manejaVencimiento) {
       if (!fechaVencimiento) {
         setError('La fecha de vencimiento es obligatoria para este producto');
         return;
       }
-      if (fechaVencimiento < fechaHoy) {
+      if (fechaVencimiento < hoyActual) {
         setError('La fecha de vencimiento no puede ser anterior a hoy');
         return;
       }
+      if (fechaVencimiento === hoyActual) {
+        setError('No se puede ingresar un lote que vence hoy; la fecha de vencimiento debe ser a partir de mañana');
+        return;
+      }
     }
+
     enviandoRef.current = true;
     setEnviando(true);
     setError('');
     try {
       const { data } = await api.patch(`/inventario/solicitudes/${solicitud.id}/completar`, {
-        cantidad_recibida: cr,
-        fecha_vencimiento: manejaVencimiento ? (fechaVencimiento || null) : null,
+        cantidad_recibida: crParsed,
+        costo_unitario: costoParsed,
+        codigo_lote: loteLimpio || null,
+        fecha_vencimiento: manejaVencimiento ? fechaVencimiento : null,
       });
-      onCompletada(data);
+      onCompletada(data, crParsed);
     } catch (err) {
       setError(err.response?.data?.mensaje || 'Error al completar solicitud');
     } finally {
@@ -380,10 +468,10 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada }) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-      <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={onCerrar}>
+      <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-bold text-gray-800">Registrar Entrada</h2>
+          <h2 className="text-lg font-bold text-gray-800">Registrar Entrada — Solicitud #{solicitud.id}</h2>
           <button onClick={onCerrar} className="text-gray-400 hover:text-gray-600">
             <X className="h-5 w-5" />
           </button>
@@ -391,7 +479,7 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada }) {
 
         <div className="mb-4 space-y-1 rounded-lg bg-gray-50 p-3 text-sm">
           <p><span className="font-medium text-gray-700">Producto:</span> {solicitud.producto?.nombre}</p>
-          <p><span className="font-medium text-gray-700">Cantidad solicitada:</span> {solicitud.cantidad} und(s)</p>
+          <p><span className="font-medium text-gray-700">Cantidad aprobada:</span> {solicitud.cantidad} und(s)</p>
           {solicitud.proveedor && (
             <p><span className="font-medium text-gray-700">Proveedor:</span> {solicitud.proveedor.nombre}</p>
           )}
@@ -400,16 +488,57 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada }) {
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="mb-1 block text-sm font-medium text-gray-700">
-              Cantidad recibida
+              Cantidad recibida <span className="text-red-500">*</span>
             </label>
             <input
               type="number"
-              value={solicitud.cantidad}
-              disabled
-              className="w-full rounded-lg border border-gray-200 bg-gray-50 px-4 py-2 text-sm text-gray-500"
+              min="1"
+              max={solicitud.cantidad}
+              step="1"
+              value={cantidadRecibida}
+              onChange={(e) => setCantidadRecibida(e.target.value)}
+              onKeyDown={(e) => { if (['e', 'E', '+', '-', '.', ','].includes(e.key)) e.preventDefault(); }}
+              required
+              className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+            />
+            {excedeAprobada && (
+              <p className="mt-1 text-xs text-red-600">
+                No puede superar la cantidad aprobada ({solicitud.cantidad} und(s)).
+              </p>
+            )}
+            {esEntregaParcial && (
+              <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                Se registrarán <strong>{crParsed}</strong> unidad(es) y se creará una solicitud pendiente por{' '}
+                <strong>{saldoRestante}</strong> unidad(es).
+              </div>
+            )}
+          </div>
+
+          <div>
+            <label className="mb-1 block text-sm font-medium text-gray-700">
+              Costo unitario <span className="text-xs font-normal text-gray-400">(opcional)</span>
+            </label>
+            <input
+              {...propsMonto(costoUnitario, setCostoUnitario)}
+              placeholder="Opcional — dejar vacío si se desconoce"
+              className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-sm font-medium text-gray-700">
+              Código de lote
+            </label>
+            <input
+              type="text"
+              value={codigoLote}
+              onChange={(e) => setCodigoLote(e.target.value)}
+              maxLength={100}
+              placeholder="Ej: L-20260515-01"
+              className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm font-mono text-gray-700 focus:outline-none focus:ring-2 focus:ring-indigo-400"
             />
             <p className="mt-1 text-xs text-gray-400">
-              Siempre igual a la cantidad solicitada
+              Sugerido automáticamente; puedes editarlo (máx. 100 caracteres).
             </p>
           </div>
 
@@ -421,7 +550,7 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada }) {
               type="date"
               value={fechaVencimiento}
               onChange={(e) => setFechaVencimiento(e.target.value)}
-              min={fechaHoy}
+              min={fechaManana}
               required={manejaVencimiento}
               disabled={!manejaVencimiento}
               className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400 disabled:bg-gray-50 disabled:text-gray-400"
@@ -429,7 +558,7 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada }) {
             {!manejaVencimiento && (
               <p className="mt-1 text-xs text-gray-400">Este producto no maneja fecha de vencimiento.</p>
             )}
-            {diasParaVencer !== null && diasParaVencer >= 0 && diasParaVencer < DIAS_ALERTA_VENCIMIENTO_CERCANO && (
+            {diasParaVencer !== null && diasParaVencer >= 1 && diasParaVencer < DIAS_ALERTA_VENCIMIENTO_CERCANO && (
               <p className="mt-1 text-xs text-amber-600">
                 ⚠ Este producto vence muy pronto (en {diasParaVencer} día{diasParaVencer !== 1 ? 's' : ''}). Verifica la fecha.
               </p>
@@ -448,7 +577,7 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada }) {
             </button>
             <button
               type="submit"
-              disabled={enviando}
+              disabled={enviando || excedeAprobada}
               className="flex items-center gap-2 rounded-lg bg-[#6366f1] px-4 py-2 text-sm text-white transition-colors hover:bg-indigo-600 disabled:opacity-70"
             >
               {enviando && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -479,9 +608,9 @@ export default function SolicitudesPage() {
   const [solicitudSeleccionada, setSolicitudSeleccionada] = useState(null);
   const [modalCompletar, setModalCompletar] = useState(null);
 
-  const cargarDatos = async (silencioso = false) => {
+  const cargarDatos = useCallback(async (silencioso = false) => {
     if (!silencioso) setLoading(true);
-    setError('');
+    if (!silencioso) setError('');
     try {
       const [rS, rP, rProv] = await Promise.all([
         api.get('/inventario/solicitudes'),
@@ -491,10 +620,23 @@ export default function SolicitudesPage() {
       setSolicitudes(Array.isArray(rS.data) ? rS.data : []);
       setProductos(Array.isArray(rP.data) ? rP.data : []);
       setProveedores(Array.isArray(rProv.data) ? rProv.data : []);
+      return true;
     } catch (err) {
       if (!silencioso) setError(err.response?.data?.mensaje || 'Error al cargar datos');
+      return false;
     } finally {
       if (!silencioso) setLoading(false);
+    }
+  }, []);
+
+  // Separa el éxito de la escritura (POST/PATCH) de la recarga de lista (GET).
+  const recargarTrasEscritura = async (mensajeExito, { notificarStock = false } = {}) => {
+    const recargado = await cargarDatos(true);
+    if (recargado) {
+      mostrarExito(mensajeExito);
+      if (notificarStock) notificarCambioStock();
+    } else {
+      mostrarError('Guardado correctamente, pero no se pudo actualizar la lista');
     }
   };
 
@@ -502,7 +644,7 @@ export default function SolicitudesPage() {
   useEffect(() => {
     cargarDatos(!primeraCargaRef.current);
     primeraCargaRef.current = false;
-  }, [stockVersion]);
+  }, [stockVersion, cargarDatos]);
 
   const solicitudesFiltradas = filtroEstado === 'Todos'
     ? solicitudes
@@ -567,7 +709,7 @@ export default function SolicitudesPage() {
                 <th className="px-4 py-3 font-medium">Proveedor</th>
                 <th className="px-4 py-3 font-medium">Fecha Est.</th>
                 <th className="px-4 py-3 font-medium">Solicitante</th>
-                <th className="px-4 py-3 font-medium">Aprobado por</th>
+                <th className="px-4 py-3 font-medium">Resuelto por</th>
                 <th className="px-4 py-3 font-medium">Acciones</th>
               </tr>
             </thead>
@@ -575,9 +717,25 @@ export default function SolicitudesPage() {
               {solicitudesFiltradas.map((s, i) => (
                 <tr key={s.id} className={i % 2 === 0 ? 'bg-white' : 'bg-gray-50'}>
                   <td className="px-4 py-3 text-gray-800">
+                    <span className="mr-1.5 font-mono text-xs text-gray-400">#{s.id}</span>
                     {s.producto?.nombre} - {s.producto?.marca}
+                    {s.solicitud_origen_id && (
+                      <span
+                        className="ml-2 inline-block rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800"
+                        title={`Generada por recepción parcial de la solicitud #${s.solicitud_origen_id}`}
+                      >
+                        Saldo de #{s.solicitud_origen_id}
+                      </span>
+                    )}
                   </td>
-                  <td className="px-4 py-3 text-gray-800">{s.cantidad} und(s)</td>
+                  <td className="px-4 py-3 text-gray-800">
+                    <div>{s.cantidad} und(s)</div>
+                    {s.estado === 'Completada' && s.cantidad_recibida != null && s.cantidad_recibida < s.cantidad && (
+                      <div className="text-xs text-indigo-600">
+                        Recibido: {s.cantidad_recibida} de {s.cantidad}
+                      </div>
+                    )}
+                  </td>
                   <td className="px-4 py-3">
                     <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-medium ${BADGE_COLORS[s.estado] || ''}`}>
                       {s.estado}
@@ -658,8 +816,7 @@ export default function SolicitudesPage() {
         proveedores={proveedores}
         onCreada={() => {
           setModalCrear(false);
-          mostrarExito('Solicitud creada correctamente');
-          cargarDatos();
+          recargarTrasEscritura('Solicitud creada correctamente');
         }}
       />
 
@@ -672,8 +829,7 @@ export default function SolicitudesPage() {
         onAprobada={() => {
           setModalAprobar(false);
           setSolicitudSeleccionada(null);
-          mostrarExito('Solicitud aprobada correctamente');
-          cargarDatos();
+          recargarTrasEscritura('Solicitud aprobada correctamente');
         }}
       />
 
@@ -684,8 +840,7 @@ export default function SolicitudesPage() {
         onRechazada={() => {
           setModalRechazar(false);
           setSolicitudSeleccionada(null);
-          mostrarExito('Solicitud rechazada correctamente');
-          cargarDatos();
+          recargarTrasEscritura('Solicitud rechazada correctamente');
         }}
       />
 
@@ -693,18 +848,13 @@ export default function SolicitudesPage() {
         abierto={!!modalCompletar}
         onCerrar={() => setModalCompletar(null)}
         solicitud={modalCompletar}
-        onCompletada={(data) => {
+        onCompletada={(data, cantidadIngresada) => {
           setModalCompletar(null);
-          // Si llegó menos de lo pedido, el backend generó automáticamente
-          // una solicitud "Pendiente" por el restante — se avisa acá para
-          // que quede claro que el faltante no se perdió, sigue gestionable.
-          mostrarExito(
-            data?.solicitud_seguimiento
-              ? `Mercadería registrada. Se creó una nueva solicitud pendiente por ${data.solicitud_seguimiento.cantidad} und(s) restante(s).`
-              : 'Mercadería registrada y stock actualizado correctamente'
-          );
-          cargarDatos();
-          notificarCambioStock();
+          const hija = data?.solicitud_hija || data?.solicitud_seguimiento;
+          const mensaje = hija
+            ? `Se registraron ${cantidadIngresada} und(s) y se creó la solicitud pendiente #${hija.id} por ${hija.cantidad} und(s) restante(s).`
+            : 'Mercadería registrada y stock actualizado correctamente';
+          recargarTrasEscritura(mensaje, { notificarStock: true });
         }}
       />
     </div>

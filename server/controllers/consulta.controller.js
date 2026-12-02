@@ -2,10 +2,14 @@ const { consultarDniReniec, consultarRucSunat } = require('../services/consulta.
 
 const manejarError = (res, err, mensajePorDefecto) => {
   if (err.status && err.mensaje) {
-    return res.status(err.status).json({ mensaje: err.mensaje });
+    const payload = { mensaje: err.mensaje };
+    if (err.codigo) {
+      payload.codigo = err.codigo;
+    }
+    return res.status(err.status).json(payload);
   }
-  console.error(mensajePorDefecto, err);
-  return res.status(503).json({ mensaje: mensajePorDefecto });
+  console.error(mensajePorDefecto, err?.name || 'Error');
+  return res.status(503).json({ mensaje: mensajePorDefecto, codigo: 'SUNAT_NO_DISPONIBLE' });
 };
 
 const consultarDni = async (req, res) => {
@@ -29,7 +33,10 @@ const consultarRuc = async (req, res) => {
       return res.status(400).json({ mensaje: 'El RUC debe tener 11 dígitos' });
     }
 
-    const data = await consultarRucSunat(ruc);
+    const opciones = process.env.NODE_ENV === 'test'
+      ? { mockMode: req.get('x-test-sunat-mode') }
+      : {};
+    const data = await consultarRucSunat(ruc, opciones);
     return res.status(200).json(data);
   } catch (err) {
     return manejarError(res, err, 'No se pudo conectar con el servicio de SUNAT. Intenta nuevamente en unos minutos.');

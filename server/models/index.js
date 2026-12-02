@@ -28,6 +28,9 @@ Categoria.hasMany(Producto,   { foreignKey: 'categoria_id', as: 'productos' });
 Producto.belongsTo(Proveedor, { foreignKey: 'proveedor_id', as: 'proveedor' });
 Proveedor.hasMany(Producto,   { foreignKey: 'proveedor_id', as: 'productos' });
 
+// Proveedor → Usuario (autorizador de alta manual excepcional ante caída SUNAT)
+Proveedor.belongsTo(Usuario, { foreignKey: 'autorizado_manual_por', as: 'autorizadorManual' });
+
 // Venta → Usuario
 Venta.belongsTo(Usuario, { foreignKey: 'usuario_id', as: 'usuario' });
 Usuario.hasMany(Venta,   { foreignKey: 'usuario_id', as: 'ventas' });

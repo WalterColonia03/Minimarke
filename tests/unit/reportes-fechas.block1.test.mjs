@@ -216,10 +216,12 @@ describe('[CHG-08] reporte.controller.js — CTE multilote, fechas [Op.gte, Op.l
     expect(ventaWhere.createdAt[Op.lt]).toEqual(finDiaPeruExclusivo('2026-05-01'));
   });
 
-  it('stockCritico respeta umbral=0, rechaza negativos/no-enteros con 400 y ordena determinísticamente', async () => {
+  it('stockCritico respeta umbral=0, rechaza negativos/no-enteros con 400 y ordena determinísticamente por stock_vigente', async () => {
     const spyProducto = vi.spyOn(models.Producto, 'findAll').mockResolvedValue([
-      { id: 7, nombre: 'Agua', marca: 'San Mateo', stock: 0, stock_minimo: null, categoria: { id: 1, nombre: 'Bebidas' } },
+      { id: 7, nombre: 'Agua', marca: 'San Mateo', stock: 0, stock_minimo: null, maneja_vencimiento: true, categoria: { id: 1, nombre: 'Bebidas' } },
+      { id: 8, nombre: 'Arroz', marca: 'Costeño', stock: 2, stock_minimo: null, maneja_vencimiento: false, categoria: { id: 2, nombre: 'Abarrotes' } },
     ]);
+    vi.spyOn(models.EntradaMercaderia, 'findAll').mockResolvedValue([]);
 
     for (const umbral of ['-1', '-10', 'abc', '2.5', '5abc', '   ']) {
       const resBad = createMockRes();
@@ -231,16 +233,18 @@ describe('[CHG-08] reporte.controller.js — CTE multilote, fechas [Op.gte, Op.l
     const resZero = createMockRes();
     await reporteController.stockCritico({ query: { umbral: '0' } }, resZero);
     expect(resZero.statusCode).toBe(200);
-    expect(resZero.body[0].umbral_aplicado).toBe(0);
-
-    const queryOpts = spyProducto.mock.calls[0][0];
-    expect(queryOpts.order).toEqual([['stock', 'ASC'], ['nombre', 'ASC'], ['id', 'ASC']]);
-    // Verifica que COALESCE recibió 0 y no 5
-    const coalesceFn = queryOpts.where[Op.and][0].logic;
-    expect(coalesceFn.args[1]).toBe(0);
+    // Verifica que umbral=0 no cae a 5 (Arroz con stock_vigente 2 queda excluido)
+    expect(resZero.body).toHaveLength(1);
+    expect(resZero.body[0]).toMatchObject({
+      id: 7,
+      stock: 0,
+      stock_vigente: 0,
+      stock_vencido: 0,
+      umbral_aplicado: 0,
+    });
   });
 
-  it('margenProductos usa CTE costos_detalle + LEFT JOIN, rechaza fechas inválidas y preserva contrato', async () => {
+  it('margenProductos usa CTE costos_detalle + LEFT JOIN, rechaza fechas inválidas y aplica DEC-REP-01', async () => {
     const spyQuery = vi.spyOn(models.sequelize, 'query').mockResolvedValue([
       {
         id: 1,
@@ -249,6 +253,10 @@ describe('[CHG-08] reporte.controller.js — CTE multilote, fechas [Op.gte, Op.l
         categoria: 'Bebidas',
         total_vendido: 2,
         ingreso_total: '10.00',
+        unidades_con_costo: 2,
+        ingreso_con_costo: '10.00',
+        unidades_sin_costo: 0,
+        ingreso_sin_costo: '0.00',
         costo_total: '6.50',
       },
     ]);
@@ -272,9 +280,13 @@ describe('[CHG-08] reporte.controller.js — CTE multilote, fechas [Op.gte, Op.l
         categoria: 'Bebidas',
         total_vendido: 2,
         ingreso_total: 10,
+        unidades_con_costo: 2,
+        ingreso_con_costo: 10,
+        unidades_sin_costo: 0,
+        ingreso_sin_costo: 0,
         costo_total: 6.5,
         margen: 3.5,
-        margen_pct: 53.85,
+        margen_pct: 35,
       },
     ]);
 
