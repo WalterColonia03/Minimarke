@@ -3,9 +3,10 @@ const bcrypt = require('bcryptjs');
 const jwt    = require('jsonwebtoken');
 const { Op } = require('sequelize');
 
-const { sequelize, Usuario, LogAcceso } = require('../models');
+const { sequelize, Usuario } = require('../models');
 const { presentarLogin, presentarUsuario } = require('../presenters/auth.presenter');
 const mailService = require('../services/mail.service');
+const { registrarAuditoria } = require('../services/auditoria.service');
 const { getJwtSecret } = require('../middlewares/auth.middleware');
 
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '12h';
@@ -42,10 +43,29 @@ const login = async (req, res) => {
       },
     });
     if (!usuario) {
+      await registrarAuditoria({
+        accion: 'login_fallido',
+        entidad: 'Sesion',
+        resultado: 'fallo',
+        usuario_id: null,
+        req,
+        detalle: 'motivo=credenciales_invalidas',
+      });
       return res.status(401).json({ mensaje: 'Credenciales incorrectas' });
     }
 
     if (usuario.bloqueo_hasta && new Date() < new Date(usuario.bloqueo_hasta)) {
+      await registrarAuditoria({
+        accion: 'cuenta_bloqueada',
+        entidad: 'Sesion',
+        registro_id: String(usuario.id),
+        resultado: 'denegado',
+        usuario_id: usuario.id,
+        nombre_usuario: usuario.nombre,
+        rol: usuario.rol,
+        req,
+        detalle: 'motivo_bloqueo=cuenta_bloqueada_temporal',
+      });
       const minutosRestantes = Math.ceil((new Date(usuario.bloqueo_hasta) - new Date()) / 60000);
       return res.status(401).json({
         mensaje: `Cuenta bloqueada temporalmente. Intente en ${minutosRestantes} minuto${minutosRestantes !== 1 ? 's' : ''}.`,
@@ -55,11 +75,38 @@ const login = async (req, res) => {
     const passwordValida = await bcrypt.compare(password, usuario.password_hash);
     if (!passwordValida) {
       usuario.intentos_fallidos = (usuario.intentos_fallidos || 0) + 1;
-      if (usuario.intentos_fallidos >= INTENTOS_MAX) {
+      const seBloqueo = usuario.intentos_fallidos >= INTENTOS_MAX;
+      if (seBloqueo) {
         usuario.bloqueo_hasta = new Date(Date.now() + BLOQUEO_MINUTOS * 60 * 1000);
         usuario.intentos_fallidos = 0;
       }
       await usuario.save();
+      await registrarAuditoria({
+        accion: 'login_fallido',
+        entidad: 'Sesion',
+        registro_id: String(usuario.id),
+        resultado: 'fallo',
+        usuario_id: usuario.id,
+        nombre_usuario: usuario.nombre,
+        rol: usuario.rol,
+        req,
+        detalle: seBloqueo
+          ? 'motivo=credenciales_invalidas estado=bloqueado'
+          : 'motivo=credenciales_invalidas',
+      });
+      if (seBloqueo) {
+        await registrarAuditoria({
+          accion: 'cuenta_bloqueada',
+          entidad: 'Sesion',
+          registro_id: String(usuario.id),
+          resultado: 'denegado',
+          usuario_id: usuario.id,
+          nombre_usuario: usuario.nombre,
+          rol: usuario.rol,
+          req,
+          detalle: 'motivo_bloqueo=5_intentos',
+        });
+      }
       return res.status(401).json({ mensaje: 'Credenciales incorrectas' });
     }
 
@@ -70,6 +117,7 @@ const login = async (req, res) => {
     // guardarlo en true, y las dos creaban su propio LogAcceso "Login" sin
     // que ninguna registrara el cierre de la otra — mismo problema que
     // logout() tenía con clics repetidos, solo que del lado del login.
+    let sesionPreviaCerrada = false;
     await sequelize.transaction(async (t) => {
       const usuarioLock = await Usuario.findByPk(usuario.id, { transaction: t, lock: t.LOCK.UPDATE });
 
@@ -79,14 +127,7 @@ const login = async (req, res) => {
       if (usuarioLock.sesion_activa) {
         usuarioLock.motivo_sesion_cerrada = 'Nuevo inicio de sesión en otro dispositivo';
         usuarioLock.session_version = (usuarioLock.session_version || 0) + 1;
-        await LogAcceso.create({
-          usuario_id:     usuarioLock.id,
-          nombre_usuario: usuarioLock.nombre,
-          rol:            usuarioLock.rol,
-          tipo:           'Logout',
-          fecha_hora:     new Date(),
-          detalle: 'Sesión anterior cerrada automáticamente por nuevo inicio de sesión',
-        }, { transaction: t });
+        sesionPreviaCerrada = true;
       }
 
       usuarioLock.intentos_fallidos = 0;
@@ -94,15 +135,32 @@ const login = async (req, res) => {
       usuarioLock.sesion_activa = true;
       await usuarioLock.save({ transaction: t });
 
-      await LogAcceso.create({
-        usuario_id:     usuarioLock.id,
-        nombre_usuario: usuarioLock.nombre,
-        rol:            usuarioLock.rol,
-        tipo:           'Login',
-        fecha_hora:     new Date(),
-      }, { transaction: t });
-
       usuario.session_version = usuarioLock.session_version;
+    });
+
+    if (sesionPreviaCerrada) {
+      await registrarAuditoria({
+        accion: 'logout',
+        entidad: 'Sesion',
+        registro_id: String(usuario.id),
+        resultado: 'exito',
+        usuario_id: usuario.id,
+        nombre_usuario: usuario.nombre,
+        rol: usuario.rol,
+        req,
+        detalle: 'motivo=nuevo_inicio_sesion',
+      });
+    }
+
+    await registrarAuditoria({
+      accion: 'login',
+      entidad: 'Sesion',
+      registro_id: String(usuario.id),
+      resultado: 'exito',
+      usuario_id: usuario.id,
+      nombre_usuario: usuario.nombre,
+      rol: usuario.rol,
+      req,
     });
 
     const token = jwt.sign(
@@ -124,7 +182,8 @@ const logout = async (req, res) => {
     // "Cerrar sesión" (o el request se reintenta por red lenta), solo el
     // primero que encuentra sesion_activa=true incrementa session_version
     // (invalidando inmediatamente cualquier copia del JWT previo, H-AUT-01),
-    // marca sesion_activa=false y registra el LogAcceso "Logout".
+    // marca sesion_activa=false y registra el evento "logout".
+    let usuarioCerrado = null;
     await sequelize.transaction(async (t) => {
       const usuario = await Usuario.findByPk(req.usuario.id, { transaction: t, lock: t.LOCK.UPDATE });
       if (usuario && usuario.sesion_activa) {
@@ -133,15 +192,27 @@ const logout = async (req, res) => {
         usuario.motivo_sesion_cerrada = null;
         await usuario.save({ transaction: t });
 
-        await LogAcceso.create({
-          usuario_id:     usuario.id,
-          nombre_usuario: usuario.nombre,
-          rol:            usuario.rol,
-          tipo:           'Logout',
-          fecha_hora:     new Date(),
-        }, { transaction: t });
+        usuarioCerrado = {
+          id: usuario.id,
+          nombre: usuario.nombre,
+          rol: usuario.rol,
+        };
       }
     });
+
+    if (usuarioCerrado) {
+      await registrarAuditoria({
+        accion: 'logout',
+        entidad: 'Sesion',
+        registro_id: String(usuarioCerrado.id),
+        resultado: 'exito',
+        usuario_id: usuarioCerrado.id,
+        nombre_usuario: usuarioCerrado.nombre,
+        rol: usuarioCerrado.rol,
+        req,
+      });
+    }
+
     return res.status(200).json({ mensaje: 'Sesión cerrada correctamente' });
   } catch (err) {
     console.error('Error en logout:', err);
@@ -205,6 +276,14 @@ const forgotPassword = async (req, res) => {
       },
     });
     if (!usuario) {
+      await registrarAuditoria({
+        accion: 'reset_solicitado',
+        entidad: 'Sesion',
+        resultado: 'exito',
+        usuario_id: null,
+        req,
+        detalle: 'estado=solicitud_procesada',
+      });
       return res.status(200).json({ mensaje: MSG_FORGOT_PASSWORD });
     }
 
@@ -243,13 +322,16 @@ const forgotPassword = async (req, res) => {
       );
     }
 
-    await LogAcceso.create({
+    await registrarAuditoria({
+      accion: 'reset_solicitado',
+      entidad: 'Sesion',
+      registro_id: String(usuario.id),
+      resultado: 'exito',
       usuario_id: usuario.id,
       nombre_usuario: usuario.nombre,
       rol: usuario.rol,
-      tipo: 'Otro',
-      fecha_hora: new Date(),
-      detalle: 'Solicitud de código de recuperación',
+      req,
+      detalle: 'estado=codigo_generado',
     });
 
     return res.status(200).json({ mensaje: MSG_FORGOT_PASSWORD });
@@ -292,18 +374,48 @@ const resetPassword = async (req, res) => {
       },
     });
     if (!usuario) {
+      await registrarAuditoria({
+        accion: 'reset_completado',
+        entidad: 'Sesion',
+        resultado: 'fallo',
+        usuario_id: null,
+        req,
+        detalle: 'motivo=codigo_invalido',
+      });
       return res.status(400).json({ mensaje: 'Código inválido o expirado' });
     }
 
     // Sin código de recuperación activo no se incrementan intentos fallidos ni se
     // bloquea la cuenta: evita DoS no autenticado contra cuentas activas (H-AUT-22).
     if (!usuario.reset_code) {
+      await registrarAuditoria({
+        accion: 'reset_completado',
+        entidad: 'Sesion',
+        registro_id: String(usuario.id),
+        resultado: 'fallo',
+        usuario_id: usuario.id,
+        nombre_usuario: usuario.nombre,
+        rol: usuario.rol,
+        req,
+        detalle: 'motivo=sin_codigo_activo',
+      });
       return res.status(400).json({ mensaje: 'Código inválido o expirado' });
     }
 
     // Mismo candado que login(): protege el código de 6 dígitos frente a fuerza
     // bruta distribuida dentro de la ventana de 15 minutos.
     if (usuario.bloqueo_hasta && new Date() < new Date(usuario.bloqueo_hasta)) {
+      await registrarAuditoria({
+        accion: 'cuenta_bloqueada',
+        entidad: 'Sesion',
+        registro_id: String(usuario.id),
+        resultado: 'denegado',
+        usuario_id: usuario.id,
+        nombre_usuario: usuario.nombre,
+        rol: usuario.rol,
+        req,
+        detalle: 'motivo_bloqueo=cuenta_bloqueada_temporal',
+      });
       const minutosRestantes = Math.ceil((new Date(usuario.bloqueo_hasta) - new Date()) / 60000);
       return res.status(401).json({
         mensaje: `Cuenta bloqueada temporalmente. Intente en ${minutosRestantes} minuto${minutosRestantes !== 1 ? 's' : ''}.`,
@@ -313,24 +425,82 @@ const resetPassword = async (req, res) => {
     const codigoValido = await bcrypt.compare(codigo, usuario.reset_code);
     if (!codigoValido) {
       usuario.intentos_fallidos = (usuario.intentos_fallidos || 0) + 1;
-      if (usuario.intentos_fallidos >= INTENTOS_MAX) {
+      const seBloqueo = usuario.intentos_fallidos >= INTENTOS_MAX;
+      if (seBloqueo) {
         usuario.bloqueo_hasta = new Date(Date.now() + BLOQUEO_MINUTOS * 60 * 1000);
         usuario.intentos_fallidos = 0;
       }
       await usuario.save();
+      await registrarAuditoria({
+        accion: 'reset_completado',
+        entidad: 'Sesion',
+        registro_id: String(usuario.id),
+        resultado: 'fallo',
+        usuario_id: usuario.id,
+        nombre_usuario: usuario.nombre,
+        rol: usuario.rol,
+        req,
+        detalle: 'motivo=codigo_invalido',
+      });
+      if (seBloqueo) {
+        await registrarAuditoria({
+          accion: 'cuenta_bloqueada',
+          entidad: 'Sesion',
+          registro_id: String(usuario.id),
+          resultado: 'denegado',
+          usuario_id: usuario.id,
+          nombre_usuario: usuario.nombre,
+          rol: usuario.rol,
+          req,
+          detalle: 'motivo_bloqueo=5_intentos',
+        });
+      }
       return res.status(400).json({ mensaje: 'Código inválido o expirado' });
     }
 
     if (usuario.reset_used) {
+      await registrarAuditoria({
+        accion: 'reset_completado',
+        entidad: 'Sesion',
+        registro_id: String(usuario.id),
+        resultado: 'fallo',
+        usuario_id: usuario.id,
+        nombre_usuario: usuario.nombre,
+        rol: usuario.rol,
+        req,
+        detalle: 'motivo=codigo_usado',
+      });
       return res.status(400).json({ mensaje: 'Este código ya fue utilizado' });
     }
 
     if (!usuario.reset_expiry || new Date() > usuario.reset_expiry) {
+      await registrarAuditoria({
+        accion: 'reset_completado',
+        entidad: 'Sesion',
+        registro_id: String(usuario.id),
+        resultado: 'fallo',
+        usuario_id: usuario.id,
+        nombre_usuario: usuario.nombre,
+        rol: usuario.rol,
+        req,
+        detalle: 'motivo=codigo_expirado',
+      });
       return res.status(400).json({ mensaje: 'El código ha expirado' });
     }
 
     const mismaPassword = await bcrypt.compare(password_nueva, usuario.password_hash);
     if (mismaPassword) {
+      await registrarAuditoria({
+        accion: 'reset_completado',
+        entidad: 'Sesion',
+        registro_id: String(usuario.id),
+        resultado: 'fallo',
+        usuario_id: usuario.id,
+        nombre_usuario: usuario.nombre,
+        rol: usuario.rol,
+        req,
+        detalle: 'motivo=misma_password',
+      });
       return res.status(400).json({ mensaje: 'La nueva contraseña debe ser diferente a la actual' });
     }
 
@@ -345,13 +515,16 @@ const resetPassword = async (req, res) => {
     usuario.sesion_activa = false;
     await usuario.save();
 
-    await LogAcceso.create({
-      usuario_id:     usuario.id,
+    await registrarAuditoria({
+      accion: 'reset_completado',
+      entidad: 'Sesion',
+      registro_id: String(usuario.id),
+      resultado: 'exito',
+      usuario_id: usuario.id,
       nombre_usuario: usuario.nombre,
-      rol:            usuario.rol,
-      tipo:           'Logout',
-      fecha_hora:     new Date(),
-      detalle: 'Sesión cerrada: contraseña restablecida exitosamente vía código',
+      rol: usuario.rol,
+      req,
+      detalle: 'sesion_revocada=true',
     });
 
     return res.status(200).json({ success: true, mensaje: 'Contraseña actualizada correctamente' });

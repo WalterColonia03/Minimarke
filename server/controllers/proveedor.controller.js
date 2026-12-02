@@ -4,6 +4,7 @@ const { Proveedor, Usuario } = require('../models');
 const { presentarProveedor } = require('../presenters/proveedor.presenter');
 const { validarRucPeru, escaparLike } = require('../utils/ruc');
 const { consultarRucDetallado } = require('../services/consulta.service');
+const { registrarAuditoria } = require('../services/auditoria.service');
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -227,6 +228,19 @@ const crear = async (req, res) => {
     });
 
     const completo = await Proveedor.findByPk(nuevo.id, { include: INCLUDE_PROVEEDOR });
+
+    if (auditoria.alta_manual === true) {
+      await registrarAuditoria({
+        accion: 'proveedor_alta_manual',
+        entidad: 'Proveedor',
+        registro_id: String(nuevo.id),
+        resultado: 'exito',
+        req,
+        ip: null,
+        detalle: 'estado=pendiente_verificacion',
+      });
+    }
+
     return res.status(201).json(formatearProveedor(completo || nuevo));
   } catch (err) {
     return responderErrorProveedor(res, err, 'crear proveedor');

@@ -2,6 +2,7 @@ const { Op } = require('sequelize');
 const { sequelize, Cliente, Venta } = require('../models');
 const { validarRucPeru, escaparLike } = require('../utils/ruc');
 const { parsearEnteroEstricto } = require('../utils/validacion');
+const { registrarAuditoria } = require('../services/auditoria.service');
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const TIPOS_DOCUMENTO_VALIDOS = ['DNI', 'RUC', 'CE', 'Pasaporte'];
@@ -137,6 +138,16 @@ const buscarPorDni = async (req, res) => {
       where: { dni: validacion.documento },
       attributes: ['id', 'nombre', 'dni', 'tipo_documento', 'apellidos', 'nombres'],
     });
+
+    await registrarAuditoria({
+      accion: 'datos_personales_consulta',
+      entidad: 'Cliente',
+      registro_id: cliente ? String(cliente.id) : null,
+      resultado: 'exito',
+      req,
+      detalle: `registros=${cliente ? 1 : 0}`,
+    });
+
     if (!cliente) {
       return res.status(200).json({ existe: false });
     }
@@ -181,6 +192,15 @@ const listar = async (req, res) => {
       order: [['nombre', 'ASC'], ['id', 'ASC']],
     });
 
+    await registrarAuditoria({
+      accion: 'datos_personales_consulta',
+      entidad: 'Cliente',
+      registro_id: null,
+      resultado: 'exito',
+      req,
+      detalle: `registros=${clientes.length}`,
+    });
+
     return res.status(200).json(clientes.map((c) => serializarCliente(c, { rol })));
   } catch (err) {
     console.error('Error en listar clientes:', err?.name || 'Error');
@@ -217,6 +237,15 @@ const actualizar = async (req, res) => {
     }
 
     await cliente.update({ email: emailNormalizado });
+
+    await registrarAuditoria({
+      accion: 'datos_personales_modificacion',
+      entidad: 'Cliente',
+      registro_id: String(cliente.id),
+      resultado: 'exito',
+      req,
+      detalle: emailNormalizado ? 'campo=email accion=actualizar' : 'campo=email accion=eliminar',
+    });
 
     const totalCompras = await Venta.count({
       where: { cliente_id: cliente.id, estado: 'Completada' },

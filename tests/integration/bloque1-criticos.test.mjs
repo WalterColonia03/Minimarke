@@ -717,6 +717,7 @@ describe('[BLOQUE-1] Verificación de integración en PostgreSQL real', () => {
 
   // ─── 6. Corte medianoche Perú [Op.gte, Op.lt) y fechas inválidas 400 ───────
   it('[CHG-08][H-REP-04] Corte medianoche America/Lima (23:59:59 vs 00:00:00 siguiente) y fechas inválidas 400 en los 5 controllers', async () => {
+    const sa = await loginAs(app, 'CTA-SA');
     const adm = await loginAs(app, 'CTA-ADM');
     const ger = await loginAs(app, 'CTA-GER');
     const ven1 = await loginAs(app, 'CTA-VEN1');
@@ -865,9 +866,14 @@ describe('[BLOQUE-1] Verificación de integración en PostgreSQL real', () => {
     expect(aju15.body.map((x) => x.id)).toEqual([a1.body.id]);
     expect(aju16.body.map((x) => x.id)).toEqual([a2.body.id]);
 
-    // 5. Logs de acceso
-    const log15 = await request(app).get(`/api/logs-acceso?${q15}`).set('Authorization', `Bearer ${adm.token}`);
-    const log16 = await request(app).get(`/api/logs-acceso?${q16}`).set('Authorization', `Bearer ${adm.token}`);
+    // 5. Logs de acceso (DEC-LOG-01: consulta exclusiva de SuperAdmin; Administrador recibe 403)
+    const logAdmDeny = await request(app).get(`/api/logs-acceso?${q15}`).set('Authorization', `Bearer ${adm.token}`);
+    expect(logAdmDeny.status).toBe(403);
+
+    const log15 = await request(app).get(`/api/logs-acceso?${q15}`).set('Authorization', `Bearer ${sa.token}`);
+    const log16 = await request(app).get(`/api/logs-acceso?${q16}`).set('Authorization', `Bearer ${sa.token}`);
+    expect(log15.status).toBe(200);
+    expect(log16.status).toBe(200);
     expect(log15.body.data.map((x) => x.id)).toEqual([l1.id]);
     expect(log16.body.data.map((x) => x.id)).toEqual([l2.id]);
 
@@ -881,7 +887,7 @@ describe('[BLOQUE-1] Verificación de integración en PostgreSQL real', () => {
       { path: '/api/inventario/entradas', token: adm.token },
       { path: '/api/inventario/bajas', token: adm.token },
       { path: '/api/inventario/ajustes', token: adm.token },
-      { path: '/api/logs-acceso', token: adm.token },
+      { path: '/api/logs-acceso', token: sa.token },
     ];
 
     for (const ep of endpoints) {
@@ -899,7 +905,7 @@ describe('[BLOQUE-1] Verificación de integración en PostgreSQL real', () => {
     // usuario_id inválido en logs-acceso -> 400 (no 500)
     const badLogUid = await request(app)
       .get('/api/logs-acceso?usuario_id=abc')
-      .set('Authorization', `Bearer ${adm.token}`);
+      .set('Authorization', `Bearer ${sa.token}`);
     expect(badLogUid.status).toBe(400);
   });
 });

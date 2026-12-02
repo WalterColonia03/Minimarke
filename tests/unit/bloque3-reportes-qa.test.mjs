@@ -180,16 +180,19 @@ describe('[Bloque 3][DEC-REP-03] construirCsvReportes — UTF-8 BOM, totales exa
     expect(csv).toContain('Empresa,Bodega Don Pepe SAC');
     expect(csv).not.toContain('MiniMarket');
     expect(csv).toContain('Del 10 de Mayo del 2026 al 11 de Mayo del 2026');
-    // Resumen + Yape conciliado vs pendiente + devoluciones
-    expect(csv).toContain('Total de Ventas Completadas,2,S/ 130.00');
-    expect(csv).toContain('Entró: Yape Conciliado,1,S/ 20.00');
-    expect(csv).toContain('Entró: Yape Pendiente de verificar,1,S/ 30.00');
-    expect(csv).toContain('Devoluciones en Efectivo (bajan gaveta),1,S/ 15.00');
-    expect(csv).toContain('Extorno Digital Yape (conserva gaveta),1,S/ 25.00');
-    expect(csv).toContain('Abono Yape Vigente (reutilizable),1,S/ 10.00');
-    // Conciliación por Turno 80 + 50 = 130 con cruce de medianoche
+    // Resumen transparente: Ventas registradas vs Cobro confirmado vs Pendiente de verificar vs Dinero devuelto
+    expect(csv).toContain('Ventas registradas,2,S/ 130.00');
+    expect(csv).toContain('Cobro confirmado (Efectivo + Yape conciliado),2,S/ 100.00');
+    expect(csv).toContain('Cobro confirmado: Efectivo,1,S/ 80.00');
+    expect(csv).toContain('Cobro confirmado: Yape conciliado,1,S/ 20.00');
+    expect(csv).toContain('Pendiente de verificar (Yape declarado),1,S/ 30.00');
+    expect(csv).not.toContain('Entró:');
+    expect(csv).toContain('Dinero devuelto: Devoluciones en efectivo (baja gaveta),1,S/ 15.00');
+    expect(csv).toContain('Dinero devuelto: Extorno digital Yape (conserva gaveta),1,S/ 25.00');
+    expect(csv).toContain('Abonos Yape vigentes (reutilizables),1,S/ 10.00');
+    // Conciliación por Turno 80 + 50 = 130 con cruce de medianoche y Cobro confirmado S/ 100.00
     expect(csv).toContain('#42,María Quispe,Vendedor,Cerrado');
-    expect(csv).toContain(',Sí,S/ 130.00,2026-05-10: S/ 80.00 · 2026-05-11: S/ 50.00,S/ 80.00,S/ 20.00,S/ 30.00');
+    expect(csv).toContain(',Sí,S/ 130.00,2026-05-10: S/ 80.00 | 2026-05-11: S/ 50.00,S/ 100.00,S/ 80.00,S/ 20.00,S/ 30.00');
     // Escapado RFC-4180 para comillas y comas en nombre de producto
     expect(csv).toContain('"Aceite ""Extra"", 1L"');
     // Margen 40.0% y Stock Crítico con 0 vendible / 10 vencido

@@ -35,7 +35,7 @@ import { rolSatisface } from '../utils/roles';
 const NAV_ITEMS = [
   { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard', roles: ['Gerente', 'Administrador'] },
   { to: '/usuarios', icon: Users, label: 'Usuarios', roles: ['Administrador'] },
-  { to: '/logs-acceso', icon: Fingerprint, label: 'Logs de Acceso', roles: ['Administrador'] },
+  { to: '/logs-acceso', icon: Fingerprint, label: 'Logs de Acceso', roles: ['SuperAdmin'] },
   { to: '/productos', icon: Package, label: 'Productos', roles: ['Administrador', 'Almacenero', 'Gerente'] },
   { to: '/categorias', icon: Tag, label: 'Categorías', roles: ['Administrador', 'Almacenero'] },
   { to: '/proveedores', icon: Truck, label: 'Proveedores', roles: ['Administrador', 'Almacenero'] },

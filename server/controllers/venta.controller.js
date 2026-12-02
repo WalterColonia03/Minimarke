@@ -14,6 +14,7 @@ const {
   centavosADecimalString,
   parsearMontoEstricto,
 } = require('../utils/dinero');
+const { registrarAuditoria } = require('../services/auditoria.service');
 
 // Mismo catálogo que MOTIVOS_BAJA en inventario.controller.js — una devolución
 // que no repone stock a un producto genera una baja real para mermas.
@@ -399,6 +400,7 @@ const registrar = async (req, res) => {
       }
     }
 
+    let clienteAuditoriaId = null;
     const ventaCompleta = await sequelize.transaction(async (t) => {
       const turno = await Turno.findOne({
         where: { id: turnoActivo.id, usuario_id: req.usuario.id, estado: 'Abierto' },
@@ -558,8 +560,8 @@ const registrar = async (req, res) => {
             defaults: defaultsCliente,
             transaction: t,
           });
+          let requiereGuardar = false;
           if (!creado && soportaDocExtendido) {
-            let requiereGuardar = false;
             if (!clienteRow.tipo_documento && datosClienteUpsert.tipo_documento) {
               clienteRow.tipo_documento = datosClienteUpsert.tipo_documento;
               requiereGuardar = true;
@@ -585,6 +587,9 @@ const registrar = async (req, res) => {
             }
           }
           clienteFinalId = clienteRow.id;
+          if (creado || requiereGuardar) {
+            clienteAuditoriaId = clienteRow.id;
+          }
         }
       }
 
@@ -657,6 +662,17 @@ const registrar = async (req, res) => {
         transaction: t,
       });
     });
+
+    if (clienteAuditoriaId) {
+      await registrarAuditoria({
+        accion: 'datos_personales_modificacion',
+        entidad: 'Cliente',
+        registro_id: String(clienteAuditoriaId),
+        resultado: 'exito',
+        req,
+        detalle: 'origen=venta',
+      });
+    }
 
     return res.status(201).json(serializarVenta(ventaCompleta));
   } catch (err) {
@@ -829,6 +845,15 @@ const verificarYape = async (req, res) => {
       });
     });
 
+    await registrarAuditoria({
+      accion: 'yape_conciliado',
+      entidad: 'Venta',
+      registro_id: String(ventaCompleta.id),
+      resultado: 'exito',
+      req,
+      ip: null,
+    });
+
     return res.status(200).json(serializarVenta(ventaCompleta));
   } catch (err) {
     if (err.status && err.mensaje) {
@@ -997,6 +1022,16 @@ const anular = async (req, res) => {
         include: INCLUDE_VENTA,
         transaction: t,
       });
+    });
+
+    await registrarAuditoria({
+      accion: 'venta_anulada',
+      entidad: 'Venta',
+      registro_id: String(ventaCompleta.id),
+      resultado: 'exito',
+      req,
+      ip: null,
+      detalle: `metodo_devolucion=${metodoDevolucionFinal}`,
     });
 
     return res.status(200).json(serializarVenta(ventaCompleta));

@@ -9,6 +9,7 @@ const {
   centavosADecimalString,
   parsearMontoEstricto,
 } = require('../utils/dinero');
+const { registrarAuditoria } = require('../services/auditoria.service');
 
 // Respaldo por defecto (DEC-CAJ-01) cuando Configuracion.monto_minimo_apertura
 // aún no ha sido definido o es nulo: S/ 100.00 en centavos enteros exactos.
@@ -299,6 +300,15 @@ const cerrarForzado = async (req, res) => {
       return Turno.findByPk(turno.id, { include: INCLUDE_TURNO, transaction: t });
     });
 
+    await registrarAuditoria({
+      accion: 'caja_cierre_forzado',
+      entidad: 'Turno',
+      registro_id: String(turnoCompleto.id),
+      resultado: 'exito',
+      req,
+      ip: null,
+    });
+
     return res.status(200).json(serializarTurno(turnoCompleto));
   } catch (err) {
     if (err.status && err.mensaje) {
@@ -442,6 +452,18 @@ const registrarMovimiento = async (req, res) => {
         transaction: t,
       });
     });
+
+    if (tipo === 'Egreso') {
+      await registrarAuditoria({
+        accion: 'caja_egreso_manual',
+        entidad: 'Turno',
+        registro_id: String(movConUsuario.turno_id),
+        resultado: 'exito',
+        req,
+        ip: null,
+        detalle: `movimiento_id=${movConUsuario.id}`,
+      });
+    }
 
     return res.status(201).json(presentarMovimiento(movConUsuario));
   } catch (err) {

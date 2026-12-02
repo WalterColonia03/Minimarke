@@ -2,6 +2,7 @@ const { Configuracion, Venta } = require('../models');
 const { validarRucPeru } = require('../utils/ruc');
 const { parsearEnteroEstricto } = require('../utils/validacion');
 const { parsearMontoEstricto, MAX_DECIMAL_10_2 } = require('../utils/dinero');
+const { registrarAuditoria } = require('../services/auditoria.service');
 
 const REGIMENES_TRIBUTARIOS_VALIDOS = ['NRUS', 'RER', 'RMT', 'Régimen General'];
 
@@ -231,7 +232,43 @@ const actualizar = async (req, res) => {
       }
     }
 
+    const camposAuditables = [
+      'nombre_empresa',
+      'ruc',
+      'direccion',
+      'telefono',
+      'igv',
+      'serie_boleta',
+      'serie_factura',
+      'monto_minimo_apertura',
+      'emite_factura',
+      'regimen_tributario',
+    ];
+    const camposModificados = camposAuditables.filter((campo) => {
+      const anterior = config[campo];
+      const nuevo = datos[campo];
+      if (campo === 'igv' || campo === 'monto_minimo_apertura') {
+        return Number(anterior) !== Number(nuevo);
+      }
+      if (campo === 'emite_factura') {
+        return Boolean(anterior) !== Boolean(nuevo);
+      }
+      return String(anterior ?? '') !== String(nuevo ?? '');
+    });
+
     await config.update(datos);
+
+    await registrarAuditoria({
+      accion: 'configuracion_actualizada',
+      entidad: 'Configuracion',
+      registro_id: '1',
+      resultado: 'exito',
+      req,
+      detalle: camposModificados.length > 0
+        ? `campos=${camposModificados.join(',')}`
+        : 'campos=sin_cambios',
+    });
+
     return res.status(200).json(config);
   } catch (err) {
     console.error('Error al actualizar configuración:', err?.name || 'Error');

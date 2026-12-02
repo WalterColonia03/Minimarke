@@ -8,7 +8,6 @@ import {
   FileText,
   ShoppingCart,
   DollarSign,
-  TrendingUp,
   AlertTriangle,
   CheckCircle,
   RefreshCw,
@@ -53,9 +52,15 @@ function formatFechaCompleta(dia) {
   return `${date.getDate()} de ${MESES_ES[date.getMonth()]} del ${date.getFullYear()}`;
 }
 
-function formatSoles(valor) {
+function redondearMoneda(valor) {
   const num = Number(valor ?? 0);
-  return `S/ ${(Number.isFinite(num) ? num : 0).toFixed(2)}`;
+  if (!Number.isFinite(num)) return 0;
+  const r = Number(num.toFixed(2));
+  return r === 0 ? 0 : r;
+}
+
+function formatSoles(valor) {
+  return `S/ ${redondearMoneda(valor).toFixed(2)}`;
 }
 
 function formatEntero(valor) {
@@ -63,13 +68,123 @@ function formatEntero(valor) {
   return Number.isFinite(num) ? Math.round(num) : 0;
 }
 
+/**
+ * Normaliza cadenas para jsPDF (fuente Helvetica WinAnsi / Latin-1) evitando
+ * emojis o símbolos Unicode > 0xFF que disparan codificación UTF-16BE corrupta.
+ */
+export function sanitizarTextoPdf(valor) {
+  if (valor === null || valor === undefined) return '';
+  return String(valor)
+    .replace(/\u00A0/g, ' ')
+    .replace(/[—–]/g, '-')
+    .replace(/·/g, '|')
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, "'")
+    .replace(/…/g, '...')
+    .replace(/[^\x0A\x20-\x7E\xA0-\xFF]/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
 export function construirEtiquetaPeriodo(filtroAplicado = {}, hoyIso = fechaLocalISO(new Date())) {
   const desde = filtroAplicado?.desde || '';
   const hasta = filtroAplicado?.hasta || '';
   if (!desde && !hasta) {
-    return `Todo el historial hasta el ${formatFechaCompleta(hoyIso)}`;
+    return `Todo el historial hasta el ${formatFechaCompleta(hoyIso)} (hasta ${hoyIso})`;
   }
-  return `Del ${desde ? formatFechaCompleta(desde) : 'inicio'} al ${hasta ? formatFechaCompleta(hasta) : formatFechaCompleta(hoyIso)}`;
+  const etiquetaLegible = `Del ${desde ? formatFechaCompleta(desde) : 'inicio'} al ${hasta ? formatFechaCompleta(hasta) : formatFechaCompleta(hoyIso)}`;
+  const etiquetaIso = `${desde || 'inicio'} al ${hasta || hoyIso}`;
+  return `${etiquetaLegible} (${etiquetaIso})`;
+}
+
+/**
+ * Separa de forma transparente y consistente entre pantalla, PDF y CSV:
+ * 1) Ventas registradas (completadas)
+ * 2) Cobro confirmado (Efectivo + Yape conciliado)
+ * 3) Pendiente de verificar (Yape declarado sin confirmar)
+ * 4) Dinero devuelto (Efectivo que baja gaveta + Extorno digital Yape + Abonos Yape vigentes)
+ */
+export function resumirDineroConfirmado(resumen = null) {
+  const r = resumen || {};
+  const ventasRegistradas = redondearMoneda(r.monto_total);
+  const cantidadVentas = formatEntero(r.total_ventas);
+  const ticketPromedio = redondearMoneda(r.promedio_venta);
+
+  const efectivoConfirmado = redondearMoneda(r.efectivo_total);
+  const cantidadEfectivo = formatEntero(r.cantidad_efectivo);
+  const yapeConciliado = redondearMoneda(r.yape_conciliado);
+  const cantidadYapeConciliado = formatEntero(r.cantidad_yape_conciliado);
+
+  const cobroConfirmado = redondearMoneda(efectivoConfirmado + yapeConciliado);
+  const cantidadCobroConfirmado = cantidadEfectivo + cantidadYapeConciliado;
+
+  const pendienteVerificar = redondearMoneda(r.yape_pendiente);
+  const cantidadPendienteVerificar = formatEntero(r.cantidad_yape_pendiente);
+
+  const devueltoEfectivo = redondearMoneda(r.devuelto_efectivo);
+  const cantidadDevueltoEfectivo = formatEntero(r.cantidad_devuelto_efectivo);
+  const devueltoYapeExtorno = redondearMoneda(r.devuelto_yape_extorno);
+  const cantidadDevueltoYapeExtorno = formatEntero(r.cantidad_devuelto_yape_extorno);
+  const abonoYapeVigente = redondearMoneda(r.abono_yape_reutilizable);
+  const cantidadAbonoYapeVigente = formatEntero(r.cantidad_abono_yape_reutilizable);
+  const dineroDevueltoTotal = redondearMoneda(devueltoEfectivo + devueltoYapeExtorno);
+  const cantidadDineroDevuelto = cantidadDevueltoEfectivo + cantidadDevueltoYapeExtorno;
+
+  return {
+    ventas_registradas: ventasRegistradas,
+    cantidad_ventas: cantidadVentas,
+    ticket_promedio: ticketPromedio,
+    cobro_confirmado: cobroConfirmado,
+    cantidad_cobro_confirmado: cantidadCobroConfirmado,
+    efectivo_confirmado: efectivoConfirmado,
+    cantidad_efectivo: cantidadEfectivo,
+    yape_conciliado: yapeConciliado,
+    cantidad_yape_conciliado: cantidadYapeConciliado,
+    pendiente_verificar: pendienteVerificar,
+    cantidad_pendiente_verificar: cantidadPendienteVerificar,
+    devuelto_efectivo: devueltoEfectivo,
+    cantidad_devuelto_efectivo: cantidadDevueltoEfectivo,
+    devuelto_yape_extorno: devueltoYapeExtorno,
+    cantidad_devuelto_yape_extorno: cantidadDevueltoYapeExtorno,
+    abono_yape_vigente: abonoYapeVigente,
+    cantidad_abono_yape_vigente: cantidadAbonoYapeVigente,
+    dinero_devuelto_total: dineroDevueltoTotal,
+    cantidad_dinero_devuelto: cantidadDineroDevuelto,
+  };
+}
+
+function resumirDineroTurno(turno = {}) {
+  const efectivoVentas = redondearMoneda(turno.efectivo_ventas);
+  const yapeConciliado = redondearMoneda(turno.yape_conciliado);
+  const pendienteVerificar = redondearMoneda(turno.yape_pendiente);
+  return {
+    total_ventas_turno: redondearMoneda(turno.total_ventas_turno),
+    cobro_confirmado: redondearMoneda(efectivoVentas + yapeConciliado),
+    efectivo_ventas: efectivoVentas,
+    yape_conciliado: yapeConciliado,
+    pendiente_verificar: pendienteVerificar,
+    devuelto_efectivo: redondearMoneda(turno.devuelto_efectivo),
+    devuelto_yape_extorno: redondearMoneda(turno.devuelto_yape_extorno),
+    esperado_efectivo: redondearMoneda(turno.esperado_efectivo),
+    esperado_yape: redondearMoneda(turno.esperado_yape),
+  };
+}
+
+/**
+ * Registra auditoría no bloqueante de exportación (PDF / CSV) usando exclusivamente
+ * el período aplicado consultado. Nunca interrumpe la descarga si el endpoint falla.
+ */
+export function registrarAuditoriaExportacion(formato, filtroAplicado = {}, apiClient = api) {
+  if (typeof apiClient?.post !== 'function') return;
+  Promise.resolve(
+    apiClient.post('/logs-acceso/exportacion', {
+      formato,
+      modulo: 'Reportes',
+      filtro_desde: filtroAplicado?.desde || null,
+      filtro_hasta: filtroAplicado?.hasta || null,
+      incluye_datos_personales: false,
+    })
+  ).catch(() => {});
 }
 
 function escaparCeldaCsv(valor) {
@@ -87,7 +202,8 @@ function lineaCsv(celdas) {
 
 /**
  * Construye el CSV UTF-8 con BOM (\uFEFF) para Excel reproduciendo exactamente
- * los totales y tablas visibles en Reportes (DEC-REP-03).
+ * los totales, clasificación financiera (Ventas registradas / Cobro confirmado /
+ * Pendiente de verificar / Dinero devuelto) y tablas visibles en Reportes (DEC-REP-03).
  * Exportada como función pura para pruebas unitarias directas.
  */
 export function construirCsvReportes({
@@ -105,7 +221,7 @@ export function construirCsvReportes({
   stockError = '',
   hoyIso = fechaLocalISO(new Date()),
 } = {}) {
-  const r = resumen || {};
+  const dinero = resumirDineroConfirmado(resumen);
   const lineas = [];
 
   // Encabezado
@@ -114,17 +230,18 @@ export function construirCsvReportes({
   lineas.push(lineaCsv(['Período aplicado', construirEtiquetaPeriodo(filtroAplicado, hoyIso)]));
   lineas.push('');
 
-  // Resumen de Ventas y Recaudación (Qué dinero entró vs Qué se devolvió)
-  lineas.push(lineaCsv(['RESUMEN DE VENTAS Y RECAUDACIÓN']));
+  // Resumen financiero (Ventas registradas vs Cobro confirmado vs Pendiente de verificar vs Dinero devuelto)
+  lineas.push(lineaCsv(['RESUMEN FINANCIERO (VENTAS REGISTRADAS VS COBRO CONFIRMADO)']));
   lineas.push(lineaCsv(['Indicador', 'Cantidad', 'Monto']));
-  lineas.push(lineaCsv(['Total de Ventas Completadas', formatEntero(r.total_ventas), formatSoles(r.monto_total)]));
-  lineas.push(lineaCsv(['Ticket Promedio', '', formatSoles(r.promedio_venta)]));
-  lineas.push(lineaCsv(['Entró: Efectivo (ventas completadas)', formatEntero(r.cantidad_efectivo), formatSoles(r.efectivo_total)]));
-  lineas.push(lineaCsv(['Entró: Yape Conciliado', formatEntero(r.cantidad_yape_conciliado), formatSoles(r.yape_conciliado)]));
-  lineas.push(lineaCsv(['Entró: Yape Pendiente de verificar', formatEntero(r.cantidad_yape_pendiente), formatSoles(r.yape_pendiente)]));
-  lineas.push(lineaCsv(['Devoluciones en Efectivo (bajan gaveta)', formatEntero(r.cantidad_devuelto_efectivo), formatSoles(r.devuelto_efectivo)]));
-  lineas.push(lineaCsv(['Extorno Digital Yape (conserva gaveta)', formatEntero(r.cantidad_devuelto_yape_extorno), formatSoles(r.devuelto_yape_extorno)]));
-  lineas.push(lineaCsv(['Abono Yape Vigente (reutilizable)', formatEntero(r.cantidad_abono_yape_reutilizable), formatSoles(r.abono_yape_reutilizable)]));
+  lineas.push(lineaCsv(['Ventas registradas', dinero.cantidad_ventas, formatSoles(dinero.ventas_registradas)]));
+  lineas.push(lineaCsv(['Ticket promedio', '', formatSoles(dinero.ticket_promedio)]));
+  lineas.push(lineaCsv(['Cobro confirmado (Efectivo + Yape conciliado)', dinero.cantidad_cobro_confirmado, formatSoles(dinero.cobro_confirmado)]));
+  lineas.push(lineaCsv(['Cobro confirmado: Efectivo', dinero.cantidad_efectivo, formatSoles(dinero.efectivo_confirmado)]));
+  lineas.push(lineaCsv(['Cobro confirmado: Yape conciliado', dinero.cantidad_yape_conciliado, formatSoles(dinero.yape_conciliado)]));
+  lineas.push(lineaCsv(['Pendiente de verificar (Yape declarado)', dinero.cantidad_pendiente_verificar, formatSoles(dinero.pendiente_verificar)]));
+  lineas.push(lineaCsv(['Dinero devuelto: Devoluciones en efectivo (baja gaveta)', dinero.cantidad_devuelto_efectivo, formatSoles(dinero.devuelto_efectivo)]));
+  lineas.push(lineaCsv(['Dinero devuelto: Extorno digital Yape (conserva gaveta)', dinero.cantidad_devuelto_yape_extorno, formatSoles(dinero.devuelto_yape_extorno)]));
+  lineas.push(lineaCsv(['Abonos Yape vigentes (reutilizables)', dinero.cantidad_abono_yape_vigente, formatSoles(dinero.abono_yape_vigente)]));
   lineas.push('');
 
   // Conciliación por Turno (cruce de medianoche)
@@ -137,22 +254,24 @@ export function construirCsvReportes({
     'Apertura',
     'Cierre',
     'Cruza medianoche',
-    'Ventas Turno',
+    'Total turno',
     'Desglose por día (Lima)',
-    'Efectivo Ventas',
-    'Yape Conciliado',
-    'Yape Pendiente',
-    'Ingresos Manuales',
-    'Egresos Manuales',
-    'Devuelto Efectivo',
-    'Devuelto Extorno Yape',
-    'Esperado Efectivo',
+    'Cobro confirmado',
+    'Efectivo ventas',
+    'Yape conciliado',
+    'Pendiente de verificar (Yape declarado)',
+    'Ingresos manuales',
+    'Egresos manuales',
+    'Devuelto efectivo',
+    'Devuelto extorno Yape',
+    'Esperado efectivo',
     'Esperado Yape',
   ]));
   for (const t of conciliacionTurnos) {
+    const td = resumirDineroTurno(t);
     const desgloseTexto = (t.desglose_por_dia || [])
       .map((d) => `${d.fecha_lima}: ${formatSoles(d.total)}`)
-      .join(' · ');
+      .join(' | ');
     lineas.push(lineaCsv([
       `#${t.turno_id}`,
       t.cajero?.nombre || '',
@@ -161,17 +280,18 @@ export function construirCsvReportes({
       t.fecha_apertura || '',
       t.fecha_cierre || 'En curso',
       t.cruza_medianoche ? 'Sí' : 'No',
-      formatSoles(t.total_ventas_turno),
+      formatSoles(td.total_ventas_turno),
       desgloseTexto || 'Sin ventas',
-      formatSoles(t.efectivo_ventas),
-      formatSoles(t.yape_conciliado),
-      formatSoles(t.yape_pendiente),
+      formatSoles(td.cobro_confirmado),
+      formatSoles(td.efectivo_ventas),
+      formatSoles(td.yape_conciliado),
+      formatSoles(td.pendiente_verificar),
       formatSoles(t.ingresos_manuales),
       formatSoles(t.egresos_manuales),
-      formatSoles(t.devuelto_efectivo),
-      formatSoles(t.devuelto_yape_extorno),
-      formatSoles(t.esperado_efectivo),
-      formatSoles(t.esperado_yape),
+      formatSoles(td.devuelto_efectivo),
+      formatSoles(td.devuelto_yape_extorno),
+      formatSoles(td.esperado_efectivo),
+      formatSoles(td.esperado_yape),
     ]));
   }
   lineas.push('');
@@ -195,7 +315,7 @@ export function construirCsvReportes({
     'Ventas',
     'Monto Total',
     'Yape Conciliado',
-    'Yape Pendiente',
+    'Pendiente de Verificar (Yape declarado)',
     'Devuelto Efectivo',
     'Extorno Yape',
     'Abono Yape Vigente',
@@ -305,6 +425,366 @@ export function construirCsvReportes({
   }
 
   return `\uFEFF${lineas.join('\r\n')}\r\n`;
+}
+
+/**
+ * Construye el documento jsPDF de Reportes leyendo exclusivamente del snapshot
+ * aplicado (filtroAplicado) y usando texto Latin-1 seguro para Helvetica sin emojis.
+ * Exportada para verificación unitaria directa de fidelidad del PDF generado.
+ */
+export function generarDocumentoPdfReportes({
+  nombreEmpresa = '',
+  filtroAplicado = { desde: '', hasta: '' },
+  resumen = null,
+  ventasPorDia = [],
+  metodoPago = [],
+  conciliacionTurnos = [],
+  productosTop = [],
+  margenProductos = [],
+  mermasPorMotivo = [],
+  stockCritico = [],
+  umbralStock = 5,
+  stockError = '',
+  ahora = new Date(),
+  hoyIso = fechaLocalISO(ahora),
+  jsPDFClass = jsPDF,
+  autoTableFn = autoTable,
+} = {}) {
+  const dinero = resumirDineroConfirmado(resumen);
+  const tituloPeriodo = sanitizarTextoPdf(`Período aplicado: ${construirEtiquetaPeriodo(filtroAplicado, hoyIso)}`);
+  const nombreNegocio = sanitizarTextoPdf(nombreEmpresa || 'Establecimiento (sin nombre configurado)');
+
+  const doc = new jsPDFClass();
+  let y = 20;
+
+  const asegurarEspacio = (necesario = 35) => {
+    if (y + necesario > 272) {
+      doc.addPage();
+      y = 20;
+    }
+  };
+
+  // Encabezado
+  doc.setFontSize(18);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(0);
+  doc.text(nombreNegocio, 105, y, { align: 'center' });
+  y += 8;
+  doc.setFontSize(14);
+  doc.text('Reporte de Ventas y Conciliación', 105, y, { align: 'center' });
+  y += 7;
+  doc.setFontSize(9);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(90);
+  doc.text(tituloPeriodo, 105, y, { align: 'center' });
+  y += 12;
+
+  // ─── Resumen Financiero (Ventas registradas vs Cobro confirmado vs Pendiente vs Devuelto)
+  doc.setTextColor(0);
+  doc.setFontSize(12);
+  doc.setFont('helvetica', 'bold');
+  doc.text('Resumen Financiero: Ventas Registradas vs Cobro Confirmado', 14, y);
+  y += 4;
+  autoTableFn(doc, {
+    startY: y,
+    head: [['Concepto', 'Cantidad', 'Monto']],
+    body: [
+      ['Ventas registradas', String(dinero.cantidad_ventas), formatSoles(dinero.ventas_registradas)],
+      ['Ticket promedio', '-', formatSoles(dinero.ticket_promedio)],
+      ['Cobro confirmado (Efectivo + Yape conciliado)', String(dinero.cantidad_cobro_confirmado), formatSoles(dinero.cobro_confirmado)],
+      ['Efectivo confirmado', String(dinero.cantidad_efectivo), formatSoles(dinero.efectivo_confirmado)],
+      ['Yape conciliado', String(dinero.cantidad_yape_conciliado), formatSoles(dinero.yape_conciliado)],
+      ['Pendiente de verificar (Yape declarado)', String(dinero.cantidad_pendiente_verificar), formatSoles(dinero.pendiente_verificar)],
+      ['Dinero devuelto: Efectivo (baja gaveta)', String(dinero.cantidad_devuelto_efectivo), formatSoles(dinero.devuelto_efectivo)],
+      ['Dinero devuelto: Extorno digital Yape (conserva gaveta)', String(dinero.cantidad_devuelto_yape_extorno), formatSoles(dinero.devuelto_yape_extorno)],
+      ['Abonos Yape vigentes (reutilizables)', String(dinero.cantidad_abono_yape_vigente), formatSoles(dinero.abono_yape_vigente)],
+    ],
+    theme: 'striped',
+    headStyles: { fillColor: [99, 102, 241] },
+    styles: { fontSize: 8.5 },
+    margin: { left: 14, right: 14 },
+    didParseCell: (data) => {
+      if (data.section !== 'body') return;
+      if (data.row.index === 0 || data.row.index === 2 || data.row.index === 5) {
+        data.cell.styles.fontStyle = 'bold';
+      }
+      if (data.row.index === 2) {
+        data.cell.styles.fillColor = [236, 253, 245];
+        data.cell.styles.textColor = [4, 120, 87];
+      }
+      if (data.row.index === 5 && dinero.pendiente_verificar > 0) {
+        data.cell.styles.fillColor = [255, 251, 235];
+        data.cell.styles.textColor = [146, 64, 14];
+      }
+    },
+  });
+  y = (doc.lastAutoTable?.finalY ?? y + 60) + 10;
+
+  // ─── Conciliación por Turno ─────────────────────────────────────────────
+  if (conciliacionTurnos?.length > 0) {
+    asegurarEspacio(45);
+    doc.setFontSize(12);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(0);
+    doc.text('Conciliación por Turno (cruce de medianoche)', 14, y);
+    y += 4;
+    autoTableFn(doc, {
+      startY: y,
+      head: [['Turno / Cajero', 'Total turno', 'Desglose por Día (Lima)', 'Cobro confirmado / Pendiente', 'Devoluciones', 'Esperado Caja']],
+      body: conciliacionTurnos.map((t) => {
+        const td = resumirDineroTurno(t);
+        const desglose = (t.desglose_por_dia || [])
+          .map((dia) => `${dia.fecha_lima}: ${formatSoles(dia.total)}`)
+          .join(' | ');
+        const lineasTurno = [
+          `#${t.turno_id} (${t.estado || '-'})`,
+          t.cajero?.nombre || '-',
+        ];
+        if (t.cruza_medianoche) lineasTurno.push('Cruza medianoche');
+        return [
+          sanitizarTextoPdf(lineasTurno.join('\n')),
+          formatSoles(td.total_ventas_turno),
+          sanitizarTextoPdf(desglose || 'Sin ventas'),
+          `Confirmado: ${formatSoles(td.cobro_confirmado)}\nYape conc.: ${formatSoles(td.yape_conciliado)}\nPend. verificar: ${formatSoles(td.pendiente_verificar)}`,
+          `Efectivo: ${formatSoles(td.devuelto_efectivo)}\nExtorno Yape: ${formatSoles(td.devuelto_yape_extorno)}`,
+          `Efec.: ${formatSoles(td.esperado_efectivo)}\nYape: ${formatSoles(td.esperado_yape)}`,
+        ];
+      }),
+      theme: 'striped',
+      headStyles: { fillColor: [79, 70, 229] },
+      styles: { fontSize: 6.8, cellPadding: 1.8 },
+      columnStyles: {
+        0: { cellWidth: 28 },
+        1: { cellWidth: 19, halign: 'right' },
+        2: { cellWidth: 53 },
+        3: { cellWidth: 34 },
+        4: { cellWidth: 33 },
+        5: { cellWidth: 23, halign: 'right' },
+      },
+      margin: { left: 10, right: 10 },
+    });
+    y = (doc.lastAutoTable?.finalY ?? y + 40) + 10;
+  }
+
+  // ─── Ventas por día ────────────────────────────────────────────────────
+  if (ventasPorDia?.length > 0) {
+    asegurarEspacio(40);
+    doc.setFontSize(12);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(0);
+    doc.text('Ventas por Día (America/Lima)', 14, y);
+    y += 4;
+    autoTableFn(doc, {
+      startY: y,
+      head: [['Fecha', 'Ventas', 'Monto Total']],
+      body: ventasPorDia.map((v) => [
+        sanitizarTextoPdf(formatFecha(v.fecha)),
+        String(formatEntero(v.total_ventas)),
+        formatSoles(v.monto_total),
+      ]),
+      theme: 'striped',
+      headStyles: { fillColor: [99, 102, 241] },
+      styles: { fontSize: 9 },
+      margin: { left: 14, right: 14 },
+    });
+    y = (doc.lastAutoTable?.finalY ?? y + 35) + 10;
+  }
+
+  // ─── Ventas por método de pago ─────────────────────────────────────────
+  if (metodoPago?.length > 0) {
+    asegurarEspacio(40);
+    doc.setFontSize(12);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(0);
+    doc.text('Ventas por Método de Pago', 14, y);
+    y += 4;
+    autoTableFn(doc, {
+      startY: y,
+      head: [['Método', 'Ventas', 'Monto Total', 'Yape Conciliado', 'Pend. Verificar', 'Devoluciones']],
+      body: metodoPago.map((m) => [
+        sanitizarTextoPdf(m.metodo_pago || ''),
+        String(formatEntero(m.total_ventas)),
+        formatSoles(m.monto_total),
+        m.metodo_pago === 'Yape' ? formatSoles(m.yape_conciliado) : '-',
+        m.metodo_pago === 'Yape' ? formatSoles(m.yape_pendiente) : '-',
+        m.metodo_pago === 'Yape'
+          ? `Efec.: ${formatSoles(m.devuelto_efectivo)} | Ext.: ${formatSoles(m.devuelto_yape_extorno)}`
+          : formatSoles(m.devuelto_efectivo),
+      ]),
+      theme: 'striped',
+      headStyles: { fillColor: [99, 102, 241] },
+      styles: { fontSize: 8.5 },
+      margin: { left: 14, right: 14 },
+    });
+    y = (doc.lastAutoTable?.finalY ?? y + 35) + 10;
+  }
+
+  // ─── Top productos ─────────────────────────────────────────────────────
+  if (productosTop?.length > 0) {
+    asegurarEspacio(45);
+    doc.setFontSize(12);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(0);
+    doc.text('Top 10 Productos Más Vendidos', 14, y);
+    y += 4;
+    autoTableFn(doc, {
+      startY: y,
+      head: [['#', 'Producto', 'Marca', 'Unidades', 'Ingresos']],
+      body: productosTop.map((p, i) => [
+        String(i + 1),
+        sanitizarTextoPdf(p.nombre || ''),
+        sanitizarTextoPdf(p.marca || ''),
+        String(formatEntero(p.total_vendido)),
+        formatSoles(p.ingreso_total),
+      ]),
+      theme: 'striped',
+      headStyles: { fillColor: [99, 102, 241] },
+      styles: { fontSize: 9 },
+      margin: { left: 14, right: 14 },
+    });
+    y = (doc.lastAutoTable?.finalY ?? y + 35) + 10;
+  }
+
+  // ─── Margen por producto ───────────────────────────────────────────────
+  if (margenProductos?.length > 0) {
+    asegurarEspacio(50);
+    doc.setFontSize(12);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(0);
+    doc.text('Margen por Producto', 14, y);
+    y += 5;
+
+    const pdfUnidadesSinCosto = margenProductos.reduce((acc, p) => acc + (Number(p.unidades_sin_costo) || 0), 0);
+    const pdfIngresoSinCosto = margenProductos.reduce((acc, p) => acc + (Number(p.ingreso_sin_costo) || 0), 0);
+    if (pdfUnidadesSinCosto > 0) {
+      doc.setFontSize(8.5);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(180, 83, 9);
+      doc.text(
+        sanitizarTextoPdf(
+          `Fuera del cálculo de margen (sin costo registrado): ${pdfUnidadesSinCosto} unidad(es) | ${formatSoles(pdfIngresoSinCosto)} de ingreso`
+        ),
+        14,
+        y
+      );
+      doc.setTextColor(0);
+      y += 4;
+    }
+
+    autoTableFn(doc, {
+      startY: y,
+      head: [['Producto', 'Marca', 'Categoría', 'Vendido', 'Ingreso c/costo', 'Costo', 'Margen', 'Margen s/ Venta %', 'Sin costo']],
+      body: margenProductos.map((p) => {
+        const uSin = Number(p.unidades_sin_costo) || 0;
+        const ingCon = Number(p.ingreso_con_costo ?? p.ingreso_total ?? 0);
+        const ingSin = Number(p.ingreso_sin_costo ?? 0);
+        const margenPctTexto = p.margen_pct !== null && p.margen_pct !== undefined && Number.isFinite(Number(p.margen_pct))
+          ? `${Number(p.margen_pct).toFixed(1)}%`
+          : '-';
+        return [
+          sanitizarTextoPdf(p.nombre || ''),
+          sanitizarTextoPdf(p.marca || ''),
+          sanitizarTextoPdf(p.categoria || '-'),
+          String(formatEntero(p.total_vendido)),
+          formatSoles(ingCon),
+          formatSoles(p.costo_total),
+          ingCon > 0 ? formatSoles(p.margen) : '-',
+          margenPctTexto,
+          uSin > 0 ? `${uSin} ud(s) | ${formatSoles(ingSin)}` : '-',
+        ];
+      }),
+      theme: 'striped',
+      headStyles: { fillColor: [16, 185, 129] },
+      styles: { fontSize: 7.5 },
+      margin: { left: 14, right: 14 },
+    });
+    y = (doc.lastAutoTable?.finalY ?? y + 35) + 10;
+  }
+
+  // ─── Mermas por motivo ─────────────────────────────────────────────────
+  if (mermasPorMotivo?.length > 0) {
+    asegurarEspacio(45);
+    doc.setFontSize(12);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(0);
+    doc.text('Mermas por Motivo', 14, y);
+    y += 4;
+    autoTableFn(doc, {
+      startY: y,
+      head: [['Motivo', 'N° Bajas', 'Cantidad Total', 'Costo Valorizado']],
+      body: mermasPorMotivo.map((m) => [
+        sanitizarTextoPdf(m.motivo || ''),
+        String(formatEntero(m.num_bajas)),
+        String(formatEntero(m.cantidad_total)),
+        formatSoles(m.costo_valorizado),
+      ]),
+      theme: 'striped',
+      headStyles: { fillColor: [239, 68, 68] },
+      styles: { fontSize: 9 },
+      margin: { left: 14, right: 14 },
+    });
+    y = (doc.lastAutoTable?.finalY ?? y + 35) + 10;
+  }
+
+  // ─── Stock Crítico (DEC-REP-03) ────────────────────────────────────────
+  asegurarEspacio(45);
+  doc.setFontSize(12);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(0);
+  doc.text(`Stock Crítico (umbral global: ${umbralStock})`, 14, y);
+  y += 5;
+  if (stockError) {
+    doc.setFontSize(9);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(185, 28, 28);
+    doc.text(sanitizarTextoPdf(`No disponible al momento de exportar: ${stockError}`), 14, y);
+    doc.setTextColor(0);
+    y += 8;
+  } else if (stockCritico?.length > 0) {
+    autoTableFn(doc, {
+      startY: y,
+      head: [['Producto', 'Marca', 'Categoría', 'Stock Vendible', 'Stock Físico / Vencido', 'Mínimo Aplicado']],
+      body: stockCritico.map((p) => {
+        const stockVigente = formatEntero(p.stock_vigente ?? p.stock);
+        const stockFisico = formatEntero(p.stock ?? stockVigente);
+        const stockVencido = formatEntero(p.stock_vencido ?? Math.max(0, stockFisico - stockVigente));
+        return [
+          sanitizarTextoPdf(p.nombre || ''),
+          sanitizarTextoPdf(p.marca || ''),
+          sanitizarTextoPdf(p.categoria?.nombre || '-'),
+          `${stockVigente} vendible`,
+          stockVencido > 0 ? `${stockFisico} físico (${stockVencido} venc.)` : `${stockFisico} físico`,
+          String(formatEntero(p.umbral_aplicado)),
+        ];
+      }),
+      theme: 'striped',
+      headStyles: { fillColor: [217, 119, 6] },
+      styles: { fontSize: 8 },
+      margin: { left: 14, right: 14 },
+    });
+    y = (doc.lastAutoTable?.finalY ?? y + 35) + 10;
+  } else {
+    doc.setFontSize(9);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(4, 120, 87);
+    doc.text('Sin productos por debajo del umbral configurado.', 14, y);
+    doc.setTextColor(0);
+    y += 8;
+  }
+
+  // ─── Footer en todas las páginas ───────────────────────────────────────
+  const totalPaginas = doc.getNumberOfPages();
+  const pieTexto = sanitizarTextoPdf(
+    `Generado el ${ahora.toLocaleDateString('es-PE')} a las ${ahora.toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}`
+  );
+  for (let i = 1; i <= totalPaginas; i += 1) {
+    doc.setPage(i);
+    doc.setFontSize(8);
+    doc.setTextColor(140);
+    doc.text(`${pieTexto} | Página ${i} de ${totalPaginas}`, 105, 288, { align: 'center' });
+  }
+
+  return doc;
 }
 
 export default function ReportesPage() {
@@ -494,311 +974,25 @@ export default function ReportesPage() {
 
       const hoy = new Date();
       const hoyIso = fechaLocalISO(hoy);
-      const tituloFecha = `Reporte: ${construirEtiquetaPeriodo(d.filtroAplicado, hoyIso)}`;
-      const nombreNegocio = d.nombreEmpresa || 'Establecimiento (sin nombre configurado)';
-
-      const doc = new jsPDF();
-      let y = 20;
-
-      const asegurarEspacio = (necesario = 35) => {
-        if (y + necesario > 272) {
-          doc.addPage();
-          y = 20;
-        }
-      };
-
-      // Encabezado
-      doc.setFontSize(18);
-      doc.setFont('helvetica', 'bold');
-      doc.setTextColor(0);
-      doc.text(nombreNegocio, 105, y, { align: 'center' });
-      y += 8;
-      doc.setFontSize(14);
-      doc.text('Reporte de Ventas y Conciliación', 105, y, { align: 'center' });
-      y += 7;
-      doc.setFontSize(9.5);
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(100);
-      doc.text(tituloFecha, 105, y, { align: 'center' });
-      y += 12;
-
-      // ─── Resumen y Recaudación ──────────────────────────────────────────────
-      doc.setTextColor(0);
-      doc.setFontSize(12);
-      doc.setFont('helvetica', 'bold');
-      doc.text('Resumen de Ventas, Recaudación y Devoluciones', 14, y);
-      y += 4;
-      const r = d.resumen || {};
-      autoTable(doc, {
-        startY: y,
-        head: [['Concepto', 'Cantidad', 'Monto']],
-        body: [
-          ['Total de Ventas Completadas', String(formatEntero(r.total_ventas)), formatSoles(r.monto_total)],
-          ['Ticket Promedio', '—', formatSoles(r.promedio_venta)],
-          ['Entró: Efectivo (ventas completadas)', String(formatEntero(r.cantidad_efectivo)), formatSoles(r.efectivo_total)],
-          ['Entró: Yape Conciliado', String(formatEntero(r.cantidad_yape_conciliado)), formatSoles(r.yape_conciliado)],
-          ['Entró: Yape Pendiente de verificar', String(formatEntero(r.cantidad_yape_pendiente)), formatSoles(r.yape_pendiente)],
-          ['Devoluciones en Efectivo (bajan gaveta)', String(formatEntero(r.cantidad_devuelto_efectivo)), formatSoles(r.devuelto_efectivo)],
-          ['Extorno Digital Yape (conserva gaveta)', String(formatEntero(r.cantidad_devuelto_yape_extorno)), formatSoles(r.devuelto_yape_extorno)],
-          ['Abono Yape Vigente (reutilizable)', String(formatEntero(r.cantidad_abono_yape_reutilizable)), formatSoles(r.abono_yape_reutilizable)],
-        ],
-        theme: 'striped',
-        headStyles: { fillColor: [99, 102, 241] },
-        styles: { fontSize: 8.5 },
-        margin: { left: 14, right: 14 },
+      const doc = generarDocumentoPdfReportes({
+        nombreEmpresa: d.nombreEmpresa,
+        filtroAplicado: d.filtroAplicado,
+        resumen: d.resumen,
+        ventasPorDia: d.ventasPorDia,
+        metodoPago: d.metodoPago,
+        conciliacionTurnos: d.conciliacionTurnos,
+        productosTop: d.productosTop,
+        margenProductos: d.margenProductos,
+        mermasPorMotivo: d.mermasPorMotivo,
+        stockCritico: d.stockCritico,
+        umbralStock: d.umbral,
+        stockError: d.stockError,
+        ahora: hoy,
+        hoyIso,
       });
-      y = doc.lastAutoTable.finalY + 10;
-
-      // ─── Conciliación por Turno ─────────────────────────────────────────────
-      if (d.conciliacionTurnos?.length > 0) {
-        asegurarEspacio(45);
-        doc.setFontSize(12);
-        doc.setFont('helvetica', 'bold');
-        doc.setTextColor(0);
-        doc.text('Conciliación por Turno (cruce de medianoche)', 14, y);
-        y += 4;
-        autoTable(doc, {
-          startY: y,
-          head: [['Turno', 'Cajero', 'Estado', 'Ventas Turno', 'Desglose por Día (Lima)', 'Yape Conc. / Pend.', 'Devoluciones', 'Esperado Caja']],
-          body: d.conciliacionTurnos.map((t) => {
-            const desglose = (t.desglose_por_dia || [])
-              .map((dia) => `${dia.fecha_lima}: ${formatSoles(dia.total)}`)
-              .join('\n');
-            const etiquetaTurno = `#${t.turno_id}${t.cruza_medianoche ? '\n(Cruza medianoche)' : ''}`;
-            return [
-              etiquetaTurno,
-              t.cajero?.nombre || '',
-              t.estado || '',
-              formatSoles(t.total_ventas_turno),
-              desglose || 'Sin ventas',
-              `Conc.: ${formatSoles(t.yape_conciliado)}\nPend.: ${formatSoles(t.yape_pendiente)}`,
-              `Efec.: ${formatSoles(t.devuelto_efectivo)}\nExtorno: ${formatSoles(t.devuelto_yape_extorno)}`,
-              `Efec.: ${formatSoles(t.esperado_efectivo)}\nYape: ${formatSoles(t.esperado_yape)}`,
-            ];
-          }),
-          theme: 'striped',
-          headStyles: { fillColor: [79, 70, 229] },
-          styles: { fontSize: 7.5 },
-          margin: { left: 14, right: 14 },
-        });
-        y = doc.lastAutoTable.finalY + 10;
-      }
-
-      // ─── Ventas por día ────────────────────────────────────────────────────
-      if (d.ventasPorDia?.length > 0) {
-        asegurarEspacio(40);
-        doc.setFontSize(12);
-        doc.setFont('helvetica', 'bold');
-        doc.setTextColor(0);
-        doc.text('Ventas por Día (America/Lima)', 14, y);
-        y += 4;
-        autoTable(doc, {
-          startY: y,
-          head: [['Fecha', 'Ventas', 'Monto Total']],
-          body: d.ventasPorDia.map((v) => [
-            formatFecha(v.fecha),
-            String(formatEntero(v.total_ventas)),
-            formatSoles(v.monto_total),
-          ]),
-          theme: 'striped',
-          headStyles: { fillColor: [99, 102, 241] },
-          styles: { fontSize: 9 },
-          margin: { left: 14, right: 14 },
-        });
-        y = doc.lastAutoTable.finalY + 10;
-      }
-
-      // ─── Ventas por método de pago ─────────────────────────────────────────
-      if (d.metodoPago?.length > 0) {
-        asegurarEspacio(40);
-        doc.setFontSize(12);
-        doc.setFont('helvetica', 'bold');
-        doc.setTextColor(0);
-        doc.text('Ventas por Método de Pago', 14, y);
-        y += 4;
-        autoTable(doc, {
-          startY: y,
-          head: [['Método', 'Ventas', 'Monto Total', 'Yape Conciliado', 'Yape Pendiente', 'Devoluciones']],
-          body: d.metodoPago.map((m) => [
-            m.metodo_pago,
-            String(formatEntero(m.total_ventas)),
-            formatSoles(m.monto_total),
-            m.metodo_pago === 'Yape' ? formatSoles(m.yape_conciliado) : '—',
-            m.metodo_pago === 'Yape' ? formatSoles(m.yape_pendiente) : '—',
-            m.metodo_pago === 'Yape'
-              ? `Efec.: ${formatSoles(m.devuelto_efectivo)} · Ext.: ${formatSoles(m.devuelto_yape_extorno)}`
-              : formatSoles(m.devuelto_efectivo),
-          ]),
-          theme: 'striped',
-          headStyles: { fillColor: [99, 102, 241] },
-          styles: { fontSize: 8.5 },
-          margin: { left: 14, right: 14 },
-        });
-        y = doc.lastAutoTable.finalY + 10;
-      }
-
-      // ─── Top productos ─────────────────────────────────────────────────────
-      if (d.productosTop?.length > 0) {
-        asegurarEspacio(45);
-        doc.setFontSize(12);
-        doc.setFont('helvetica', 'bold');
-        doc.setTextColor(0);
-        doc.text('Top 10 Productos Más Vendidos', 14, y);
-        y += 4;
-        autoTable(doc, {
-          startY: y,
-          head: [['#', 'Producto', 'Marca', 'Unidades', 'Ingresos']],
-          body: d.productosTop.map((p, i) => [
-            String(i + 1),
-            p.nombre || '',
-            p.marca || '',
-            String(formatEntero(p.total_vendido)),
-            formatSoles(p.ingreso_total),
-          ]),
-          theme: 'striped',
-          headStyles: { fillColor: [99, 102, 241] },
-          styles: { fontSize: 9 },
-          margin: { left: 14, right: 14 },
-        });
-        y = doc.lastAutoTable.finalY + 10;
-      }
-
-      // ─── Margen por producto ───────────────────────────────────────────────
-      if (d.margenProductos?.length > 0) {
-        asegurarEspacio(50);
-        doc.setFontSize(12);
-        doc.setFont('helvetica', 'bold');
-        doc.setTextColor(0);
-        doc.text('Margen por Producto', 14, y);
-        y += 5;
-
-        const pdfUnidadesSinCosto = d.margenProductos.reduce((acc, p) => acc + (Number(p.unidades_sin_costo) || 0), 0);
-        const pdfIngresoSinCosto = d.margenProductos.reduce((acc, p) => acc + (Number(p.ingreso_sin_costo) || 0), 0);
-        if (pdfUnidadesSinCosto > 0) {
-          doc.setFontSize(8.5);
-          doc.setFont('helvetica', 'normal');
-          doc.setTextColor(180, 83, 9);
-          doc.text(
-            `Fuera del cálculo de margen (sin costo registrado): ${pdfUnidadesSinCosto} unidad(es) · ${formatSoles(pdfIngresoSinCosto)} de ingreso`,
-            14,
-            y
-          );
-          doc.setTextColor(0);
-          y += 4;
-        }
-
-        autoTable(doc, {
-          startY: y,
-          head: [['Producto', 'Marca', 'Categoría', 'Vendido', 'Ingreso c/costo', 'Costo', 'Margen', 'Margen s/ Venta %', 'Sin costo']],
-          body: d.margenProductos.map((p) => {
-            const uSin = Number(p.unidades_sin_costo) || 0;
-            const ingCon = Number(p.ingreso_con_costo ?? p.ingreso_total ?? 0);
-            const ingSin = Number(p.ingreso_sin_costo ?? 0);
-            const margenPctTexto = p.margen_pct !== null && p.margen_pct !== undefined && Number.isFinite(Number(p.margen_pct))
-              ? `${Number(p.margen_pct).toFixed(1)}%`
-              : '—';
-            return [
-              p.nombre || '',
-              p.marca || '',
-              p.categoria || '—',
-              String(formatEntero(p.total_vendido)),
-              formatSoles(ingCon),
-              formatSoles(p.costo_total),
-              ingCon > 0 ? formatSoles(p.margen) : '—',
-              margenPctTexto,
-              uSin > 0 ? `${uSin} ud(s) · ${formatSoles(ingSin)}` : '—',
-            ];
-          }),
-          theme: 'striped',
-          headStyles: { fillColor: [16, 185, 129] },
-          styles: { fontSize: 7.5 },
-          margin: { left: 14, right: 14 },
-        });
-        y = doc.lastAutoTable.finalY + 10;
-      }
-
-      // ─── Mermas por motivo ─────────────────────────────────────────────────
-      if (d.mermasPorMotivo?.length > 0) {
-        asegurarEspacio(45);
-        doc.setFontSize(12);
-        doc.setFont('helvetica', 'bold');
-        doc.setTextColor(0);
-        doc.text('Mermas por Motivo', 14, y);
-        y += 4;
-        autoTable(doc, {
-          startY: y,
-          head: [['Motivo', 'N° Bajas', 'Cantidad Total', 'Costo Valorizado']],
-          body: d.mermasPorMotivo.map((m) => [
-            m.motivo || '',
-            String(formatEntero(m.num_bajas)),
-            String(formatEntero(m.cantidad_total)),
-            formatSoles(m.costo_valorizado),
-          ]),
-          theme: 'striped',
-          headStyles: { fillColor: [239, 68, 68] },
-          styles: { fontSize: 9 },
-          margin: { left: 14, right: 14 },
-        });
-        y = doc.lastAutoTable.finalY + 10;
-      }
-
-      // ─── Stock Crítico (DEC-REP-03) ────────────────────────────────────────
-      asegurarEspacio(45);
-      doc.setFontSize(12);
-      doc.setFont('helvetica', 'bold');
-      doc.setTextColor(0);
-      doc.text(`Stock Crítico (umbral global: ${d.umbral})`, 14, y);
-      y += 5;
-      if (d.stockError) {
-        doc.setFontSize(9);
-        doc.setFont('helvetica', 'normal');
-        doc.setTextColor(185, 28, 28);
-        doc.text(`No disponible al momento de exportar: ${d.stockError}`, 14, y);
-        doc.setTextColor(0);
-        y += 8;
-      } else if (d.stockCritico?.length > 0) {
-        autoTable(doc, {
-          startY: y,
-          head: [['Producto', 'Marca', 'Categoría', 'Stock Vendible', 'Stock Físico / Vencido', 'Mínimo Aplicado']],
-          body: d.stockCritico.map((p) => {
-            const stockVigente = formatEntero(p.stock_vigente ?? p.stock);
-            const stockFisico = formatEntero(p.stock ?? stockVigente);
-            const stockVencido = formatEntero(p.stock_vencido ?? Math.max(0, stockFisico - stockVigente));
-            return [
-              p.nombre || '',
-              p.marca || '',
-              p.categoria?.nombre || '—',
-              `${stockVigente} vendible`,
-              stockVencido > 0 ? `${stockFisico} físico (${stockVencido} venc.)` : `${stockFisico} físico`,
-              String(formatEntero(p.umbral_aplicado)),
-            ];
-          }),
-          theme: 'striped',
-          headStyles: { fillColor: [217, 119, 6] },
-          styles: { fontSize: 8 },
-          margin: { left: 14, right: 14 },
-        });
-        y = doc.lastAutoTable.finalY + 10;
-      } else {
-        doc.setFontSize(9);
-        doc.setFont('helvetica', 'normal');
-        doc.setTextColor(4, 120, 87);
-        doc.text('Sin productos por debajo del umbral configurado.', 14, y);
-        doc.setTextColor(0);
-        y += 8;
-      }
-
-      // ─── Footer en todas las páginas ───────────────────────────────────────
-      const totalPaginas = doc.getNumberOfPages();
-      const pieTexto = `Generado el ${hoy.toLocaleDateString('es-PE')} a las ${hoy.toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}`;
-      for (let i = 1; i <= totalPaginas; i += 1) {
-        doc.setPage(i);
-        doc.setFontSize(8);
-        doc.setTextColor(140);
-        doc.text(`${pieTexto} · Página ${i} de ${totalPaginas}`, 105, 288, { align: 'center' });
-      }
 
       doc.save('reporte_ventas.pdf');
+      registrarAuditoriaExportacion('PDF', d.filtroAplicado);
     } catch (err) {
       setExportError(err?.message ? `No se pudo generar el PDF: ${err.message}` : 'No se pudo generar el reporte PDF. Intenta nuevamente.');
     } finally {
@@ -839,6 +1033,7 @@ export default function ReportesPage() {
       document.body.appendChild(enlace);
       enlace.click();
       document.body.removeChild(enlace);
+      registrarAuditoriaExportacion('CSV', d.filtroAplicado);
     } catch (err) {
       setExportError(err?.message ? `No se pudo exportar CSV: ${err.message}` : 'No se pudo exportar el archivo CSV.');
     } finally {
@@ -856,6 +1051,8 @@ export default function ReportesPage() {
       </div>
     );
   }
+
+  const dinero = resumirDineroConfirmado(resumen);
 
   const totalUnidadesSinCosto = margenProductos.reduce(
     (acc, p) => acc + (Number(p.unidades_sin_costo) || 0),
@@ -977,7 +1174,7 @@ export default function ReportesPage() {
           </span>
           {hayFiltrosSinAplicar && (
             <span className="rounded-full bg-amber-100 px-2.5 py-0.5 font-medium text-amber-800">
-              Hay cambios sin aplicar (PDF y CSV usan el período aplicado)
+              Filtro modificado sin aplicar — las exportaciones usarán el período consultado
             </span>
           )}
         </div>
@@ -1005,89 +1202,147 @@ export default function ReportesPage() {
           rango de fechas y tiene su propio manejo de 4 estados. */}
       {!error && (
       <>
-      {/* ─── Resumen ──────────────────────────────────────────────────────────── */}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+      {/* ─── Resumen financiero: 4 indicadores transparentes ─────────────────── */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
           <div className="flex items-start justify-between">
             <div>
-              <p className="text-sm text-gray-500">Total de Ventas</p>
-              <p className="mt-1 text-3xl font-bold text-gray-800">{formatEntero(resumen?.total_ventas)}</p>
+              <p className="text-sm font-medium text-gray-500">Ventas registradas</p>
+              <p className="mt-1 text-3xl font-bold text-gray-800">{formatSoles(dinero.ventas_registradas)}</p>
+              <p className="mt-1 text-xs text-gray-500">
+                {dinero.cantidad_ventas} {dinero.cantidad_ventas === 1 ? 'venta' : 'ventas'} · Ticket prom. {formatSoles(dinero.ticket_promedio)}
+              </p>
             </div>
             <div className="flex h-10 w-10 items-center justify-center rounded-full bg-indigo-50">
               <ShoppingCart className="h-5 w-5 text-[#6366f1]" />
             </div>
           </div>
         </div>
-        <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
+        <div className="rounded-2xl border border-emerald-100 bg-white p-5 shadow-sm">
           <div className="flex items-start justify-between">
             <div>
-              <p className="text-sm text-gray-500">Ingresos Totales</p>
-              <p className="mt-1 text-3xl font-bold text-gray-800">{formatSoles(resumen?.monto_total)}</p>
+              <p className="text-sm font-medium text-emerald-700">Cobro confirmado</p>
+              <p className="mt-1 text-3xl font-bold text-emerald-700">{formatSoles(dinero.cobro_confirmado)}</p>
+              <p className="mt-1 text-xs text-gray-500">
+                Efectivo {formatSoles(dinero.efectivo_confirmado)} + Yape conciliado {formatSoles(dinero.yape_conciliado)}
+              </p>
             </div>
             <div className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-50">
-              <DollarSign className="h-5 w-5 text-emerald-500" />
+              <DollarSign className="h-5 w-5 text-emerald-600" />
+            </div>
+          </div>
+        </div>
+        <div
+          className={`rounded-2xl border p-5 shadow-sm ${
+            dinero.pendiente_verificar > 0
+              ? 'border-amber-200 bg-amber-50/40'
+              : 'border-gray-100 bg-white'
+          }`}
+        >
+          <div className="flex items-start justify-between">
+            <div>
+              <p className="text-sm font-medium text-amber-800">Pendiente de verificar</p>
+              <p className={`mt-1 text-3xl font-bold ${dinero.pendiente_verificar > 0 ? 'text-amber-800' : 'text-gray-800'}`}>
+                {formatSoles(dinero.pendiente_verificar)}
+              </p>
+              <p className="mt-1 text-xs text-amber-700">
+                Yape declarado · {dinero.cantidad_pendiente_verificar} {dinero.cantidad_pendiente_verificar === 1 ? 'venta' : 'ventas'} sin conciliar
+              </p>
+            </div>
+            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-amber-100">
+              <Clock className="h-5 w-5 text-amber-700" />
             </div>
           </div>
         </div>
         <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
           <div className="flex items-start justify-between">
             <div>
-              <p className="text-sm text-gray-500">Ticket Promedio</p>
-              <p className="mt-1 text-3xl font-bold text-gray-800">{formatSoles(resumen?.promedio_venta)}</p>
+              <p className="text-sm font-medium text-red-700">Dinero devuelto</p>
+              <p className="mt-1 text-3xl font-bold text-red-700">{formatSoles(dinero.dinero_devuelto_total)}</p>
+              <p className="mt-1 text-xs text-gray-500">
+                Efec. {formatSoles(dinero.devuelto_efectivo)} · Extorno Yape {formatSoles(dinero.devuelto_yape_extorno)}
+              </p>
             </div>
-            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-amber-50">
-              <TrendingUp className="h-5 w-5 text-amber-500" />
+            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-red-50">
+              <ArrowUpRight className="h-5 w-5 text-red-600" />
             </div>
           </div>
         </div>
       </div>
 
-      {/* ─── DEC-REP-02: Qué dinero entró vs Qué dinero se devolvió ───────────── */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
-          <div className="mb-4 flex items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-50">
-              <ArrowDownLeft className="h-4 w-4 text-emerald-600" />
+      {/* ─── Desglose transparente: Cobro confirmado vs Pendiente de verificar vs Dinero devuelto */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <div className="rounded-2xl border border-emerald-100 bg-white p-5 shadow-sm">
+          <div className="mb-4 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-50">
+                <ArrowDownLeft className="h-4 w-4 text-emerald-600" />
+              </div>
+              <div>
+                <h2 className="font-semibold text-gray-700">Cobro confirmado</h2>
+                <p className="text-xs text-gray-400">Efectivo + Yape conciliado en el período</p>
+              </div>
             </div>
-            <div>
-              <h2 className="font-semibold text-gray-700">Qué dinero entró</h2>
-              <p className="text-xs text-gray-400">Ventas completadas en el período (Yape separado por conciliación)</p>
-            </div>
+            <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-bold text-emerald-800">
+              {formatSoles(dinero.cobro_confirmado)}
+            </span>
           </div>
           <div className="space-y-3">
             <div className="flex items-center justify-between rounded-xl bg-gray-50 px-4 py-3">
               <div>
                 <p className="text-sm font-medium text-gray-700">Efectivo</p>
-                <p className="text-xs text-gray-400">{formatEntero(resumen?.cantidad_efectivo)} venta(s)</p>
+                <p className="text-xs text-gray-400">{dinero.cantidad_efectivo} venta(s)</p>
               </div>
-              <p className="text-lg font-bold text-gray-800">{formatSoles(resumen?.efectivo_total)}</p>
+              <p className="text-lg font-bold text-gray-800">{formatSoles(dinero.efectivo_confirmado)}</p>
             </div>
             <div className="flex items-center justify-between rounded-xl border border-emerald-100 bg-emerald-50/50 px-4 py-3">
               <div>
                 <div className="flex items-center gap-2">
-                  <p className="text-sm font-medium text-gray-700">Yape</p>
-                  <span className="inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
-                    Conciliado
+                  <p className="text-sm font-medium text-gray-700">Yape conciliado</p>
+                  <span className="inline-flex items-center rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700">
+                    Confirmado
                   </span>
                 </div>
-                <p className="text-xs text-gray-500">{formatEntero(resumen?.cantidad_yape_conciliado)} venta(s) verificadas</p>
+                <p className="text-xs text-gray-500">{dinero.cantidad_yape_conciliado} venta(s) verificada(s)</p>
               </div>
-              <p className="text-lg font-bold text-emerald-700">{formatSoles(resumen?.yape_conciliado)}</p>
+              <p className="text-lg font-bold text-emerald-700">{formatSoles(dinero.yape_conciliado)}</p>
             </div>
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-amber-200 bg-white p-5 shadow-sm">
+          <div className="mb-4 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-amber-100">
+                <Clock className="h-4 w-4 text-amber-700" />
+              </div>
+              <div>
+                <h2 className="font-semibold text-gray-700">Pendiente de verificar (Yape declarado)</h2>
+                <p className="text-xs text-gray-400">Declarado en caja, sin confirmación bancaria/supervisor</p>
+              </div>
+            </div>
+            <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-bold text-amber-800">
+              {formatSoles(dinero.pendiente_verificar)}
+            </span>
+          </div>
+          <div className="space-y-3">
             <div className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50/60 px-4 py-3">
               <div>
                 <div className="flex items-center gap-2">
-                  <p className="text-sm font-medium text-gray-700">Yape</p>
-                  <span className="inline-flex items-center rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
-                    Pendiente de verificar
+                  <p className="text-sm font-medium text-gray-700">Yape declarado</p>
+                  <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800">
+                    Por verificar
                   </span>
                 </div>
                 <p className="text-xs text-amber-700">
-                  {formatEntero(resumen?.cantidad_yape_pendiente)} venta(s) aún sin confirmación bancaria/supervisor
+                  {dinero.cantidad_pendiente_verificar} venta(s) aún sin confirmación bancaria/supervisor
                 </p>
               </div>
-              <p className="text-lg font-bold text-amber-800">{formatSoles(resumen?.yape_pendiente)}</p>
+              <p className="text-lg font-bold text-amber-800">{formatSoles(dinero.pendiente_verificar)}</p>
             </div>
+            <p className="rounded-xl bg-gray-50 px-3.5 py-2.5 text-xs text-gray-500">
+              Este monto forma parte de <strong>Ventas registradas</strong>, pero <strong>no se suma a Cobro confirmado</strong> hasta conciliar el abono en Historial de Ventas.
+            </p>
           </div>
         </div>
 
@@ -1097,37 +1352,37 @@ export default function ReportesPage() {
               <ArrowUpRight className="h-4 w-4 text-red-600" />
             </div>
             <div>
-              <h2 className="font-semibold text-gray-700">Qué dinero se devolvió</h2>
-              <p className="text-xs text-gray-400">Anulaciones registradas diferenciando impacto en gaveta vs canal digital</p>
+              <h2 className="font-semibold text-gray-700">Dinero devuelto</h2>
+              <p className="text-xs text-gray-400">Anulaciones diferenciando impacto en gaveta vs canal digital</p>
             </div>
           </div>
           <div className="space-y-3">
             <div className="flex items-center justify-between rounded-xl border border-red-100 bg-red-50/50 px-4 py-3">
               <div>
-                <p className="text-sm font-medium text-gray-700">Devoluciones en efectivo</p>
+                <p className="text-sm font-medium text-gray-700">Devoluciones en efectivo (baja gaveta)</p>
                 <p className="text-xs text-red-600">
-                  Bajan la gaveta física · {formatEntero(resumen?.cantidad_devuelto_efectivo)} anulación(es)
+                  {dinero.cantidad_devuelto_efectivo} anulación(es)
                 </p>
               </div>
-              <p className="text-lg font-bold text-red-700">{formatSoles(resumen?.devuelto_efectivo)}</p>
+              <p className="text-lg font-bold text-red-700">{formatSoles(dinero.devuelto_efectivo)}</p>
             </div>
             <div className="flex items-center justify-between rounded-xl border border-indigo-100 bg-indigo-50/50 px-4 py-3">
               <div>
-                <p className="text-sm font-medium text-gray-700">Extorno digital Yape</p>
+                <p className="text-sm font-medium text-gray-700">Extorno digital Yape (conserva gaveta)</p>
                 <p className="text-xs text-indigo-700">
-                  Conserva la gaveta física · {formatEntero(resumen?.cantidad_devuelto_yape_extorno)} anulación(es)
+                  {dinero.cantidad_devuelto_yape_extorno} anulación(es)
                 </p>
               </div>
-              <p className="text-lg font-bold text-indigo-700">{formatSoles(resumen?.devuelto_yape_extorno)}</p>
+              <p className="text-lg font-bold text-indigo-700">{formatSoles(dinero.devuelto_yape_extorno)}</p>
             </div>
             <div className="flex items-center justify-between rounded-xl border border-gray-200 bg-gray-50 px-4 py-3">
               <div>
                 <p className="text-sm font-medium text-gray-700">Abonos Yape vigentes (reutilizables)</p>
                 <p className="text-xs text-gray-500">
-                  Sin devolución de dinero · {formatEntero(resumen?.cantidad_abono_yape_reutilizable)} abono(s) vigente(s)
+                  Sin devolución de dinero · {dinero.cantidad_abono_yape_vigente} abono(s) vigente(s)
                 </p>
               </div>
-              <p className="text-lg font-bold text-gray-800">{formatSoles(resumen?.abono_yape_reutilizable)}</p>
+              <p className="text-lg font-bold text-gray-800">{formatSoles(dinero.abono_yape_vigente)}</p>
             </div>
           </div>
         </div>
@@ -1142,7 +1397,7 @@ export default function ReportesPage() {
               <h2 className="font-semibold text-gray-700">Conciliación por Turno (cruce de medianoche)</h2>
             </div>
             <p className="mt-0.5 text-xs text-gray-400">
-              Los reportes diarios cortan a medianoche (America/Lima), mientras Historial de Caja agrupa el turno completo. Esta tabla concilia ambos cortes.
+              Los reportes diarios cortan a medianoche (America/Lima), mientras Historial de Caja agrupa el turno completo. Esta tabla concilia ambos cortes separando cobro confirmado y Yape pendiente.
             </p>
           </div>
           <div className="flex items-center gap-1 text-sm text-gray-400">
@@ -1159,13 +1414,15 @@ export default function ReportesPage() {
                   <th className="px-4 py-3 font-medium">Horario</th>
                   <th className="px-4 py-3 font-medium text-right">Ventas del Turno</th>
                   <th className="px-4 py-3 font-medium">Desglose por Día (Lima)</th>
-                  <th className="px-4 py-3 font-medium">Yape (Conc. vs Pend.)</th>
+                  <th className="px-4 py-3 font-medium">Cobro confirmado / Pendiente</th>
                   <th className="px-4 py-3 font-medium">Devoluciones</th>
                   <th className="px-4 py-3 font-medium text-right">Esperado Caja</th>
                 </tr>
               </thead>
               <tbody>
-                {conciliacionTurnos.map((t, i) => (
+                {conciliacionTurnos.map((t, i) => {
+                  const td = resumirDineroTurno(t);
+                  return (
                   <tr key={t.turno_id} className={i % 2 === 0 ? 'bg-white' : 'bg-gray-50'}>
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -1195,9 +1452,9 @@ export default function ReportesPage() {
                       <div>Cierre: {t.fecha_cierre ? formatFechaHora(t.fecha_cierre) : 'En curso'}</div>
                     </td>
                     <td className="px-4 py-3 text-right">
-                      <div className="font-bold text-gray-800">{formatSoles(t.total_ventas_turno)}</div>
+                      <div className="font-bold text-gray-800">{formatSoles(td.total_ventas_turno)}</div>
                       <div className="text-xs text-gray-400">
-                        {formatEntero(t.cantidad_ventas_turno)} venta(s) · Efec. {formatSoles(t.efectivo_ventas)}
+                        {formatEntero(t.cantidad_ventas_turno)} venta(s) · Efec. {formatSoles(td.efectivo_ventas)}
                       </div>
                     </td>
                     <td className="px-4 py-3">
@@ -1218,24 +1475,33 @@ export default function ReportesPage() {
                     </td>
                     <td className="px-4 py-3 text-xs">
                       <div className="flex flex-col gap-1">
+                        <span className="font-semibold text-gray-800">
+                          Cobro confirmado: {formatSoles(td.cobro_confirmado)}
+                        </span>
                         <span className="inline-flex w-fit items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 font-medium text-emerald-700">
-                          Conciliado: {formatSoles(t.yape_conciliado)}
+                          Conciliado: {formatSoles(td.yape_conciliado)}
                         </span>
                         <span className="inline-flex w-fit items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-800">
-                          Pendiente de verificar: {formatSoles(t.yape_pendiente)}
+                          Pendiente de verificar: {formatSoles(td.pendiente_verificar)}
                         </span>
                       </div>
                     </td>
                     <td className="px-4 py-3 text-xs text-gray-600">
-                      <div>Efectivo: <span className="font-medium text-red-600">{formatSoles(t.devuelto_efectivo)}</span></div>
-                      <div>Extorno Yape: <span className="font-medium text-indigo-600">{formatSoles(t.devuelto_yape_extorno)}</span></div>
+                      <div>Efectivo: <span className="font-medium text-red-600">{formatSoles(td.devuelto_efectivo)}</span></div>
+                      <div>Extorno Yape: <span className="font-medium text-indigo-600">{formatSoles(td.devuelto_yape_extorno)}</span></div>
                     </td>
                     <td className="px-4 py-3 text-right text-xs">
-                      <div className="font-semibold text-gray-800">Efec.: {formatSoles(t.esperado_efectivo)}</div>
-                      <div className="text-gray-500">Yape: {formatSoles(t.esperado_yape)}</div>
+                      <div className="font-semibold text-gray-800">Efec.: {formatSoles(td.esperado_efectivo)}</div>
+                      <div className="text-gray-500">Yape: {formatSoles(td.esperado_yape)}</div>
+                      {td.pendiente_verificar > 0 && (
+                        <div className="text-[11px] text-amber-700">
+                          Incl. {formatSoles(td.pendiente_verificar)} pend.
+                        </div>
+                      )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1600,7 +1866,7 @@ export default function ReportesPage() {
         ) : stockCargado && stockCritico.length === 0 ? (
           <div className="flex items-center justify-center gap-2 rounded-xl bg-emerald-50 py-6 text-sm font-medium text-emerald-700">
             <CheckCircle className="h-5 w-5" />
-            ✓ Todo el stock está en orden
+            Todo el stock está en orden
           </div>
         ) : (
           <div className="overflow-x-auto">

@@ -65,7 +65,7 @@ export default function App() {
               <Route
                 path="logs-acceso"
                 element={
-                  <PrivateRoute roles={['Administrador']}>
+                  <PrivateRoute roles={['SuperAdmin']}>
                     <LogsAccesoPage />
                   </PrivateRoute>
                 }

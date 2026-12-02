@@ -1,9 +1,10 @@
 const bcrypt = require('bcryptjs');
 const { Op }  = require('sequelize');
 
-const { sequelize, Usuario, LogAcceso }    = require('../models');
+const { sequelize, Usuario } = require('../models');
 const { presentarUsuario, presentarLista } = require('../presenters/usuario.presenter');
-const { validatePassword }                 = require('./auth.controller');
+const { registrarAuditoria } = require('../services/auditoria.service');
+const { validatePassword } = require('./auth.controller');
 
 const ROLES_VALIDOS = ['Administrador', 'Vendedor', 'Almacenero', 'Gerente'];
 
@@ -15,6 +16,13 @@ const whereEmailExacto = (emailNormalizado) =>
 const listar = async (req, res) => {
   try {
     const usuarios = await Usuario.findAll();
+    await registrarAuditoria({
+      accion: 'datos_personales_consulta',
+      entidad: 'Usuario',
+      resultado: 'exito',
+      req,
+      detalle: `registros=${usuarios.length}`,
+    });
     return res.status(200).json(presentarLista(usuarios));
   } catch (err) {
     console.error('Error en listar usuarios:', err);
@@ -78,6 +86,15 @@ const crear = async (req, res) => {
       password_hash,
       rol,
       activo: true,
+    });
+
+    await registrarAuditoria({
+      accion: 'usuario_creado',
+      entidad: 'Usuario',
+      registro_id: String(nuevo.id),
+      resultado: 'exito',
+      req,
+      detalle: `rol_nuevo=${nuevo.rol}`,
     });
 
     return res.status(201).json(presentarUsuario(nuevo));
@@ -168,6 +185,19 @@ const actualizar = async (req, res) => {
         }
       }
 
+      // Registrar solo nombres de campos modificados (nunca valores de email ni contraseñas)
+      const camposCambiados = [];
+      const rolAnterior = usuario.rol;
+      if (nombreNormalizado !== undefined && nombreNormalizado !== usuario.nombre) {
+        camposCambiados.push('nombre');
+      }
+      if (email !== undefined && email !== usuario.email.toLowerCase()) {
+        camposCambiados.push('email');
+      }
+      if (rolCambio) {
+        camposCambiados.push('rol');
+      }
+
       // Actualizar solo los campos que vienen en el body
       if (nombreNormalizado !== undefined) usuario.nombre = nombreNormalizado;
       if (email !== undefined) usuario.email = email;
@@ -183,8 +213,48 @@ const actualizar = async (req, res) => {
 
       await usuario.save({ transaction: t });
 
-      return { status: 200, body: presentarUsuario(usuario) };
+      return {
+        status: 200,
+        body: presentarUsuario(usuario),
+        auditoria: {
+          usuarioId: usuario.id,
+          rolCambio,
+          rolAnterior,
+          rolNuevo: usuario.rol,
+          camposCambiados,
+        },
+      };
     });
+
+    if (resultado.status === 200 && resultado.auditoria) {
+      const { usuarioId, rolCambio, rolAnterior, rolNuevo, camposCambiados } = resultado.auditoria;
+      if (rolCambio) {
+        await registrarAuditoria({
+          accion: 'usuario_rol_cambiado',
+          entidad: 'Usuario',
+          registro_id: String(usuarioId),
+          resultado: 'exito',
+          req,
+          detalle: {
+            campos: camposCambiados.join(',') || 'rol',
+            rol_anterior: rolAnterior,
+            rol_nuevo: rolNuevo,
+            sesion_revocada: true,
+          },
+        });
+      } else {
+        await registrarAuditoria({
+          accion: 'usuario_editado',
+          entidad: 'Usuario',
+          registro_id: String(usuarioId),
+          resultado: 'exito',
+          req,
+          detalle: camposCambiados.length > 0
+            ? `campos=${camposCambiados.join(',')}`
+            : 'campos=sin_cambios',
+        });
+      }
+    }
 
     return res.status(resultado.status).json(resultado.body);
   } catch (err) {
@@ -219,11 +289,33 @@ const cambiarPassword = async (req, res) => {
 
     const passwordValida = await bcrypt.compare(password_actual, usuario.password_hash);
     if (!passwordValida) {
+      await registrarAuditoria({
+        accion: 'cambio_password',
+        entidad: 'Usuario',
+        registro_id: String(usuario.id),
+        resultado: 'fallo',
+        usuario_id: usuario.id,
+        nombre_usuario: usuario.nombre,
+        rol: usuario.rol,
+        req,
+        detalle: 'motivo=password_actual_invalida',
+      });
       return res.status(401).json({ mensaje: 'Contraseña actual incorrecta' });
     }
 
     const mismaPassword = await bcrypt.compare(password_nueva, usuario.password_hash);
     if (mismaPassword) {
+      await registrarAuditoria({
+        accion: 'cambio_password',
+        entidad: 'Usuario',
+        registro_id: String(usuario.id),
+        resultado: 'fallo',
+        usuario_id: usuario.id,
+        nombre_usuario: usuario.nombre,
+        rol: usuario.rol,
+        req,
+        detalle: 'motivo=misma_password',
+      });
       return res.status(400).json({ mensaje: 'La nueva contraseña debe ser diferente a la actual' });
     }
 
@@ -235,13 +327,16 @@ const cambiarPassword = async (req, res) => {
     usuario.sesion_activa = false;
     await usuario.save();
 
-    await LogAcceso.create({
-      usuario_id:     usuario.id,
+    await registrarAuditoria({
+      accion: 'cambio_password',
+      entidad: 'Usuario',
+      registro_id: String(usuario.id),
+      resultado: 'exito',
+      usuario_id: usuario.id,
       nombre_usuario: usuario.nombre,
-      rol:            usuario.rol,
-      tipo:           'Logout',
-      fecha_hora:     new Date(),
-      detalle: 'Sesión cerrada: cambio de contraseña',
+      rol: usuario.rol,
+      req,
+      detalle: 'sesion_revocada=true',
     });
 
     return res.status(200).json({ mensaje: 'Contraseña actualizada correctamente' });
@@ -265,13 +360,13 @@ const forzarCierreSesion = async (req, res) => {
     usuario.sesion_activa = false;
     await usuario.save();
 
-    await LogAcceso.create({
-      usuario_id:     usuario.id,
-      nombre_usuario: usuario.nombre,
-      rol:            usuario.rol,
-      tipo:           'Logout',
-      fecha_hora:     new Date(),
-      detalle: 'Cierre forzado por SuperAdmin',
+    await registrarAuditoria({
+      accion: 'cierre_forzado',
+      entidad: 'Sesion',
+      registro_id: String(usuario.id),
+      resultado: 'exito',
+      req,
+      detalle: 'motivo=cierre_forzado_superadmin',
     });
 
     return res.status(200).json({ mensaje: 'Sesiones cerradas correctamente' });
@@ -321,19 +416,25 @@ const desactivar = async (req, res) => {
       usuario.motivo_sesion_cerrada = null;
       await usuario.save({ transaction: t });
 
-      if (teniaSesionActiva) {
-        await LogAcceso.create({
-          usuario_id:     usuario.id,
-          nombre_usuario: usuario.nombre,
-          rol:            usuario.rol,
-          tipo:           'Logout',
-          fecha_hora:     new Date(),
-          detalle: 'Sesión cerrada: usuario desactivado',
-        }, { transaction: t });
-      }
-
-      return { status: 200, body: { mensaje: 'Usuario desactivado' } };
+      return {
+        status: 200,
+        body: { mensaje: 'Usuario desactivado' },
+        auditoria: { usuarioId: usuario.id, teniaSesionActiva: Boolean(teniaSesionActiva) },
+      };
     });
+
+    if (resultado.status === 200 && resultado.auditoria) {
+      await registrarAuditoria({
+        accion: 'usuario_desactivado',
+        entidad: 'Usuario',
+        registro_id: String(resultado.auditoria.usuarioId),
+        resultado: 'exito',
+        req,
+        detalle: resultado.auditoria.teniaSesionActiva
+          ? 'sesion_revocada=true'
+          : 'sesion_revocada=false',
+      });
+    }
 
     return res.status(resultado.status).json(resultado.body);
   } catch (err) {
@@ -356,6 +457,14 @@ const reactivar = async (req, res) => {
     usuario.intentos_fallidos = 0;
     usuario.bloqueo_hasta = null;
     await usuario.save();
+
+    await registrarAuditoria({
+      accion: 'usuario_reactivado',
+      entidad: 'Usuario',
+      registro_id: String(usuario.id),
+      resultado: 'exito',
+      req,
+    });
 
     return res.status(200).json({ mensaje: 'Usuario reactivado' });
   } catch (err) {

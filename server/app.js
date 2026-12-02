@@ -27,6 +27,14 @@ const cajaRoutes = require('./routes/caja.routes');
 const consultaRoutes = require('./routes/consulta.routes');
 const logAccesoRoutes = require('./routes/logAcceso.routes');
 
+// ─── Middlewares de hardening HTTP ───────────────────────────────────────────
+const {
+  validarBodyJsonObjeto,
+  validarParametrosNumericos,
+  validarQueryEnterosComunes,
+  manejarErroresHttp,
+} = require('./middlewares/validacionHttp.middleware');
+
 const buildCorsOptions = (rawOrigin) => {
   if (!rawOrigin || !rawOrigin.trim()) {
     return {};
@@ -71,9 +79,17 @@ const createApp = (options = {}) => {
   // ─── Middlewares globales ───────────────────────────────────────────────────
   const corsOrigin = options.corsOrigin !== undefined ? options.corsOrigin : process.env.CORS_ORIGIN;
   app.use(cors(buildCorsOptions(corsOrigin)));
-  app.use(express.json());
-  app.use(express.urlencoded({ extended: true }));
+  app.use(express.json({ limit: '1mb', strict: false }));
+  app.use(express.urlencoded({ extended: true, limit: '1mb' }));
   app.use(express.static(path.join(__dirname, 'public')));
+
+  // ─── Hardening HTTP para rutas /api ─────────────────────────────────────────
+  app.use(
+    '/api',
+    validarBodyJsonObjeto,
+    validarQueryEnterosComunes,
+    validarParametrosNumericos
+  );
 
   // ─── Health check real con consulta SQL a PostgreSQL ────────────────────────
   const healthCheck =
@@ -140,6 +156,9 @@ const createApp = (options = {}) => {
       res.json({ status: 'ok', message: 'Minimarket API running' });
     });
   }
+
+  // ─── Manejador global de errores HTTP (debe montarse al final) ──────────────
+  app.use(manejarErroresHttp);
 
   return app;
 };

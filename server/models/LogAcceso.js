@@ -9,31 +9,68 @@ const LogAcceso = sequelize.define('LogAcceso', {
   },
   usuario_id: {
     type: DataTypes.INTEGER,
-    allowNull: false,
+    allowNull: true,
     references: {
       model: 'usuarios',
       key: 'id',
     },
   },
   nombre_usuario: {
-    type: DataTypes.STRING,
-    allowNull: false,
+    type: DataTypes.STRING(255),
+    allowNull: true,
+    defaultValue: 'Sin identificar',
   },
   rol: {
-    type: DataTypes.STRING,
-    allowNull: false,
+    type: DataTypes.STRING(255),
+    allowNull: true,
+    defaultValue: 'Sin identificar',
   },
   tipo: {
-    type: DataTypes.ENUM('Login', 'Logout', 'Otro'),
+    type: DataTypes.STRING(60),
     allowNull: false,
-    defaultValue: 'Login',
+    defaultValue: 'Otro',
+  },
+  accion: {
+    type: DataTypes.STRING(60),
+    allowNull: false,
+    defaultValue: 'otro',
+  },
+  ip: {
+    type: DataTypes.STRING(45),
+    allowNull: true,
+  },
+  entidad: {
+    type: DataTypes.STRING(40),
+    allowNull: true,
+  },
+  registro_id: {
+    type: DataTypes.STRING(64),
+    allowNull: true,
+  },
+  resultado: {
+    type: DataTypes.STRING(20),
+    allowNull: false,
+    defaultValue: 'exito',
+  },
+  categoria_retencion: {
+    type: DataTypes.STRING(30),
+    allowNull: false,
+    defaultValue: 'datos_personales_art46_3',
+  },
+  retener_hasta: {
+    type: DataTypes.DATE,
+    allowNull: true,
   },
   fecha_hora: {
     type: DataTypes.DATE,
     defaultValue: DataTypes.NOW,
   },
   detalle: {
-    type: DataTypes.STRING,
+    type: DataTypes.STRING(255),
+    allowNull: true,
+  },
+  detalle_tecnico: {
+    type: DataTypes.STRING(255),
     allowNull: true,
   },
 }, {
