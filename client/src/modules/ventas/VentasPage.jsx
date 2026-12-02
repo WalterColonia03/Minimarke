@@ -11,39 +11,25 @@ import { useConfiguracion } from '../../hooks/useConfiguracion';
 import api from '../../utils/axios';
 import { generarComprobantePDF, construirNumeroComprobante } from '../../utils/comprobante';
 import { calcularMontosCaja } from '../../utils/caja';
+import { aCentavos, desdeCentavos, sanitizarMonto, handlePasteMonto } from '../../utils/format';
 
 const ITEMS_PER_PAGE = 25;
-const MONTO_RECIBIDO_MAX = 999999.99;
+const MONTO_RECIBIDO_MAX_CENTAVOS = 99999999; // S/ 999,999.99
 
-// Deja solo dígitos y un único punto decimal (bloquea "e", "+", "-", letras, etc.)
-// y limita a 6 dígitos enteros + 2 decimales, para blindar el input desde el origen.
-function sanitizarMontoRecibido(valor) {
-  let limpio = String(valor).replace(/[^0-9.]/g, '');
-
-  const primerPunto = limpio.indexOf('.');
-  if (primerPunto !== -1) {
-    limpio = limpio.slice(0, primerPunto + 1) + limpio.slice(primerPunto + 1).replace(/\./g, '');
-  }
-
-  let [entero, decimal] = limpio.split('.');
-  entero = (entero || '').slice(0, 6);
-  if (decimal !== undefined) {
-    decimal = decimal.slice(0, 2);
-    limpio = `${entero}.${decimal}`;
-  } else {
-    limpio = entero;
-  }
-
-  return limpio;
+// Convierte el string del input a centavos enteros acotados a [0, MONTO_RECIBIDO_MAX_CENTAVOS],
+// evitando residuos binarios IEEE-754 (p. ej. 3 × 1.10 = 330 centavos exactos).
+function parsearMontoRecibidoCentavos(valor) {
+  if (!valor || typeof valor !== 'string') return 0;
+  const centavos = aCentavos(valor);
+  if (!Number.isFinite(centavos) || centavos < 0) return 0;
+  return Math.min(centavos, MONTO_RECIBIDO_MAX_CENTAVOS);
 }
 
-// Convierte el string del input a un número acotado a [0, MONTO_RECIBIDO_MAX],
-// para que ningún cálculo (vuelto, envío al backend) pueda arrastrar un valor
-// absurdo o en notación científica.
-function parsearMontoRecibido(valor) {
-  const num = parseFloat(valor);
-  if (!Number.isFinite(num) || num < 0) return 0;
-  return Math.min(num, MONTO_RECIBIDO_MAX);
+function generarIdempotencyKey() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `ven-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
 function ModalComprobante({ venta, empresa, pdfError, onCerrar, onDescargarPDF }) {
@@ -193,6 +179,11 @@ export default function VentasPage() {
   const inputCodigoRef = useRef(null);
   const buscarRef = useRef(null);
   const enviandoVentaRef = useRef(false);
+  const idempotencyKeyRef = useRef(null);
+  const dniReqSeqRef = useRef(0);
+  const dniAbortRef = useRef(null);
+  const rucReqSeqRef = useRef(0);
+  const rucAbortRef = useRef(null);
 
   const [buscandoDni, setBuscandoDni] = useState(false);
   const [buscandoRuc, setBuscandoRuc] = useState(false);
@@ -242,6 +233,33 @@ export default function VentasPage() {
   useEffect(() => { cargarProductos(); }, [stockVersion]);
   useEffect(() => { cargarTurno(); }, [esSoloLectura]);
 
+  // Reinicia la clave de idempotencia cada vez que cambia la intención de cobro
+  // (carrito, pago o datos de comprobante); en reintentos de red sin cambios se
+  // conserva el mismo UUID para evitar duplicar la venta (CHG-07).
+  useEffect(() => {
+    idempotencyKeyRef.current = null;
+  }, [carrito, metodoPago, montoRecibido, tipoComprobante, clienteDni, clienteRuc, nroAutorizacion]);
+
+  // Cancela consultas DNI/RUC en vuelo al desmontar la pantalla.
+  useEffect(() => () => {
+    dniAbortRef.current?.abort();
+    rucAbortRef.current?.abort();
+  }, []);
+
+  const cancelarConsultaDni = () => {
+    dniReqSeqRef.current += 1;
+    dniAbortRef.current?.abort();
+    dniAbortRef.current = null;
+    setBuscandoDni(false);
+  };
+
+  const cancelarConsultaRuc = () => {
+    rucReqSeqRef.current += 1;
+    rucAbortRef.current?.abort();
+    rucAbortRef.current = null;
+    setBuscandoRuc(false);
+  };
+
   // Mantiene buscarRef siempre actualizado para usarlo desde el scanner sin closures stale
   useEffect(() => { buscarRef.current = buscarPorCodigo; });
 
@@ -273,8 +291,24 @@ export default function VentasPage() {
       if (data.activo === false) {
         setError('El producto está desactivado');
       } else {
-        agregarAlCarrito(data);
-        setCodigoBarras('');
+        const disponible = stockVendible(data);
+        if (disponible <= 0) {
+          setError(
+            data.stock > 0
+              ? `"${data.nombre}" no tiene unidades vigentes disponibles (stock vencido).`
+              : `"${data.nombre}" no tiene stock disponible.`
+          );
+          setCodigoBarras('');
+        } else {
+          const enCarrito = carrito.find((item) => item.id === data.id);
+          if (enCarrito && enCarrito.cantidad >= disponible) {
+            setError(`No hay más stock vigente disponible para "${data.nombre}" (máximo ${disponible}).`);
+            setCodigoBarras('');
+          } else {
+            agregarAlCarrito(data);
+            setCodigoBarras('');
+          }
+        }
         inputCodigoRef.current?.focus();
       }
     } catch (err) {
@@ -370,15 +404,23 @@ export default function VentasPage() {
 
   // Agrega 1 unidad del producto (click rápido en la tarjeta o escaneo de
   // código de barras). Si el producto ya está en el carrito, solo incrementa
-  // la cantidad de esa fila.
+  // la cantidad de esa fila. Nunca agrega productos sin stock vigente (H-VEN-06).
   const agregarAlCarrito = (producto) => {
+    const max = stockVendible(producto);
+    if (max <= 0) {
+      setError(
+        producto.stock > 0
+          ? `"${producto.nombre}" no tiene unidades vigentes disponibles (stock vencido).`
+          : `"${producto.nombre}" no tiene stock disponible.`
+      );
+      return;
+    }
     setCarrito((prev) => {
       const existente = prev.find((item) => item.id === producto.id);
       if (existente) {
-        const max = stockVendible(producto);
         return prev.map((item) =>
           item.id === producto.id
-            ? { ...item, cantidad: Math.min(item.cantidad + 1, max || item.cantidad) }
+            ? { ...item, cantidad: Math.min(item.cantidad + 1, max) }
             : item
         );
       }
@@ -388,11 +430,18 @@ export default function VentasPage() {
 
   const cambiarCantidad = (id, nuevaCantidad) => {
     const prod = productos.find((p) => p.id === id);
+    const itemActual = carrito.find((i) => i.id === id);
+    const stockActual = prod ? stockVendible(prod) : stockVendible(itemActual);
+    if (stockActual <= 0) {
+      if (itemActual) {
+        setError(`"${itemActual.nombre}" no tiene stock vigente disponible.`);
+      }
+      return;
+    }
     setCarrito((prev) =>
       prev.map((item) => {
         if (item.id !== id) return item;
-        const max = (prod ? stockVendible(prod) : null) || 99;
-        return { ...item, cantidad: Math.max(1, Math.min(nuevaCantidad, max)) };
+        return { ...item, cantidad: Math.max(1, Math.min(nuevaCantidad, stockActual)) };
       })
     );
   };
@@ -401,8 +450,18 @@ export default function VentasPage() {
     setCarrito((prev) => prev.filter((item) => item.id !== id));
   };
 
-  const total = carrito.reduce((sum, item) => sum + item.precio * item.cantidad, 0);
-  const vuelto = montoRecibido ? parsearMontoRecibido(montoRecibido) - total : 0;
+  // Totales y vuelto en centavos enteros exactos (H-VEN-20):
+  // 3 × 1.10 = 330 centavos; 3.29 = 329 < 330 (rechazado); 3.30 = 330 (vuelto 0.00).
+  const totalCentavos = carrito.reduce(
+    (sum, item) => sum + aCentavos(item.precio) * item.cantidad,
+    0
+  );
+  const total = desdeCentavos(totalCentavos);
+  const tieneMontoRecibido = montoRecibido.trim() !== '' && montoRecibido !== '.';
+  const recibidoCentavos = tieneMontoRecibido ? parsearMontoRecibidoCentavos(montoRecibido) : 0;
+  const diffCentavos = tieneMontoRecibido ? recibidoCentavos - totalCentavos : 0;
+  const vueltoCentavos = diffCentavos > 0 ? diffCentavos : 0;
+  const faltanteCentavos = tieneMontoRecibido && diffCentavos < 0 ? Math.abs(diffCentavos) : 0;
 
   // Efectivo disponible ahora mismo en el turno (apertura + movimientos en
   // efectivo) — solo una guía de UX, igual que turnoActivo: el backend
@@ -413,8 +472,12 @@ export default function VentasPage() {
   };
 
   const efectivoDisponible = metodoPago === 'Efectivo' ? efectivoDisponibleTurno() : null;
+  const efectivoDisponibleCentavos = efectivoDisponible != null ? aCentavos(efectivoDisponible) : null;
   const vueltoInsuficiente =
-    metodoPago === 'Efectivo' && vuelto > 0 && efectivoDisponible != null && efectivoDisponible < vuelto;
+    metodoPago === 'Efectivo' &&
+    vueltoCentavos > 0 &&
+    efectivoDisponibleCentavos != null &&
+    efectivoDisponibleCentavos < vueltoCentavos;
 
   const datosClienteValidos = () => {
     if (tipoComprobante === 'BoletaSimple') return true;
@@ -431,12 +494,15 @@ export default function VentasPage() {
   const puedeVender =
     !sinTurno &&
     carrito.length > 0 &&
-    (metodoPago !== 'Efectivo' || (montoRecibido && parsearMontoRecibido(montoRecibido) >= total)) &&
+    (metodoPago !== 'Efectivo' || (tieneMontoRecibido && recibidoCentavos >= totalCentavos)) &&
     !vueltoInsuficiente &&
     (metodoPago !== 'Yape' || yapeVerificado) &&
     datosClienteValidos();
 
   const resetear = () => {
+    cancelarConsultaDni();
+    cancelarConsultaRuc();
+    idempotencyKeyRef.current = null;
     setCarrito([]);
     if (carritoStorageKey) localStorage.removeItem(carritoStorageKey);
     setMontoRecibido('');
@@ -467,60 +533,69 @@ export default function VentasPage() {
 
   const buscarDni = async () => {
     if (clienteDni.length !== 8) return;
-    // Ya validado con éxito: no volver a gastar una consulta si no cambió el
-    // valor (dniValidado se resetea a false apenas se edita el campo).
     if (dniValidado) return;
-    // Ese DNI puntual ya salió "no encontrado" — no reintentar hasta que
-    // cambie el valor. Se sigue mostrando el mismo mensaje para que el clic
-    // no se sienta como si no hiciera nada.
     if (clienteDni === dniNoEncontrado) {
       setError('No se encontró información para ese DNI');
       return;
     }
+    const dniConsultado = clienteDni;
+    dniAbortRef.current?.abort();
+    const controller = new AbortController();
+    dniAbortRef.current = controller;
+    const reqSeq = ++dniReqSeqRef.current;
+
     setBuscandoDni(true);
     setClienteNombreNoCoincide(false);
     setError('');
     try {
-      const { data } = await api.get(`/consulta/dni/${clienteDni}`);
+      const { data } = await api.get(`/consulta/dni/${dniConsultado}`, { signal: controller.signal });
+      if (reqSeq !== dniReqSeqRef.current) return;
       setNombreDni(data.nombre_completo);
       setDniValidado(true);
-      // Solo lectura: el cliente recién se crea si la venta se concreta
-      // (server/controllers/venta.controller.js). Esto solo es para avisar
-      // si el DNI ya estaba registrado con otro nombre (posible error de
-      // digitación), sin crear nada todavía.
       try {
-        const { data: cliente } = await api.get(`/clientes/dni/${clienteDni}`);
+        const { data: cliente } = await api.get(`/clientes/dni/${dniConsultado}`, { signal: controller.signal });
+        if (reqSeq !== dniReqSeqRef.current) return;
         setClienteNombreNoCoincide(
           cliente.existe && cliente.nombre.trim().toLowerCase() !== data.nombre_completo.trim().toLowerCase()
         );
-      } catch {
+      } catch (errCliente) {
+        if (reqSeq !== dniReqSeqRef.current) return;
+        if (errCliente?.code === 'ERR_CANCELED' || errCliente?.name === 'CanceledError' || errCliente?.name === 'AbortError') return;
         setClienteNombreNoCoincide(false);
       }
     } catch (err) {
+      if (reqSeq !== dniReqSeqRef.current) return;
+      if (err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError' || err?.name === 'AbortError') return;
       setNombreDni('');
-      setError(err.response?.data?.mensaje || 'No se encontró información para ese DNI');
-      // Solo se marca como "no encontrado" (bloquea reintentos del mismo
-      // valor) cuando RENIEC respondió con certeza que el DNI no existe
-      // (404). Un error de servicio (502/503/500 — caído, sin cuota, sin
-      // configurar) no se guarda acá: ese sí debe poder reintentarse.
-      if (err.response?.status === 404) {
-        setDniNoEncontrado(clienteDni);
+      const status = err.response?.status;
+      if (status === 404) {
+        setError(err.response?.data?.mensaje || 'No se encontró información para ese DNI');
+        setDniNoEncontrado(dniConsultado);
+      } else if (status === 400) {
+        setError(err.response?.data?.mensaje || 'El DNI ingresado no es válido');
+      } else {
+        setError(err.response?.data?.mensaje || 'El servicio de consulta RENIEC no está disponible en este momento. Intenta nuevamente.');
       }
     } finally {
-      setBuscandoDni(false);
+      if (reqSeq === dniReqSeqRef.current) {
+        setBuscandoDni(false);
+      }
     }
   };
 
   const buscarRuc = async (rucValue) => {
     const ruc = rucValue ?? clienteRuc;
     if (ruc.length !== 11) return;
-    // Mismo criterio que buscarDni: ya validado, o ya se sabe que este RUC
-    // puntual no sirve — no gastar otra consulta contra la API externa.
     if (rucValidado && ruc === clienteRuc) return;
     if (ruc === rucNoEncontrado) {
       setError('No se encontró información para ese RUC en SUNAT');
       return;
     }
+    rucAbortRef.current?.abort();
+    const controller = new AbortController();
+    rucAbortRef.current = controller;
+    const reqSeq = ++rucReqSeqRef.current;
+
     setBuscandoRuc(true);
     setRucValidado(false);
     setRucInfo(null);
@@ -528,11 +603,9 @@ export default function VentasPage() {
     setClienteDireccion('');
     setError('');
     try {
-      const { data } = await api.get(`/consulta/ruc/${ruc}`);
+      const { data } = await api.get(`/consulta/ruc/${ruc}`, { signal: controller.signal });
+      if (reqSeq !== rucReqSeqRef.current) return;
 
-      // "Dado de baja" / "no habido" son respuestas definitivas de SUNAT
-      // para este RUC (no un fallo del servicio) — se marcan igual que un
-      // "no encontrado" para no reintentar el mismo valor sin necesidad.
       if (data.estado && data.estado.toUpperCase() !== 'ACTIVO') {
         setError(`RUC dado de baja en SUNAT (estado: ${data.estado})`);
         setRucNoEncontrado(ruc);
@@ -549,25 +622,25 @@ export default function VentasPage() {
       setRucValidado(true);
       setRucInfo({ razon_social: data.razon_social, condicion: data.condicion, estado: data.estado });
     } catch (err) {
-      setError(err.response?.data?.mensaje || 'No se encontró información para ese RUC en SUNAT');
-      // Igual que en buscarDni: solo se bloquea el reintento cuando SUNAT
-      // confirmó que el RUC no existe (404) — un error de servicio se puede
-      // reintentar siempre.
-      if (err.response?.status === 404) {
+      if (reqSeq !== rucReqSeqRef.current) return;
+      if (err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError' || err?.name === 'AbortError') return;
+      const status = err.response?.status;
+      if (status === 404) {
+        setError(err.response?.data?.mensaje || 'No se encontró información para ese RUC en SUNAT');
         setRucNoEncontrado(ruc);
+      } else if (status === 400) {
+        setError(err.response?.data?.mensaje || 'El RUC ingresado no es válido');
+      } else {
+        setError(err.response?.data?.mensaje || 'El servicio de consulta SUNAT no está disponible en este momento. Intenta nuevamente.');
       }
     } finally {
-      setBuscandoRuc(false);
+      if (reqSeq === rucReqSeqRef.current) {
+        setBuscandoRuc(false);
+      }
     }
   };
 
   const realizarVenta = async () => {
-    // Guardia síncrona (no basta con el `disabled={loading}` del botón):
-    // dos clics en el mismo tick antes del re-render podían colarse los dos
-    // y registrar la misma venta dos veces. Envuelve toda la función en un
-    // try/finally externo para liberar el ref en cualquier salida temprana
-    // (turno cerrado, vuelto insuficiente, datos de cliente inválidos, sin
-    // stock), no solo al final del caso feliz.
     if (enviandoVentaRef.current) return;
     enviandoVentaRef.current = true;
 
@@ -576,6 +649,11 @@ export default function VentasPage() {
 
       if (sinTurno) {
         setError('No puedes realizar ventas porque no tienes un turno de caja abierto. Abre un turno para continuar.');
+        return;
+      }
+
+      if (metodoPago === 'Efectivo' && (!tieneMontoRecibido || recibidoCentavos < totalCentavos)) {
+        setError('Monto recibido insuficiente');
         return;
       }
 
@@ -594,7 +672,13 @@ export default function VentasPage() {
             setError('No se pudo registrar el cliente con ese DNI. Vuelve a consultar el DNI antes de continuar.');
           }
         } else if (tipoComprobante === 'Factura') {
-          setError('El RUC debe tener 11 dígitos');
+          if (!/^\d{11}$/.test(clienteRuc)) {
+            setError('El RUC debe tener exactamente 11 dígitos');
+          } else if (!rucValidado) {
+            setError('Debes verificar el RUC con SUNAT antes de continuar');
+          } else {
+            setError('No se pudo validar el RUC con SUNAT. Vuelve a consultarlo antes de continuar.');
+          }
         }
         return;
       }
@@ -613,9 +697,14 @@ export default function VentasPage() {
       setLoading(true);
 
       try {
+        if (!idempotencyKeyRef.current) {
+          idempotencyKeyRef.current = generarIdempotencyKey();
+        }
+        const idempotencyKey = idempotencyKeyRef.current;
+
         const body = {
           metodo_pago: metodoPago,
-          monto_recibido: metodoPago === 'Efectivo' ? parsearMontoRecibido(montoRecibido) : null,
+          monto_recibido: metodoPago === 'Efectivo' ? desdeCentavos(recibidoCentavos) : null,
           yape_verificado: metodoPago === 'Yape' ? yapeVerificado : false,
           referencia_pago: metodoPago === 'Yape' ? (nroAutorizacion || null) : null,
           items: carrito.map((item) => ({
@@ -625,17 +714,18 @@ export default function VentasPage() {
           tipo_comprobante: tipoComprobante === 'Factura' ? 'Factura' : 'Boleta',
           cliente_dni: tipoComprobante === 'BoletaDNI' ? clienteDni : null,
           cliente_nombre: tipoComprobante === 'BoletaDNI' ? nombreDni : null,
-          // razón social y dirección ya no se envían: el servidor las toma
-          // directo de su propia consulta a SUNAT (venta.controller.js), no
-          // de estos campos (que en el frontend son de solo lectura).
           cliente_ruc: tipoComprobante === 'Factura' ? clienteRuc : null,
         };
 
-        const { data } = await api.post('/ventas', body);
+        const { data } = await api.post('/ventas', body, {
+          headers: { 'Idempotency-Key': idempotencyKey },
+        });
+        idempotencyKeyRef.current = null;
         setVentaExitosa(data);
         setModalComprobante(true);
         generarYDescargarComprobante(data);
         cargarProductos();
+        cargarTurno();
         notificarCambioStock();
       } catch (err) {
         if (!err.response) {
@@ -785,7 +875,7 @@ export default function VentasPage() {
                       </div>
                     </td>
                     <td className="px-4 py-3 font-medium text-gray-800">
-                      S/. {(item.precio * item.cantidad).toFixed(2)}
+                      S/. {desdeCentavos(aCentavos(item.precio) * item.cantidad).toFixed(2)}
                     </td>
                     <td className="px-4 py-3">
                       <button
@@ -973,7 +1063,12 @@ export default function VentasPage() {
                 <label className="mb-1 block text-sm font-medium text-gray-700">Tipo de comprobante</label>
                 <select
                   value={tipoComprobante}
-                  onChange={(e) => setTipoComprobante(e.target.value)}
+                  onChange={(e) => {
+                    cancelarConsultaDni();
+                    cancelarConsultaRuc();
+                    setTipoComprobante(e.target.value);
+                    setError('');
+                  }}
                   className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                 >
                   <option value="BoletaSimple">Boleta Simple</option>
@@ -989,7 +1084,13 @@ export default function VentasPage() {
                     <input
                       type="text"
                       value={clienteDni}
-                      onChange={(e) => { setClienteDni(e.target.value.replace(/\D/g, '').slice(0, 8)); setNombreDni(''); setDniValidado(false); }}
+                      onChange={(e) => {
+                        cancelarConsultaDni();
+                        setClienteDni(e.target.value.replace(/\D/g, '').slice(0, 8));
+                        setNombreDni('');
+                        setDniValidado(false);
+                        setClienteNombreNoCoincide(false);
+                      }}
                       onKeyDown={(e) => e.key === 'Enter' && buscarDni()}
                       placeholder="12345678"
                       maxLength={8}
@@ -1028,10 +1129,13 @@ export default function VentasPage() {
                         type="text"
                         value={clienteRuc}
                         onChange={(e) => {
+                          cancelarConsultaRuc();
                           const val = e.target.value.replace(/\D/g, '').slice(0, 11);
                           setClienteRuc(val);
                           setRucValidado(false);
                           setRucInfo(null);
+                          setClienteRazonSocial('');
+                          setClienteDireccion('');
                         }}
                         onKeyDown={(e) => e.key === 'Enter' && buscarRuc()}
                         placeholder="20123456789"
@@ -1187,29 +1291,25 @@ export default function VentasPage() {
                       type="text"
                       inputMode="decimal"
                       value={montoRecibido}
-                      onChange={(e) => setMontoRecibido(sanitizarMontoRecibido(e.target.value))}
+                      onChange={(e) => setMontoRecibido(sanitizarMonto(e.target.value))}
                       onKeyDown={(e) => {
                         if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
                       }}
-                      onPaste={(e) => {
-                        e.preventDefault();
-                        const texto = e.clipboardData.getData('text');
-                        setMontoRecibido((prev) => sanitizarMontoRecibido(prev + texto));
-                      }}
+                      onPaste={(e) => handlePasteMonto(e, montoRecibido, setMontoRecibido)}
                       placeholder="Monto recibido"
                       className="w-full rounded-lg border border-gray-200 px-4 py-2 pl-10 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                     />
                   </div>
                   <div className="flex items-center justify-between text-sm">
-                    {vuelto >= 0 ? (
+                    {faltanteCentavos > 0 ? (
                       <>
-                        <span className="text-gray-500">Vuelto</span>
-                        <span className="font-medium text-green-600">S/. {vuelto.toFixed(2)}</span>
+                        <span className="font-medium text-red-500">Faltan</span>
+                        <span className="font-bold text-red-500">S/. {desdeCentavos(faltanteCentavos).toFixed(2)}</span>
                       </>
                     ) : (
                       <>
-                        <span className="font-medium text-red-500">Faltan</span>
-                        <span className="font-bold text-red-500">S/. {Math.abs(vuelto).toFixed(2)}</span>
+                        <span className="text-gray-500">Vuelto</span>
+                        <span className="font-medium text-green-600">S/. {desdeCentavos(vueltoCentavos).toFixed(2)}</span>
                       </>
                     )}
                   </div>

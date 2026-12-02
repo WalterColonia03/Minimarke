@@ -92,11 +92,11 @@ export default function MainLayout() {
     setSaliendo(true);
     try {
       // Solo estos roles pueden tener un turno de caja abierto ("Mi Caja" en
-      // NAV_ITEMS) — para el resto no tiene sentido ni consultar. Es solo un
-      // recordatorio (no bloquea el cierre de sesión): si el cajero se
-      // olvidó de cerrar su turno, es mejor avisarle acá que dejarlo abierto
-      // sin que nadie se dé cuenta hasta el siguiente arqueo.
-      if (['Vendedor', 'Administrador'].includes(usuario?.rol)) {
+      // NAV_ITEMS, incluyendo SuperAdmin vía herencia rolSatisface) — para el
+      // resto no tiene sentido consultar. Es solo un recordatorio (no bloquea
+      // el cierre de sesión): si el usuario olvidó cerrar su turno, es mejor
+      // avisarle acá que dejarlo abierto sin que nadie se dé cuenta.
+      if (rolSatisface(usuario?.rol, ['Vendedor', 'Administrador'])) {
         try {
           const { data: turno } = await api.get('/caja/activo');
           if (turno) {
@@ -200,11 +200,17 @@ export default function MainLayout() {
         mensaje="Todavía no cerraste tu turno en Mi Caja. ¿Seguro que quieres cerrar sesión sin cerrarlo?"
         colorConfirmar="#6366f1"
         onCancelar={() => setAvisoTurnoAbierto(false)}
-        onConfirmar={() => {
+        onConfirmar={async () => {
           if (saliendoRef.current) return;
           saliendoRef.current = true;
+          setSaliendo(true);
           setAvisoTurnoAbierto(false);
-          cerrarSesionYSalir();
+          try {
+            await cerrarSesionYSalir();
+          } finally {
+            saliendoRef.current = false;
+            setSaliendo(false);
+          }
         }}
       />
     </div>

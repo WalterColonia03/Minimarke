@@ -1,29 +1,10 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   DollarSign, Clock, TrendingUp, TrendingDown, Plus, X, CheckCircle, AlertCircle, Loader
 } from 'lucide-react';
 import api from '../../utils/axios';
-import { sanitizarMonto } from '../../utils/format';
+import { propsMonto } from '../../utils/format';
 import { calcularMontosCaja } from '../../utils/caja';
-
-// Props comunes para los 4 inputs de dinero del módulo: bloquean "e"/"+"/"-"
-// y sanean lo pegado, igual que en Ventas/Productos.
-function propsMonto(value, setValue) {
-  return {
-    type: 'text',
-    inputMode: 'decimal',
-    value,
-    onChange: (e) => setValue(sanitizarMonto(e.target.value)),
-    onKeyDown: (e) => {
-      if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
-    },
-    onPaste: (e) => {
-      e.preventDefault();
-      const texto = e.clipboardData.getData('text');
-      setValue(sanitizarMonto(value + texto));
-    },
-  };
-}
 
 const fmt = (n) =>
   n == null ? '—' : `S/ ${parseFloat(n).toFixed(2)}`;
@@ -62,6 +43,8 @@ export default function CajaPage() {
   const [observaciones, setObservaciones]     = useState('');
 
   const [enviando, setEnviando] = useState(false);
+  const enviandoAbrirRef = useRef(false);
+  const enviandoCerrarRef = useRef(false);
 
   const cargarTurno = useCallback(async () => {
     try {
@@ -79,12 +62,14 @@ export default function CajaPage() {
   // ─── Abrir turno ────────────────────────────────────────────────────────────
   const handleAbrir = async (e) => {
     e.preventDefault();
+    if (enviandoAbrirRef.current) return;
     setError('');
     const monto = parseFloat(montoApertura);
     if (!Number.isFinite(monto) || monto < MONTO_MINIMO_APERTURA_CAJA) {
       setError(`El monto mínimo de apertura es S/ ${MONTO_MINIMO_APERTURA_CAJA.toFixed(2)}.`);
       return;
     }
+    enviandoAbrirRef.current = true;
     setEnviando(true);
     try {
       const { data } = await api.post('/caja/abrir', { monto_apertura: monto });
@@ -94,6 +79,7 @@ export default function CajaPage() {
     } catch (err) {
       setError(err.response?.data?.mensaje || 'Error al abrir turno');
     } finally {
+      enviandoAbrirRef.current = false;
       setEnviando(false);
     }
   };
@@ -101,12 +87,20 @@ export default function CajaPage() {
   // ─── Cerrar turno ───────────────────────────────────────────────────────────
   const handleCerrar = async (e) => {
     e.preventDefault();
-    setEnviando(true);
+    if (enviandoCerrarRef.current) return;
     setError('');
+    const efectivoNum = parseFloat(contadoEfectivo);
+    const yapeNum = parseFloat(contadoYape || '0');
+    if (!Number.isFinite(efectivoNum) || efectivoNum < 0 || !Number.isFinite(yapeNum) || yapeNum < 0) {
+      setError('Los montos contados deben ser números válidos mayores o iguales a 0.');
+      return;
+    }
+    enviandoCerrarRef.current = true;
+    setEnviando(true);
     try {
       const { data } = await api.post('/caja/cerrar', {
-        monto_contado_efectivo: parseFloat(contadoEfectivo),
-        monto_contado_yape:     parseFloat(contadoYape || 0),
+        monto_contado_efectivo: efectivoNum,
+        monto_contado_yape:     yapeNum,
         observaciones,
       });
       setTurno(data);
@@ -117,6 +111,7 @@ export default function CajaPage() {
     } catch (err) {
       setError(err.response?.data?.mensaje || 'Error al cerrar turno');
     } finally {
+      enviandoCerrarRef.current = false;
       setEnviando(false);
     }
   };

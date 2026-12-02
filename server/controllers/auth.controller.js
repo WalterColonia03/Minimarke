@@ -5,23 +5,41 @@ const { Op } = require('sequelize');
 const { sequelize, Usuario, LogAcceso } = require('../models');
 const { presentarLogin, presentarUsuario } = require('../presenters/auth.presenter');
 const { enviarCorreo } = require('../services/mail.service');
+const { getJwtSecret } = require('../middlewares/auth.middleware');
 
-const JWT_SECRET     = process.env.JWT_SECRET;
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
 
 const INTENTOS_MAX     = 5;
 const BLOQUEO_MINUTOS  = 15;
 
+// Igualdad exacta insensible a mayúsculas sin comodines SQL (% o _) de Op.iLike.
+const whereEmailExacto = (emailNormalizado) =>
+  sequelize.where(sequelize.fn('LOWER', sequelize.col('email')), emailNormalizado);
+
 const login = async (req, res) => {
   try {
-    const { password } = req.body;
-    const email = req.body.email?.trim();
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const { email: rawEmail, password } = body;
 
-    // Búsqueda insensible a mayúsculas/minúsculas: si la cuenta se creó como
-    // "Marlon@Gmail.com", debe poder loguearse igual con "marlon@gmail.com".
-    const usuario = email
-      ? await Usuario.findOne({ where: { email: { [Op.iLike]: email }, activo: true } })
-      : null;
+    if (typeof rawEmail !== 'string' || !rawEmail.trim()) {
+      return res.status(400).json({ mensaje: 'El correo electrónico es requerido' });
+    }
+    if (typeof password !== 'string' || password.length === 0) {
+      return res.status(400).json({ mensaje: 'La contraseña es requerida' });
+    }
+
+    const email = rawEmail.trim().toLowerCase();
+
+    // Búsqueda exacta insensible a mayúsculas/minúsculas sin comodines SQL:
+    // "Marlon@Gmail.com" coincide con "marlon@gmail.com", pero "%" o "_" no hacen match.
+    const usuario = await Usuario.findOne({
+      where: {
+        [Op.and]: [
+          whereEmailExacto(email),
+          { activo: true },
+        ],
+      },
+    });
     if (!usuario) {
       return res.status(401).json({ mensaje: 'Credenciales incorrectas' });
     }
@@ -88,7 +106,7 @@ const login = async (req, res) => {
 
     const token = jwt.sign(
       { id: usuario.id, rol: usuario.rol, sv: usuario.session_version },
-      JWT_SECRET,
+      getJwtSecret(),
       { expiresIn: JWT_EXPIRES_IN }
     );
 
@@ -102,16 +120,16 @@ const login = async (req, res) => {
 const logout = async (req, res) => {
   try {
     // Bajo lock + idempotente: si el cajero le da varios clics seguidos a
-    // "Cerrar sesión" (o el request se reintenta por red lenta), cada clic
-    // dispara su propio POST /auth/logout con el mismo token todavía válido
-    // — sin esto, cada uno creaba su propio LogAcceso "Logout" aunque la
-    // sesión ya estuviera cerrada por el primero. Ahora solo el que
-    // encuentra sesion_activa=true (el primero en tomar el lock) registra
-    // el cierre; los demás no hacen nada.
+    // "Cerrar sesión" (o el request se reintenta por red lenta), solo el
+    // primero que encuentra sesion_activa=true incrementa session_version
+    // (invalidando inmediatamente cualquier copia del JWT previo, H-AUT-01),
+    // marca sesion_activa=false y registra el LogAcceso "Logout".
     await sequelize.transaction(async (t) => {
       const usuario = await Usuario.findByPk(req.usuario.id, { transaction: t, lock: t.LOCK.UPDATE });
       if (usuario && usuario.sesion_activa) {
         usuario.sesion_activa = false;
+        usuario.session_version = (usuario.session_version || 0) + 1;
+        usuario.motivo_sesion_cerrada = null;
         await usuario.save({ transaction: t });
 
         await LogAcceso.create({
@@ -149,6 +167,7 @@ const me = async (req, res) => {
 // ─── Reset de contraseña ─────────────────────────────────────────────────────
 
 const validatePassword = (password) => {
+  if (typeof password !== 'string') return 'Debe ser un texto válido';
   if (password.length < 7) return 'Debe tener al menos 7 caracteres';
   if (!/[A-Z]/.test(password)) return 'Debe contener una mayúscula';
   if (!/[a-z]/.test(password)) return 'Debe contener una minúscula';
@@ -164,11 +183,23 @@ const MSG_FORGOT_PASSWORD = 'Si el correo está registrado, se envió un código
 
 const forgotPassword = async (req, res) => {
   try {
-    const email = req.body.email?.trim();
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const rawEmail = body.email;
 
-    const usuario = email
-      ? await Usuario.findOne({ where: { email: { [Op.iLike]: email }, activo: true } })
-      : null;
+    if (typeof rawEmail !== 'string' || !rawEmail.trim()) {
+      return res.status(400).json({ mensaje: 'El correo electrónico es requerido' });
+    }
+
+    const email = rawEmail.trim().toLowerCase();
+
+    const usuario = await Usuario.findOne({
+      where: {
+        [Op.and]: [
+          whereEmailExacto(email),
+          { activo: true },
+        ],
+      },
+    });
     if (!usuario) {
       return res.status(200).json({ mensaje: MSG_FORGOT_PASSWORD });
     }
@@ -218,11 +249,19 @@ const forgotPassword = async (req, res) => {
 
 const resetPassword = async (req, res) => {
   try {
-    const email = req.body.email?.trim();
-    const { codigo, password_nueva } = req.body;
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const { email: rawEmail, codigo, password_nueva } = body;
 
-    if (!/^\d{4}$/.test(codigo)) {
+    if (typeof rawEmail !== 'string' || !rawEmail.trim()) {
+      return res.status(400).json({ mensaje: 'El correo electrónico es requerido' });
+    }
+
+    if (typeof codigo !== 'string' || !/^\d{4}$/.test(codigo)) {
       return res.status(400).json({ mensaje: 'El código debe tener exactamente 4 dígitos' });
+    }
+
+    if (typeof password_nueva !== 'string') {
+      return res.status(400).json({ mensaje: 'La nueva contraseña es requerida' });
     }
 
     const passwordError = validatePassword(password_nueva);
@@ -230,10 +269,23 @@ const resetPassword = async (req, res) => {
       return res.status(400).json({ mensaje: `Contraseña inválida: ${passwordError}` });
     }
 
-    const usuario = email
-      ? await Usuario.findOne({ where: { email: { [Op.iLike]: email }, activo: true } })
-      : null;
+    const email = rawEmail.trim().toLowerCase();
+
+    const usuario = await Usuario.findOne({
+      where: {
+        [Op.and]: [
+          whereEmailExacto(email),
+          { activo: true },
+        ],
+      },
+    });
     if (!usuario) {
+      return res.status(400).json({ mensaje: 'Código inválido o expirado' });
+    }
+
+    // Sin código de recuperación activo no se incrementan intentos fallidos ni se
+    // bloquea la cuenta: evita DoS no autenticado contra cuentas activas (H-AUT-22).
+    if (!usuario.reset_code) {
       return res.status(400).json({ mensaje: 'Código inválido o expirado' });
     }
 

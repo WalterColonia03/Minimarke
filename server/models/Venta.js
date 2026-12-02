@@ -1,4 +1,4 @@
-const { DataTypes } = require('sequelize');
+const { DataTypes, Op } = require('sequelize');
 const sequelize = require('../config/db');
 
 const Venta = sequelize.define('Venta', {
@@ -136,9 +136,21 @@ const Venta = sequelize.define('Venta', {
     type: DataTypes.DATE,
     allowNull: true,
   },
+  idempotency_key: {
+    type: DataTypes.STRING(100),
+    allowNull: true,
+  },
 }, {
   tableName: 'ventas',
   timestamps: true,
+  indexes: [
+    {
+      unique: true,
+      fields: ['idempotency_key'],
+      where: { idempotency_key: { [Op.ne]: null } },
+      name: 'ventas_idempotency_key_unique',
+    },
+  ],
 });
 
 module.exports = Venta;

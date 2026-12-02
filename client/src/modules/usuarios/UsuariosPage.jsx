@@ -131,6 +131,9 @@ function ModalUsuario({ abierto, onCerrar, onGuardar, usuarioEditando }) {
               onChange={(e) => setRol(e.target.value)}
               className="w-full rounded-lg border border-gray-200 px-4 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-400"
             >
+              {usuarioEditando?.rol === 'SuperAdmin' && (
+                <option value="SuperAdmin">SuperAdmin</option>
+              )}
               <option value="Vendedor">Vendedor</option>
               <option value="Administrador">Administrador</option>
               <option value="Almacenero">Almacenero</option>
@@ -286,6 +289,7 @@ export default function UsuariosPage() {
           className="rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
         >
           <option value="Todos">Todos los roles</option>
+          <option value="SuperAdmin">SuperAdmin</option>
           <option value="Administrador">Administrador</option>
           <option value="Vendedor">Vendedor</option>
           <option value="Almacenero">Almacenero</option>

@@ -8,31 +8,40 @@ const {
   presentarMargenProducto,
   presentarMerma,
 } = require('../presenters/reporte.presenter');
-const { inicioDiaPeru, finDiaPeruExclusivo } = require('../utils/fechas');
+const { construirFiltroFechaPeru } = require('../utils/fechas');
 
-// Mismo chequeo que ya hace venta.controller.js (listar) — antes acá un
-// rango invertido no explotaba pero devolvía silenciosamente un resultado
-// vacío (Op.between con extremos cruzados) en vez de avisar al usuario.
-const validarRangoFecha = (fecha_inicio, fecha_hasta) => {
-  if (fecha_inicio && fecha_hasta && new Date(fecha_inicio) > new Date(fecha_hasta)) {
-    return 'La fecha de inicio no puede ser posterior a la fecha final';
+const MAX_INT_PG = 2147483647;
+
+const parsearEnteroRango = (valor, { porDefecto, min, max, nombre }) => {
+  if (valor === undefined || valor === null || valor === '') {
+    return { ok: true, valor: porDefecto };
   }
-  return null;
+  if (typeof valor === 'boolean' || Array.isArray(valor) || typeof valor === 'object') {
+    return { ok: false, error: `El parámetro "${nombre}" debe ser un número entero entre ${min} y ${max}` };
+  }
+  const texto = typeof valor === 'number' ? String(valor) : String(valor).trim();
+  if (!/^-?\d+$/.test(texto)) {
+    return { ok: false, error: `El parámetro "${nombre}" debe ser un número entero entre ${min} y ${max}` };
+  }
+  const num = Number(texto);
+  if (!Number.isSafeInteger(num) || num < min || num > max) {
+    return { ok: false, error: `El parámetro "${nombre}" debe ser un número entero entre ${min} y ${max}` };
+  }
+  return { ok: true, valor: num };
+};
+
+// Valida fechas ISO reales y orden del rango (desde <= hasta) con zona Perú.
+const validarRangoFecha = (fecha_inicio, fecha_hasta) => {
+  const resultado = construirFiltroFechaPeru(fecha_inicio, fecha_hasta, Op);
+  return resultado.ok ? null : resultado.error;
 };
 
 const armarWhereFecha = (req) => {
   const { fecha_inicio, fecha_hasta } = req.query;
-  const errorRango = validarRangoFecha(fecha_inicio, fecha_hasta);
-  if (errorRango) throw { status: 400, mensaje: errorRango };
-  if (!fecha_inicio && !fecha_hasta) return {};
-
-  if (fecha_inicio && fecha_hasta) {
-    return { createdAt: { [Op.between]: [inicioDiaPeru(fecha_inicio), finDiaPeruExclusivo(fecha_hasta)] } };
-  }
-  if (fecha_inicio) {
-    return { createdAt: { [Op.gte]: inicioDiaPeru(fecha_inicio) } };
-  }
-  return { createdAt: { [Op.lt]: finDiaPeruExclusivo(fecha_hasta) } };
+  const resultado = construirFiltroFechaPeru(fecha_inicio, fecha_hasta, Op);
+  if (!resultado.ok) throw { status: 400, mensaje: resultado.error };
+  if (!resultado.where) return {};
+  return { createdAt: resultado.where };
 };
 
 const resumenVentas = async (req, res) => {
@@ -60,6 +69,16 @@ const resumenVentas = async (req, res) => {
 const productosTop = async (req, res) => {
   try {
     const { limite } = req.query;
+    const limiteParsed = parsearEnteroRango(limite, {
+      porDefecto: 10,
+      min: 1,
+      max: 100,
+      nombre: 'limite',
+    });
+    if (!limiteParsed.ok) {
+      return res.status(400).json({ mensaje: limiteParsed.error });
+    }
+
     const whereVenta = { ...armarWhereFecha(req), estado: 'Completada' };
 
     const ventaInclude = {
@@ -82,7 +101,7 @@ const productosTop = async (req, res) => {
       ],
       group: ['DetalleVenta.producto_id', 'producto.id', 'producto.nombre', 'producto.marca'],
       order: [[sequelize.literal('total_vendido'), 'DESC']],
-      limit: parseInt(limite) || 10,
+      limit: limiteParsed.valor,
     });
 
     return res.status(200).json(data.map(presentarProductoTop));
@@ -151,7 +170,16 @@ const ventasPorMetodoPago = async (req, res) => {
 const stockCritico = async (req, res) => {
   try {
     const { umbral } = req.query;
-    const limite = parseInt(umbral) || 5;
+    const umbralParsed = parsearEnteroRango(umbral, {
+      porDefecto: 5,
+      min: 0,
+      max: MAX_INT_PG,
+      nombre: 'umbral',
+    });
+    if (!umbralParsed.ok) {
+      return res.status(400).json({ mensaje: umbralParsed.error });
+    }
+    const limite = umbralParsed.valor;
 
     const productos = await Producto.findAll({
       where: {
@@ -165,6 +193,7 @@ const stockCritico = async (req, res) => {
         ],
       },
       include: { association: 'categoria', attributes: ['id', 'nombre'] },
+      order: [['stock', 'ASC'], ['nombre', 'ASC'], ['id', 'ASC']],
     });
 
     return res.status(200).json(
@@ -218,44 +247,71 @@ const resumenInventario = async (req, res) => {
 const margenProductos = async (req, res) => {
   try {
     const { fecha_inicio, fecha_hasta } = req.query;
-    const errorRango = validarRangoFecha(fecha_inicio, fecha_hasta);
-    if (errorRango) return res.status(400).json({ mensaje: errorRango });
+    const filtroFecha = construirFiltroFechaPeru(fecha_inicio, fecha_hasta, Op);
+    if (!filtroFecha.ok) return res.status(400).json({ mensaje: filtroFecha.error });
 
     let condicionFecha = '';
     const reemplazos = {};
 
-    if (fecha_inicio && fecha_hasta) {
-      condicionFecha = 'AND v."createdAt" >= :desde AND v."createdAt" < :hasta';
-      reemplazos.desde = inicioDiaPeru(fecha_inicio);
-      reemplazos.hasta = finDiaPeruExclusivo(fecha_hasta);
-    } else if (fecha_inicio) {
-      condicionFecha = 'AND v."createdAt" >= :desde';
-      reemplazos.desde = inicioDiaPeru(fecha_inicio);
-    } else if (fecha_hasta) {
-      condicionFecha = 'AND v."createdAt" < :hasta';
-      reemplazos.hasta = finDiaPeruExclusivo(fecha_hasta);
+    if (filtroFecha.inicio) {
+      condicionFecha += ' AND v."createdAt" >= :desde';
+      reemplazos.desde = filtroFecha.inicio;
+    }
+    if (filtroFecha.finExclusivo) {
+      condicionFecha += ' AND v."createdAt" < :hasta';
+      reemplazos.hasta = filtroFecha.finExclusivo;
     }
 
+    // Pre-agregación exacta por detalle_venta_id: evita fan-out k× cuando una
+    // venta consume múltiples lotes y evita atribuir el subtotal completo de
+    // una línea mixta contra solo el costo de los lotes costeados.
     const sql = `
+      WITH costos_detalle AS (
+        SELECT
+          cl.detalle_venta_id,
+          SUM(cl.cantidad) AS unidades_consumidas,
+          SUM(CASE WHEN em.costo_unitario IS NOT NULL THEN cl.cantidad ELSE 0 END) AS unidades_con_costo,
+          SUM(CASE WHEN em.costo_unitario IS NULL THEN cl.cantidad ELSE 0 END) AS unidades_sin_costo,
+          SUM(CASE WHEN em.costo_unitario IS NOT NULL THEN cl.cantidad * em.costo_unitario ELSE 0 END) AS costo_total_detalle,
+          BOOL_AND(em.costo_unitario IS NOT NULL) AS todo_con_costo
+        FROM consumos_lote cl
+        JOIN entradas_mercaderia em ON em.id = cl.entrada_id
+        WHERE cl.tipo = 'Venta'
+          AND cl.detalle_venta_id IS NOT NULL
+        GROUP BY cl.detalle_venta_id
+      ),
+      detalles_costeados AS (
+        SELECT
+          dv.producto_id,
+          CASE
+            WHEN cd.todo_con_costo AND cd.unidades_con_costo = dv.cantidad THEN dv.cantidad
+            ELSE cd.unidades_con_costo
+          END AS unidades_vendidas,
+          CASE
+            WHEN cd.todo_con_costo AND cd.unidades_con_costo = dv.cantidad THEN dv.subtotal
+            ELSE ROUND((CAST(dv.subtotal AS NUMERIC) * cd.unidades_con_costo) / NULLIF(dv.cantidad, 0), 2)
+          END AS ingreso_detalle,
+          cd.costo_total_detalle AS costo_detalle
+        FROM detalle_ventas dv
+        JOIN ventas v ON v.id = dv.venta_id
+          AND v.estado = 'Completada'
+          ${condicionFecha}
+        LEFT JOIN costos_detalle cd ON cd.detalle_venta_id = dv.id
+        WHERE COALESCE(cd.unidades_con_costo, 0) > 0
+      )
       SELECT
         p.id,
         p.nombre,
         p.marca,
         cat.nombre AS categoria,
-        CAST(SUM(dv.cantidad) AS INTEGER) AS total_vendido,
-        SUM(dv.subtotal) AS ingreso_total,
-        SUM(cl.cantidad * em.costo_unitario) AS costo_total
-      FROM detalle_ventas dv
-      JOIN ventas v ON v.id = dv.venta_id
-        AND v.estado = 'Completada'
-        ${condicionFecha}
-      JOIN consumos_lote cl ON cl.detalle_venta_id = dv.id AND cl.tipo = 'Venta'
-      JOIN entradas_mercaderia em ON em.id = cl.entrada_id
-        AND em.costo_unitario IS NOT NULL
-      JOIN productos p ON p.id = dv.producto_id
+        CAST(SUM(dc.unidades_vendidas) AS INTEGER) AS total_vendido,
+        SUM(dc.ingreso_detalle) AS ingreso_total,
+        SUM(dc.costo_detalle) AS costo_total
+      FROM detalles_costeados dc
+      JOIN productos p ON p.id = dc.producto_id
       LEFT JOIN categorias cat ON cat.id = p.categoria_id
       GROUP BY p.id, p.nombre, p.marca, cat.nombre
-      ORDER BY (SUM(dv.subtotal) - SUM(cl.cantidad * em.costo_unitario)) DESC
+      ORDER BY (SUM(dc.ingreso_detalle) - SUM(dc.costo_detalle)) DESC, p.nombre ASC, p.id ASC
     `;
 
     const rows = await sequelize.query(sql, {
@@ -273,38 +329,54 @@ const margenProductos = async (req, res) => {
 const mermasPorMotivo = async (req, res) => {
   try {
     const { fecha_inicio, fecha_hasta } = req.query;
-    const errorRango = validarRangoFecha(fecha_inicio, fecha_hasta);
-    if (errorRango) return res.status(400).json({ mensaje: errorRango });
+    const filtroFecha = construirFiltroFechaPeru(fecha_inicio, fecha_hasta, Op);
+    if (!filtroFecha.ok) return res.status(400).json({ mensaje: filtroFecha.error });
 
     let condicionFecha = '';
     const reemplazos = {};
 
-    if (fecha_inicio && fecha_hasta) {
-      condicionFecha = 'AND b."createdAt" >= :desde AND b."createdAt" < :hasta';
-      reemplazos.desde = inicioDiaPeru(fecha_inicio);
-      reemplazos.hasta = finDiaPeruExclusivo(fecha_hasta);
-    } else if (fecha_inicio) {
-      condicionFecha = 'AND b."createdAt" >= :desde';
-      reemplazos.desde = inicioDiaPeru(fecha_inicio);
-    } else if (fecha_hasta) {
-      condicionFecha = 'AND b."createdAt" < :hasta';
-      reemplazos.hasta = finDiaPeruExclusivo(fecha_hasta);
+    if (filtroFecha.inicio) {
+      condicionFecha += ' AND b."createdAt" >= :desde';
+      reemplazos.desde = filtroFecha.inicio;
+    }
+    if (filtroFecha.finExclusivo) {
+      condicionFecha += ' AND b."createdAt" < :hasta';
+      reemplazos.hasta = filtroFecha.finExclusivo;
     }
 
+    // Pre-agregación exacta por baja_id con LEFT JOIN: evita multiplicar
+    // num_bajas y cantidad_total por k lotes y conserva bajas sin consumos_lote.
     const sql = `
+      WITH consumos_baja AS (
+        SELECT
+          cl.baja_id,
+          SUM(CASE WHEN em.costo_unitario IS NOT NULL THEN cl.cantidad * em.costo_unitario ELSE 0 END) AS costo_lotes,
+          SUM(CASE WHEN em.costo_unitario IS NULL THEN cl.cantidad ELSE 0 END) AS unidades_sin_costo_lote
+        FROM consumos_lote cl
+        JOIN entradas_mercaderia em ON em.id = cl.entrada_id
+        WHERE cl.tipo = 'Baja'
+          AND cl.baja_id IS NOT NULL
+        GROUP BY cl.baja_id
+      )
       SELECT
         b.motivo,
-        CAST(COUNT(*) AS INTEGER) AS num_bajas,
+        CAST(COUNT(b.id) AS INTEGER) AS num_bajas,
         CAST(SUM(b.cantidad) AS INTEGER) AS cantidad_total,
-        SUM(cl.cantidad * COALESCE(em.costo_unitario, p.costo_promedio, 0)) AS costo_valorizado
+        SUM(
+          CASE
+            WHEN cb.baja_id IS NOT NULL THEN
+              cb.costo_lotes + (cb.unidades_sin_costo_lote * COALESCE(p.costo_promedio, 0))
+            ELSE
+              b.cantidad * COALESCE(p.costo_promedio, 0)
+          END
+        ) AS costo_valorizado
       FROM bajas_inventario b
-      JOIN consumos_lote cl        ON cl.baja_id = b.id AND cl.tipo = 'Baja'
-      JOIN entradas_mercaderia em  ON em.id = cl.entrada_id
-      JOIN productos p             ON p.id = b.producto_id
+      LEFT JOIN consumos_baja cb ON cb.baja_id = b.id
+      JOIN productos p ON p.id = b.producto_id
       WHERE 1=1
         ${condicionFecha}
       GROUP BY b.motivo
-      ORDER BY cantidad_total DESC
+      ORDER BY cantidad_total DESC, b.motivo ASC
     `;
 
     const rows = await sequelize.query(sql, {

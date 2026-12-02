@@ -49,12 +49,68 @@ export function fechaLocalISO(date = new Date()) {
   return `${yy}-${mm}-${dd}`;
 }
 
-// Deja solo dígitos y un único punto decimal (bloquea "e", "+", "-", letras,
-// etc. — con type="number" el navegador los deja escribir igual, ya que
-// "1e5" es notación científica válida para HTML). Limita a 6 dígitos enteros
-// + 2 decimales. Usar junto con un <input type="text" inputMode="decimal">.
+// Convierte un monto (número o string decimal) a centavos enteros exactos,
+// evitando errores IEEE-754 en POS (p. ej. 3 × 1.10 = 330 centavos exactos).
+export function aCentavos(valor) {
+  if (valor === null || valor === undefined || valor === '') {
+    return 0;
+  }
+
+  if (typeof valor === 'string') {
+    const limpio = valor.trim();
+    if (limpio === '' || limpio === '.') return 0;
+
+    const matchExacto = limpio.match(/^(-)?(\d*)(?:\.(\d{0,2}))?$/);
+    if (matchExacto && (matchExacto[2] !== '' || (matchExacto[3] && matchExacto[3] !== ''))) {
+      const negativo = Boolean(matchExacto[1]);
+      const entero = matchExacto[2] ? Number(matchExacto[2]) : 0;
+      const decimales = Number((matchExacto[3] || '').padEnd(2, '0'));
+      const total = entero * 100 + decimales;
+      if (!Number.isSafeInteger(total)) return NaN;
+      return negativo && total !== 0 ? -total : total;
+    }
+
+    const num = Number(limpio);
+    if (!Number.isFinite(num)) return NaN;
+    const redondeado = Math.round(Number((num * 100).toPrecision(12)));
+    return redondeado === 0 ? 0 : redondeado;
+  }
+
+  if (typeof valor === 'number') {
+    if (!Number.isFinite(valor)) return NaN;
+    const texto = String(valor);
+    const matchExacto = texto.match(/^(-)?(\d+)(?:\.(\d{1,2}))?$/);
+    if (matchExacto) {
+      const negativo = Boolean(matchExacto[1]);
+      const entero = Number(matchExacto[2]);
+      const decimales = Number((matchExacto[3] || '').padEnd(2, '0'));
+      const total = entero * 100 + decimales;
+      if (Number.isSafeInteger(total)) {
+        return negativo && total !== 0 ? -total : total;
+      }
+    }
+    const redondeado = Math.round(Number((valor * 100).toPrecision(12)));
+    return redondeado === 0 ? 0 : redondeado;
+  }
+
+  return NaN;
+}
+
+// Convierte centavos enteros a número decimal exacto de hasta 2 decimales.
+export function desdeCentavos(centavos) {
+  if (typeof centavos !== 'number' || !Number.isFinite(centavos)) {
+    return NaN;
+  }
+  const valor = Number((centavos / 100).toFixed(2));
+  return valor === 0 ? 0 : valor;
+}
+
+// Deja solo dígitos y un único punto decimal (normaliza coma decimal "," -> ".",
+// bloquea "e", "+", "-", letras, etc. — con type="number" el navegador los deja
+// escribir igual, ya que "1e5" es notación científica válida para HTML). Limita
+// a 6 dígitos enteros + 2 decimales. Usar junto con <input type="text" inputMode="decimal">.
 export function sanitizarMonto(valor) {
-  let limpio = String(valor).replace(/[^0-9.]/g, '');
+  let limpio = String(valor ?? '').replace(/,/g, '.').replace(/[^0-9.]/g, '');
 
   const primerPunto = limpio.indexOf('.');
   if (primerPunto !== -1) {
@@ -71,4 +127,46 @@ export function sanitizarMonto(valor) {
   }
 
   return limpio;
+}
+
+// Aplica un pegado sobre un valor de monto respetando el rango seleccionado
+// (selectionStart / selectionEnd) y normalizando comas decimales.
+export function aplicarPegadoMonto(valorActual, textoPegado, selectionStart, selectionEnd) {
+  const actual = String(valorActual ?? '');
+  const pegado = String(textoPegado ?? '');
+  const combinado =
+    typeof selectionStart === 'number' && typeof selectionEnd === 'number'
+      ? actual.slice(0, selectionStart) + pegado + actual.slice(selectionEnd)
+      : actual + pegado;
+  return sanitizarMonto(combinado);
+}
+
+// Handler reusable de onPaste para inputs monetarios: respeta la selección
+// actual del input y normaliza la coma decimal ("6,99" -> "6.99").
+export function handlePasteMonto(e, valorActual, setValue) {
+  e.preventDefault();
+  const texto = e.clipboardData?.getData('text') ?? '';
+  const target = e.currentTarget || e.target;
+  const start = typeof target?.selectionStart === 'number' ? target.selectionStart : undefined;
+  const end = typeof target?.selectionEnd === 'number' ? target.selectionEnd : undefined;
+  const actual = valorActual !== undefined ? valorActual : (target?.value ?? '');
+  const resultado = aplicarPegadoMonto(actual, texto, start, end);
+  if (typeof setValue === 'function') {
+    setValue(resultado);
+  }
+  return resultado;
+}
+
+// Props comunes para inputs monetarios controlados (<input type="text" inputMode="decimal">).
+export function propsMonto(value, setValue) {
+  return {
+    type: 'text',
+    inputMode: 'decimal',
+    value,
+    onChange: (e) => setValue(sanitizarMonto(e.target.value)),
+    onKeyDown: (e) => {
+      if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
+    },
+    onPaste: (e) => handlePasteMonto(e, value, setValue),
+  };
 }

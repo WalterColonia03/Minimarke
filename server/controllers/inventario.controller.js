@@ -11,7 +11,7 @@ const {
 } = require('../models');
 const { presentarEntrada, presentarBaja, presentarSolicitud, presentarAjuste } = require('../presenters/inventario.presenter');
 const { crearLote, consumirStockFIFO } = require('../services/inventario.service');
-const { inicioDiaPeru, finDiaPeruExclusivo, hoyPeru } = require('../utils/fechas');
+const { construirFiltroFechaPeru, hoyPeru } = require('../utils/fechas');
 
 const AÑOS_MAXIMOS_VENCIMIENTO = 15;
 
@@ -137,12 +137,12 @@ const listarEntradas = async (req, res) => {
     const { fecha_inicio, fecha_hasta, producto_id } = req.query;
     const where = {};
 
-    if (fecha_inicio && fecha_hasta) {
-      where.createdAt = { [Op.between]: [inicioDiaPeru(fecha_inicio), finDiaPeruExclusivo(fecha_hasta)] };
-    } else if (fecha_inicio) {
-      where.createdAt = { [Op.gte]: inicioDiaPeru(fecha_inicio) };
-    } else if (fecha_hasta) {
-      where.createdAt = { [Op.lt]: finDiaPeruExclusivo(fecha_hasta) };
+    const filtroFecha = construirFiltroFechaPeru(fecha_inicio, fecha_hasta, Op);
+    if (!filtroFecha.ok) {
+      return res.status(400).json({ mensaje: filtroFecha.error });
+    }
+    if (filtroFecha.where) {
+      where.createdAt = filtroFecha.where;
     }
 
     if (producto_id) {
@@ -277,12 +277,12 @@ const listarBajas = async (req, res) => {
     const { fecha_inicio, fecha_hasta, producto_id } = req.query;
     const where = {};
 
-    if (fecha_inicio && fecha_hasta) {
-      where.createdAt = { [Op.between]: [inicioDiaPeru(fecha_inicio), finDiaPeruExclusivo(fecha_hasta)] };
-    } else if (fecha_inicio) {
-      where.createdAt = { [Op.gte]: inicioDiaPeru(fecha_inicio) };
-    } else if (fecha_hasta) {
-      where.createdAt = { [Op.lt]: finDiaPeruExclusivo(fecha_hasta) };
+    const filtroFecha = construirFiltroFechaPeru(fecha_inicio, fecha_hasta, Op);
+    if (!filtroFecha.ok) {
+      return res.status(400).json({ mensaje: filtroFecha.error });
+    }
+    if (filtroFecha.where) {
+      where.createdAt = filtroFecha.where;
     }
 
     if (producto_id) {
@@ -389,12 +389,12 @@ const listarAjustes = async (req, res) => {
     const { fecha_inicio, fecha_hasta, producto_id } = req.query;
     const where = {};
 
-    if (fecha_inicio && fecha_hasta) {
-      where.createdAt = { [Op.between]: [inicioDiaPeru(fecha_inicio), finDiaPeruExclusivo(fecha_hasta)] };
-    } else if (fecha_inicio) {
-      where.createdAt = { [Op.gte]: inicioDiaPeru(fecha_inicio) };
-    } else if (fecha_hasta) {
-      where.createdAt = { [Op.lt]: finDiaPeruExclusivo(fecha_hasta) };
+    const filtroFecha = construirFiltroFechaPeru(fecha_inicio, fecha_hasta, Op);
+    if (!filtroFecha.ok) {
+      return res.status(400).json({ mensaje: filtroFecha.error });
+    }
+    if (filtroFecha.where) {
+      where.createdAt = filtroFecha.where;
     }
 
     if (producto_id) {

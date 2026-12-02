@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Search, X, ChevronLeft, ChevronRight, Eye, FileText, CheckCircle, XCircle, Banknote, Smartphone, Loader2, Ban } from 'lucide-react';
 import api from '../../utils/axios';
 import Breadcrumb from '../../components/Breadcrumb';
@@ -26,6 +26,7 @@ export default function HistorialVentasPage() {
   const [pagination, setPagination] = useState({ total: 0, pagina: 1, limite: 25, totalPaginas: 0 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [errorDetalle, setErrorDetalle] = useState('');
   const [fechaInicio, setFechaInicio] = useState('');
   const [fechaHasta, setFechaHasta] = useState('');
   const [filtroMetodo, setFiltroMetodo] = useState('');
@@ -35,6 +36,7 @@ export default function HistorialVentasPage() {
   const [ventaAAnular, setVentaAAnular] = useState(null);
   const [motivoAnular, setMotivoAnular] = useState('');
   const [anulando, setAnulando] = useState(false);
+  const anulandoRef = useRef(false);
   // Por cada línea de la venta: si vuelve a stock vendible o no (y, si no,
   // con qué motivo) — clave = id de la línea (DetalleVenta).
   const [decisionesRepo, setDecisionesRepo] = useState({});
@@ -70,6 +72,7 @@ export default function HistorialVentasPage() {
     }
     setLoading(true);
     setError('');
+    setErrorDetalle('');
     try {
       const params = { pagina: paginaActual, limite: 25 };
       if (fechaInicio) params.fecha_inicio = fechaInicio;
@@ -80,7 +83,7 @@ export default function HistorialVentasPage() {
       setVentas(data.data || []);
       setPagination(data.pagination || { total: 0, pagina: 1, limite: 25, totalPaginas: 0 });
     } catch (err) {
-      setError(err.response?.data?.mensaje || 'Error al carrar historial');
+      setError(err.response?.data?.mensaje || 'Error al cargar historial');
     } finally {
       setLoading(false);
     }
@@ -88,15 +91,22 @@ export default function HistorialVentasPage() {
 
   useEffect(() => { cargarVentas(); }, [cargarVentas]);
 
-  const handleFiltrar = () => { setPaginaActual(1); };
+  const handleFiltrar = () => {
+    if (paginaActual === 1) {
+      cargarVentas();
+    } else {
+      setPaginaActual(1);
+    }
+  };
   const handleLimpiar = () => { setFechaInicio(''); setFechaHasta(''); setFiltroMetodo(''); setPaginaActual(1); };
 
   const verDetalle = async (id) => {
+    setErrorDetalle('');
     try {
       const { data } = await api.get(`/ventas/${id}`);
       setDetalleVenta(data);
     } catch (err) {
-      setError('Error al carrar detalle de venta');
+      setErrorDetalle(err.response?.data?.mensaje || 'Error al cargar detalle de venta');
     }
   };
 
@@ -113,6 +123,7 @@ export default function HistorialVentasPage() {
   };
 
   const confirmarAnular = async () => {
+    if (anulandoRef.current) return;
     if (!motivoAnular.trim()) {
       mostrarError('Debes indicar un motivo de anulación');
       return;
@@ -124,6 +135,7 @@ export default function HistorialVentasPage() {
         return;
       }
     }
+    anulandoRef.current = true;
     setAnulando(true);
     try {
       const detallesPayload = (ventaAAnular.detalles || []).map((detalle) => {
@@ -146,6 +158,7 @@ export default function HistorialVentasPage() {
     } catch (err) {
       mostrarError(err.response?.data?.mensaje || 'Error al anular la venta');
     } finally {
+      anulandoRef.current = false;
       setAnulando(false);
     }
   };
@@ -211,6 +224,19 @@ export default function HistorialVentasPage() {
           </p>
         )}
       </div>
+
+      {errorDetalle && (
+        <div className="flex items-center justify-between gap-2 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700">
+          <span>{errorDetalle}</span>
+          <button
+            onClick={() => setErrorDetalle('')}
+            className="rounded p-1 text-red-500 hover:bg-red-100"
+            aria-label="Cerrar error de detalle"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
 
       {/* Tabla */}
       <div className="overflow-hidden rounded-xl bg-white shadow-sm">

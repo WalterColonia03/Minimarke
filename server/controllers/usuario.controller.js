@@ -1,11 +1,15 @@
 const bcrypt = require('bcryptjs');
 const { Op }  = require('sequelize');
 
-const { Usuario, LogAcceso }               = require('../models');
+const { sequelize, Usuario, LogAcceso }    = require('../models');
 const { presentarUsuario, presentarLista } = require('../presenters/usuario.presenter');
 const { validatePassword }                 = require('./auth.controller');
 
 const ROLES_VALIDOS = ['Administrador', 'Vendedor', 'Almacenero', 'Gerente'];
+
+// Igualdad exacta insensible a mayúsculas sin comodines SQL (% o _) de Op.iLike.
+const whereEmailExacto = (emailNormalizado) =>
+  sequelize.where(sequelize.fn('LOWER', sequelize.col('email')), emailNormalizado);
 
 // ─── Listar todos los usuarios ────────────────────────────────────────────────
 const listar = async (req, res) => {
@@ -35,19 +39,21 @@ const obtener = async (req, res) => {
 // ─── Crear usuario ────────────────────────────────────────────────────────────
 const crear = async (req, res) => {
   try {
-    const { nombre, password, rol } = req.body;
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const { password, rol } = body;
+    const nombre = typeof body.nombre === 'string' ? body.nombre.trim() : '';
     // Normalizado a minúsculas: si no, "Marlon@Gmail.com" y "marlon@gmail.com"
     // quedarían como dos cuentas distintas y el login (que compara sin
     // distinguir mayúsculas) generaría resultados confusos.
-    const email = req.body.email?.trim().toLowerCase();
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
 
-    if (!nombre || !nombre.trim()) {
+    if (!nombre) {
       return res.status(400).json({ mensaje: 'El nombre es requerido' });
     }
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return res.status(400).json({ mensaje: 'El email no es válido' });
     }
-    if (!password) {
+    if (typeof password !== 'string' || !password) {
       return res.status(400).json({ mensaje: 'La contraseña es requerida' });
     }
     const passwordError = validatePassword(password);
@@ -58,8 +64,8 @@ const crear = async (req, res) => {
       return res.status(400).json({ mensaje: `El rol debe ser uno de: ${ROLES_VALIDOS.join(', ')}` });
     }
 
-    // Verificar email duplicado (insensible a mayúsculas)
-    const existe = await Usuario.findOne({ where: { email: { [Op.iLike]: email } } });
+    // Verificar email duplicado (igualdad exacta insensible a mayúsculas)
+    const existe = await Usuario.findOne({ where: { [Op.and]: [whereEmailExacto(email)] } });
     if (existe) {
       return res.status(400).json({ mensaje: 'El email ya está registrado' });
     }
@@ -84,40 +90,86 @@ const crear = async (req, res) => {
 // ─── Actualizar usuario ───────────────────────────────────────────────────────
 const actualizar = async (req, res) => {
   try {
-    const usuario = await Usuario.findByPk(req.params.id);
-    if (!usuario) {
-      return res.status(404).json({ mensaje: 'Usuario no encontrado' });
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const { nombre: rawNombre, rol } = body;
+
+    let nombreNormalizado;
+    if (rawNombre !== undefined) {
+      if (typeof rawNombre !== 'string' || !rawNombre.trim()) {
+        return res.status(400).json({ mensaje: 'El nombre es requerido' });
+      }
+      nombreNormalizado = rawNombre.trim();
     }
 
-    const { nombre, rol } = req.body;
-    const email = req.body.email !== undefined ? req.body.email?.trim().toLowerCase() : undefined;
-
-    if (email !== undefined && email.toLowerCase() !== usuario.email.toLowerCase()) {
+    let email;
+    if (body.email !== undefined) {
+      if (typeof body.email !== 'string') {
+        return res.status(400).json({ mensaje: 'El email no es válido' });
+      }
+      email = body.email.trim().toLowerCase();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         return res.status(400).json({ mensaje: 'El email no es válido' });
       }
-      const emailEnUso = await Usuario.findOne({ where: { email: { [Op.iLike]: email }, id: { [Op.ne]: usuario.id } } });
-      if (emailEnUso) {
-        return res.status(400).json({ mensaje: 'El email ya está en uso por otro usuario' });
+    }
+
+    const resultado = await sequelize.transaction(async (t) => {
+      const usuario = await Usuario.findByPk(req.params.id, { transaction: t, lock: t.LOCK.UPDATE });
+      if (!usuario) {
+        return { status: 404, body: { mensaje: 'Usuario no encontrado' } };
       }
-    }
 
-    // Si rol no cambia (ej. se reenvía 'SuperAdmin' sin querer tocarlo porque
-    // el <select> del formulario no incluye esa opción), no se valida contra
-    // ROLES_VALIDOS — si no, guardar el propio nombre/email de un SuperAdmin
-    // fallaría siempre con "rol inválido" aunque el rol no se esté cambiando.
-    if (rol !== undefined && rol !== usuario.rol && !ROLES_VALIDOS.includes(rol)) {
-      return res.status(400).json({ mensaje: `El rol debe ser uno de: ${ROLES_VALIDOS.join(', ')}` });
-    }
+      if (email !== undefined && email !== usuario.email.toLowerCase()) {
+        const emailEnUso = await Usuario.findOne({
+          where: {
+            [Op.and]: [
+              whereEmailExacto(email),
+              { id: { [Op.ne]: usuario.id } },
+            ],
+          },
+          transaction: t,
+        });
+        if (emailEnUso) {
+          return { status: 400, body: { mensaje: 'El email ya está en uso por otro usuario' } };
+        }
+      }
 
-    // Actualizar solo los campos que vienen en el body
-    if (nombre !== undefined) usuario.nombre = nombre;
-    if (email  !== undefined) usuario.email  = email;
-    if (rol    !== undefined) usuario.rol    = rol;
+      // Si rol no cambia (ej. se reenvía 'SuperAdmin' sin querer tocarlo), no se
+      // valida contra ROLES_VALIDOS para permitir editar nombre/email del SuperAdmin.
+      if (rol !== undefined && rol !== usuario.rol) {
+        if (!ROLES_VALIDOS.includes(rol)) {
+          return { status: 400, body: { mensaje: `El rol debe ser uno de: ${ROLES_VALIDOS.join(', ')}` } };
+        }
 
-    await usuario.save();
+        // Impedir degradar al último SuperAdmin activo (H-USU-21)
+        if (usuario.rol === 'SuperAdmin' && usuario.activo) {
+          const otrosSuperAdminsActivos = await Usuario.count({
+            where: {
+              rol: 'SuperAdmin',
+              activo: true,
+              id: { [Op.ne]: usuario.id },
+            },
+            transaction: t,
+          });
+          if (otrosSuperAdminsActivos === 0) {
+            return {
+              status: 400,
+              body: { mensaje: 'No se puede cambiar el rol del último SuperAdmin activo' },
+            };
+          }
+        }
+      }
 
-    return res.status(200).json(presentarUsuario(usuario));
+      // Actualizar solo los campos que vienen en el body
+      if (nombreNormalizado !== undefined) usuario.nombre = nombreNormalizado;
+      if (email !== undefined) usuario.email = email;
+      if (rol !== undefined) usuario.rol = rol;
+
+      await usuario.save({ transaction: t });
+
+      return { status: 200, body: presentarUsuario(usuario) };
+    });
+
+    return res.status(resultado.status).json(resultado.body);
   } catch (err) {
     console.error('Error en actualizar usuario:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
@@ -127,7 +179,20 @@ const actualizar = async (req, res) => {
 // ─── Cambiar contraseña (usuario autenticado, solo la propia) ─────────────────
 const cambiarPassword = async (req, res) => {
   try {
-    const { password_actual, password_nueva } = req.body;
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const { password_actual, password_nueva } = body;
+
+    if (typeof password_actual !== 'string' || !password_actual) {
+      return res.status(400).json({ mensaje: 'La contraseña actual es requerida' });
+    }
+    if (typeof password_nueva !== 'string' || !password_nueva) {
+      return res.status(400).json({ mensaje: 'La nueva contraseña es requerida' });
+    }
+
+    const passwordError = validatePassword(password_nueva);
+    if (passwordError) {
+      return res.status(400).json({ mensaje: `Contraseña inválida: ${passwordError}` });
+    }
 
     // El usuario viene del token (req.usuario.id inyectado por verificarToken)
     const usuario = await Usuario.findByPk(req.usuario.id);
@@ -138,6 +203,11 @@ const cambiarPassword = async (req, res) => {
     const passwordValida = await bcrypt.compare(password_actual, usuario.password_hash);
     if (!passwordValida) {
       return res.status(401).json({ mensaje: 'Contraseña actual incorrecta' });
+    }
+
+    const mismaPassword = await bcrypt.compare(password_nueva, usuario.password_hash);
+    if (mismaPassword) {
+      return res.status(400).json({ mensaje: 'La nueva contraseña debe ser diferente a la actual' });
     }
 
     usuario.password_hash = await bcrypt.hash(password_nueva, 10);
@@ -197,32 +267,58 @@ const forzarCierreSesion = async (req, res) => {
 // ─── Desactivar usuario (soft delete) ────────────────────────────────────────
 const desactivar = async (req, res) => {
   try {
-    const usuario = await Usuario.findByPk(req.params.id);
-    if (!usuario) {
-      return res.status(404).json({ mensaje: 'Usuario no encontrado' });
-    }
+    const resultado = await sequelize.transaction(async (t) => {
+      const usuario = await Usuario.findByPk(req.params.id, { transaction: t, lock: t.LOCK.UPDATE });
+      if (!usuario) {
+        return { status: 404, body: { mensaje: 'Usuario no encontrado' } };
+      }
 
-    if (usuario.id === req.usuario.id) {
-      return res.status(400).json({ mensaje: 'No puedes desactivar tu propia cuenta' });
-    }
+      if (usuario.id === req.usuario.id) {
+        return { status: 400, body: { mensaje: 'No puedes desactivar tu propia cuenta' } };
+      }
 
-    const teniaSesionActiva = usuario.sesion_activa;
-    usuario.activo = false;
-    usuario.sesion_activa = false;
-    await usuario.save();
+      // Impedir desactivar al último SuperAdmin activo (H-USU-21)
+      if (usuario.rol === 'SuperAdmin' && usuario.activo) {
+        const otrosSuperAdminsActivos = await Usuario.count({
+          where: {
+            rol: 'SuperAdmin',
+            activo: true,
+            id: { [Op.ne]: usuario.id },
+          },
+          transaction: t,
+        });
+        if (otrosSuperAdminsActivos === 0) {
+          return {
+            status: 400,
+            body: { mensaje: 'No se puede desactivar al último SuperAdmin activo' },
+          };
+        }
+      }
 
-    if (teniaSesionActiva) {
-      await LogAcceso.create({
-        usuario_id:     usuario.id,
-        nombre_usuario: usuario.nombre,
-        rol:            usuario.rol,
-        tipo:           'Logout',
-        fecha_hora:     new Date(),
-        detalle: 'Sesión cerrada: usuario desactivado',
-      });
-    }
+      const teniaSesionActiva = usuario.sesion_activa;
+      usuario.activo = false;
+      usuario.sesion_activa = false;
+      // Revoca de inmediato cualquier JWT emitido antes de la baja, incluso si
+      // la cuenta se reactiva posteriormente (H-AUT-01).
+      usuario.session_version = (usuario.session_version || 0) + 1;
+      usuario.motivo_sesion_cerrada = null;
+      await usuario.save({ transaction: t });
 
-    return res.status(200).json({ mensaje: 'Usuario desactivado' });
+      if (teniaSesionActiva) {
+        await LogAcceso.create({
+          usuario_id:     usuario.id,
+          nombre_usuario: usuario.nombre,
+          rol:            usuario.rol,
+          tipo:           'Logout',
+          fecha_hora:     new Date(),
+          detalle: 'Sesión cerrada: usuario desactivado',
+        }, { transaction: t });
+      }
+
+      return { status: 200, body: { mensaje: 'Usuario desactivado' } };
+    });
+
+    return res.status(resultado.status).json(resultado.body);
   } catch (err) {
     console.error('Error en desactivar usuario:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });

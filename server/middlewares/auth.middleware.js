@@ -6,7 +6,7 @@
 const jwt = require('jsonwebtoken');
 const { Usuario } = require('../models');
 
-const JWT_SECRET = process.env.JWT_SECRET;
+const MSG_SERVICIO_NO_DISPONIBLE = 'Servicio temporalmente no disponible. Intente nuevamente.';
 
 const MENSAJES_MOTIVO = {
   'Cambio de contraseña': 'La contraseña de tu cuenta fue cambiada. Vuelve a iniciar sesión.',
@@ -15,15 +15,35 @@ const MENSAJES_MOTIVO = {
 };
 
 /**
+ * Obtiene y valida que JWT_SECRET esté configurado en el entorno.
+ * Falla rápido si falta o está vacío/solo espacios.
+ * @param {NodeJS.ProcessEnv} [env=process.env]
+ * @returns {string}
+ */
+const getJwtSecret = (env = process.env) => {
+  const secret = typeof env?.JWT_SECRET === 'string' ? env.JWT_SECRET.trim() : '';
+  if (!secret) {
+    const err = new Error('JWT_SECRET no está configurado en el entorno.');
+    err.code = 'JWT_SECRET_MISSING';
+    throw err;
+  }
+  return secret;
+};
+
+// En entornos reales (fuera de pruebas unitarias aisladas), validar JWT_SECRET al arranque.
+if (process.env.NODE_ENV !== 'test') {
+  getJwtSecret();
+}
+
+/**
  * Verifica que la petición incluya un JWT válido en el header
  * Authorization: Bearer <token>. Además de la firma, valida contra la BD que
- * la cuenta siga activa y que `session_version` coincida con la del token —
- * así, cambiar la contraseña o forzar el cierre de sesión (ver
- * usuario.controller.js → forzarCierreSesion) invalida el token de inmediato
- * en vez de esperar a que expire por sí solo. El control de "una sola sesión
- * activa a la vez" ocurre en login() (auth.controller.js): si `sesion_activa`
- * ya está en true, se cierra esa sesión anterior (subiendo `session_version`)
- * y se permite el nuevo inicio de sesión.
+ * la cuenta siga activa, que la sesión siga activa (`sesion_activa`) y que
+ * `session_version` coincida con la del token — así, logout, desactivación,
+ * cambio de contraseña o cierre forzado invalidan el token de inmediato en vez
+ * de esperar a que expire por sí solo.
+ * Distingue errores de JWT (401) de fallos de conexión/consulta PostgreSQL (503)
+ * para no expulsar usuarios ante indisponibilidad temporal de la BD.
  * Si es válido, guarda { id, rol } (rol siempre leído en vivo de la BD) en
  * req.usuario y llama a next().
  */
@@ -35,32 +55,72 @@ const verificarToken = async (req, res, next) => {
   }
 
   const token = authHeader.split(' ')[1];
-
-  try {
-    const payload = jwt.verify(token, JWT_SECRET);
-
-    const usuario = await Usuario.findByPk(payload.id, {
-      attributes: ['id', 'rol', 'activo', 'session_version', 'motivo_sesion_cerrada'],
-    });
-
-    if (!usuario) {
-      return res.status(401).json({ mensaje: 'Token inválido o expirado', motivo: 'token_invalido' });
-    }
-
-    if (!usuario.activo) {
-      return res.status(401).json({ mensaje: 'Tu cuenta ha sido desactivada.', motivo: 'cuenta_desactivada' });
-    }
-
-    if (usuario.session_version !== payload.sv) {
-      const mensaje = MENSAJES_MOTIVO[usuario.motivo_sesion_cerrada] || 'Tu sesión ha expirado. Vuelve a iniciar sesión.';
-      return res.status(401).json({ mensaje, motivo: 'sesion_cerrada' });
-    }
-
-    req.usuario = { id: usuario.id, rol: usuario.rol };
-    next();
-  } catch (err) {
-    return res.status(401).json({ mensaje: 'Token inválido o expirado' });
+  if (!token) {
+    return res.status(401).json({ mensaje: 'Token requerido' });
   }
+
+  let secret;
+  try {
+    secret = getJwtSecret();
+  } catch (err) {
+    console.error('Error de configuración JWT_SECRET en verificarToken:', err.message);
+    return res.status(503).json({
+      error: MSG_SERVICIO_NO_DISPONIBLE,
+      mensaje: MSG_SERVICIO_NO_DISPONIBLE,
+    });
+  }
+
+  let payload;
+  try {
+    payload = jwt.verify(token, secret);
+  } catch (err) {
+    if (err?.name === 'TokenExpiredError') {
+      return res.status(401).json({
+        mensaje: 'Tu sesión ha expirado. Vuelve a iniciar sesión.',
+        motivo: 'token_expirado',
+      });
+    }
+    return res.status(401).json({
+      mensaje: 'Token inválido o expirado',
+      motivo: 'token_invalido',
+    });
+  }
+
+  if (!payload || payload.id == null) {
+    return res.status(401).json({
+      mensaje: 'Token inválido o expirado',
+      motivo: 'token_invalido',
+    });
+  }
+
+  let usuario;
+  try {
+    usuario = await Usuario.findByPk(payload.id, {
+      attributes: ['id', 'rol', 'activo', 'session_version', 'sesion_activa', 'motivo_sesion_cerrada'],
+    });
+  } catch (err) {
+    console.error('Error de base de datos en verificarToken:', err);
+    return res.status(503).json({
+      error: MSG_SERVICIO_NO_DISPONIBLE,
+      mensaje: MSG_SERVICIO_NO_DISPONIBLE,
+    });
+  }
+
+  if (!usuario) {
+    return res.status(401).json({ mensaje: 'Token inválido o expirado', motivo: 'token_invalido' });
+  }
+
+  if (!usuario.activo) {
+    return res.status(401).json({ mensaje: 'Tu cuenta ha sido desactivada.', motivo: 'cuenta_desactivada' });
+  }
+
+  if (usuario.session_version !== payload.sv || usuario.sesion_activa === false) {
+    const mensaje = MENSAJES_MOTIVO[usuario.motivo_sesion_cerrada] || 'Tu sesión ha expirado. Vuelve a iniciar sesión.';
+    return res.status(401).json({ mensaje, motivo: 'sesion_cerrada' });
+  }
+
+  req.usuario = { id: usuario.id, rol: usuario.rol };
+  next();
 };
 
 /**
@@ -80,4 +140,4 @@ const verificarRol = (...roles) => (req, res, next) => {
   next();
 };
 
-module.exports = { verificarToken, verificarRol };
+module.exports = { verificarToken, verificarRol, getJwtSecret };

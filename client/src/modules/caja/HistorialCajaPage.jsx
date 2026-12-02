@@ -4,7 +4,7 @@ import { CheckCircle, ChevronDown, ChevronUp, AlertCircle, AlertTriangle, Loader
 import api from '../../utils/axios';
 import { useAuth } from '../../context/AuthContext';
 import { rolSatisface } from '../../utils/roles';
-import { sanitizarMonto } from '../../utils/format';
+import { propsMonto } from '../../utils/format';
 
 const fmt = (n) => (n == null ? '—' : `S/ ${parseFloat(n).toFixed(2)}`);
 const fmtFecha = (d) => d ? new Date(d).toLocaleString('es-PE', { dateStyle: 'short', timeStyle: 'short' }) : '—';
@@ -15,25 +15,6 @@ const fmtFecha = (d) => d ? new Date(d).toLocaleString('es-PE', { dateStyle: 'sh
 const HORAS_ALERTA_TURNO_ABIERTO = 16;
 
 const horasAbierto = (turno) => (Date.now() - new Date(turno.fecha_apertura).getTime()) / 3_600_000;
-
-// Props comunes para los inputs de dinero del modal de cierre forzado,
-// mismo criterio que propsMonto() en CajaPage.jsx.
-function propsMonto(value, setValue) {
-  return {
-    type: 'text',
-    inputMode: 'decimal',
-    value,
-    onChange: (e) => setValue(sanitizarMonto(e.target.value)),
-    onKeyDown: (e) => {
-      if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
-    },
-    onPaste: (e) => {
-      e.preventDefault();
-      const texto = e.clipboardData.getData('text');
-      setValue(sanitizarMonto(value + texto));
-    },
-  };
-}
 
 // ── Modal: cierre forzado de un turno ajeno (Administrador/Gerente) ────────────
 function ModalCerrarForzado({ turno, onClose, onCerrado }) {
@@ -158,7 +139,7 @@ function BadgeDiff({ valor }) {
   return <span className="font-semibold text-gray-500">S/ 0.00</span>;
 }
 
-function FilaTurno({ turno, puedeAprobar, onActualizado, onAbrirCierreForzado }) {
+function FilaTurno({ turno, puedeAprobar, onActualizado, onAbrirCierreForzado, onError }) {
   const [expandido, setExpandido] = useState(false);
   const [detalle, setDetalle]     = useState(null);
   const [aprobando, setAprobando] = useState(false);
@@ -168,11 +149,12 @@ function FilaTurno({ turno, puedeAprobar, onActualizado, onAbrirCierreForzado })
   const cargarDetalle = async () => {
     if (detalle) { setExpandido(!expandido); return; }
     try {
+      onError?.('');
       const { data } = await api.get(`/caja/${turno.id}`);
       setDetalle(data);
       setExpandido(true);
-    } catch {
-      setExpandido(!expandido);
+    } catch (err) {
+      onError?.(err.response?.data?.mensaje || 'No se pudo cargar el detalle del turno.');
     }
   };
 
@@ -181,10 +163,11 @@ function FilaTurno({ turno, puedeAprobar, onActualizado, onAbrirCierreForzado })
     aprobandoRef.current = true;
     setAprobando(true);
     try {
+      onError?.('');
       const { data } = await api.patch(`/caja/${turno.id}/aprobar`);
       onActualizado(data);
-    } catch {
-      // silencioso — el padre recargará
+    } catch (err) {
+      onError?.(err.response?.data?.mensaje || 'No se pudo aprobar el cierre del turno.');
     } finally {
       aprobandoRef.current = false;
       setAprobando(false);
@@ -385,6 +368,15 @@ export default function HistorialCajaPage() {
     setTurnos((prev) => prev.map((t) => (t.id === turnoActualizado.id ? turnoActualizado : t)));
   };
 
+  const handleTurnoCerradoForzado = (turnoActualizado) => {
+    setTurnos((prev) =>
+      filtroEstado && turnoActualizado.estado !== filtroEstado
+        ? prev.filter((t) => t.id !== turnoActualizado.id)
+        : prev.map((t) => (t.id === turnoActualizado.id ? turnoActualizado : t))
+    );
+    cargar();
+  };
+
   return (
     <div className="space-y-5">
       {/* Filtros */}
@@ -427,7 +419,15 @@ export default function HistorialCajaPage() {
 
       {error && (
         <div className="flex items-center gap-2 rounded-lg bg-red-50 p-3 text-sm text-red-700">
-          <AlertCircle className="h-4 w-4" /> {error}
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{error}</span>
+          <button
+            onClick={() => setError('')}
+            className="ml-auto rounded p-0.5 text-red-500 hover:bg-red-100"
+            aria-label="Cerrar alerta de error"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
       )}
 
@@ -467,6 +467,7 @@ export default function HistorialCajaPage() {
                     puedeAprobar={puedeAprobar}
                     onActualizado={handleTurnoActualizado}
                     onAbrirCierreForzado={setTurnoCerrando}
+                    onError={setError}
                   />
                 ))}
               </tbody>
@@ -479,7 +480,7 @@ export default function HistorialCajaPage() {
         <ModalCerrarForzado
           turno={turnoCerrando}
           onClose={() => setTurnoCerrando(null)}
-          onCerrado={handleTurnoActualizado}
+          onCerrado={handleTurnoCerradoForzado}
         />
       )}
     </div>

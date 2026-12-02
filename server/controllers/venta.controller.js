@@ -2,23 +2,126 @@ const { Op } = require('sequelize');
 const { sequelize, Venta, DetalleVenta, Producto, Usuario, Cliente, Turno, MovimientoCaja, Configuracion, BajaInventario } = require('../models');
 const { presentarVenta, presentarLista } = require('../presenters/venta.presenter');
 const { consumirStockFIFO, revertirConsumo, calcularStockVigente } = require('../services/inventario.service');
-const { calcularEsperados } = require('../services/caja.service');
 const { consultarRucSunat } = require('../services/consulta.service');
 const { inicioDiaPeru, finDiaPeruExclusivo } = require('../utils/fechas');
+const {
+  MAX_DECIMAL_10_2,
+  aCentavos,
+  centavosADecimalString,
+  parsearMontoEstricto,
+} = require('../utils/dinero');
 
 // Mismo catálogo que MOTIVOS_BAJA en inventario.controller.js (sin config
 // compartida cliente/servidor ni entre controllers en este proyecto) — una
 // devolución que no repone stock a un producto es, en el fondo, una baja.
 const MOTIVOS_PERDIDA_DEVOLUCION = ['Vencido', 'Dañado', 'Robo o faltante', 'Consumo interno', 'Error de registro', 'Otro'];
+const TIPOS_COMPROBANTE_VALIDOS = ['Boleta', 'Factura'];
+const METODOS_PAGO_VALIDOS = ['Efectivo', 'Yape'];
+const ESTADOS_VENTA_VALIDOS = ['Completada', 'Anulada'];
+const MAX_DECIMAL_10_2_CENTAVOS = aCentavos(MAX_DECIMAL_10_2);
+const MAX_MONTO_RECIBIDO = 999999.99;
+const MAX_IDEMPOTENCY_KEY_LEN = 100;
 
-// Efectivo realmente disponible en el turno para dar vuelto: apertura +
-// movimientos en efectivo (ventas, ingresos manuales) - egresos/anulaciones.
-// Sin este chequeo, el sistema aceptaba una venta en efectivo aunque la caja
-// físicamente no tuviera cómo dar el cambio (ej. abren con S/20 y alguien
-// paga con un billete de S/100 la primera venta del día).
-const efectivoDisponibleEnTurno = async (turnoId, transaction) => {
+const esFechaIsoValida = (valor) => {
+  if (typeof valor !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(valor)) {
+    return false;
+  }
+  const [anio, mes, dia] = valor.split('-').map(Number);
+  const fecha = new Date(Date.UTC(anio, mes - 1, dia));
+  return (
+    fecha.getUTCFullYear() === anio &&
+    fecha.getUTCMonth() === mes - 1 &&
+    fecha.getUTCDate() === dia
+  );
+};
+
+const parsearIdPositivo = (valor) => {
+  if (typeof valor === 'number') {
+    return Number.isInteger(valor) && valor > 0 ? valor : null;
+  }
+  if (typeof valor === 'string' && /^\d+$/.test(valor.trim())) {
+    const n = Number(valor.trim());
+    return Number.isSafeInteger(n) && n > 0 ? n : null;
+  }
+  return null;
+};
+
+const extraerIdempotencyKey = (req) => {
+  const tieneHeader = Object.prototype.hasOwnProperty.call(req.headers, 'idempotency-key');
+  const rawHeader = req.headers['idempotency-key'];
+  const rawBody = req.body?.idempotency_key;
+  const tieneBody = rawBody !== undefined && rawBody !== null;
+
+  let headerLimpio = null;
+  if (tieneHeader) {
+    if (typeof rawHeader !== 'string') {
+      return { ok: false, key: null, error: 'La clave de idempotencia (Idempotency-Key) es inválida' };
+    }
+    headerLimpio = rawHeader.trim();
+    if (headerLimpio.length === 0 || headerLimpio.length > MAX_IDEMPOTENCY_KEY_LEN) {
+      return {
+        ok: false,
+        key: null,
+        error: `La clave de idempotencia (Idempotency-Key) debe tener entre 1 y ${MAX_IDEMPOTENCY_KEY_LEN} caracteres`,
+      };
+    }
+  }
+
+  let bodyLimpio = null;
+  if (tieneBody) {
+    if (typeof rawBody !== 'string') {
+      return { ok: false, key: null, error: 'La clave de idempotencia (idempotency_key) es inválida' };
+    }
+    bodyLimpio = rawBody.trim();
+    if (bodyLimpio.length === 0 || bodyLimpio.length > MAX_IDEMPOTENCY_KEY_LEN) {
+      return {
+        ok: false,
+        key: null,
+        error: `La clave de idempotencia (idempotency_key) debe tener entre 1 y ${MAX_IDEMPOTENCY_KEY_LEN} caracteres`,
+      };
+    }
+  }
+
+  if (headerLimpio && bodyLimpio && headerLimpio !== bodyLimpio) {
+    return {
+      ok: false,
+      key: null,
+      error: 'La clave de idempotencia del encabezado no coincide con la del cuerpo',
+    };
+  }
+
+  return { ok: true, key: headerLimpio || bodyLimpio || null, error: null };
+};
+
+const esErrorUniqueIdempotency = (err) =>
+  err?.name === 'SequelizeUniqueConstraintError' &&
+  (Boolean(err.fields?.idempotency_key) ||
+    err.parent?.constraint === 'ventas_idempotency_key_unique' ||
+    err.original?.constraint === 'ventas_idempotency_key_unique' ||
+    (Array.isArray(err.errors) && err.errors.some((e) => e.path === 'idempotency_key')));
+
+const esErrorUniqueReferencia = (err) =>
+  err?.name === 'SequelizeUniqueConstraintError' &&
+  (Boolean(err.fields?.referencia_pago) ||
+    err.parent?.constraint === 'ventas_referencia_pago_key' ||
+    err.original?.constraint === 'ventas_referencia_pago_key' ||
+    (Array.isArray(err.errors) && err.errors.some((e) => e.path === 'referencia_pago')));
+
+// Efectivo realmente disponible en el turno para dar vuelto, en centavos
+// enteros exactos: apertura + ingresos/ventas en efectivo - egresos/anulaciones.
+const efectivoDisponibleEnTurnoCentavos = async (turnoId, transaction) => {
   const movimientos = await MovimientoCaja.findAll({ where: { turno_id: turnoId }, transaction });
-  return calcularEsperados(movimientos).monto_esperado_efectivo;
+  let efectivoCentavos = 0;
+  for (const m of movimientos) {
+    if (m.metodo !== 'Efectivo') continue;
+    const montoCentavos = aCentavos(m.monto);
+    if (m.tipo === 'Egreso' || m.tipo === 'Anulacion') {
+      efectivoCentavos -= montoCentavos;
+    } else {
+      efectivoCentavos += montoCentavos;
+    }
+  }
+  return efectivoCentavos;
 };
 
 const INCLUDE_VENTA = [
@@ -40,21 +143,78 @@ const INCLUDE_VENTA = [
 const MSG_SIN_TURNO = 'No puedes realizar ventas porque no tienes un turno de caja abierto. Abre un turno para continuar.';
 
 const registrar = async (req, res) => {
+  let idempotencyKey = null;
   try {
-    const { metodo_pago, monto_recibido, items, tipo_comprobante, cliente_dni, cliente_nombre, cliente_ruc, yape_verificado, referencia_pago } = req.body;
+    const idemp = extraerIdempotencyKey(req);
+    if (!idemp.ok) {
+      return res.status(400).json({ mensaje: idemp.error });
+    }
+    idempotencyKey = idemp.key;
 
-    if (!items || items.length === 0) {
+    if (idempotencyKey) {
+      const ventaExistente = await Venta.findOne({
+        where: { idempotency_key: idempotencyKey },
+        include: INCLUDE_VENTA,
+      });
+      if (ventaExistente) {
+        if (ventaExistente.usuario_id !== req.usuario.id) {
+          return res.status(409).json({
+            mensaje: 'La clave de idempotencia ya fue utilizada por otro usuario',
+          });
+        }
+        return res.status(200).json({
+          ...presentarVenta(ventaExistente),
+          idempotente: true,
+        });
+      }
+    }
+
+    const {
+      metodo_pago,
+      monto_recibido,
+      items,
+      tipo_comprobante,
+      cliente_dni,
+      cliente_nombre,
+      cliente_ruc,
+      yape_verificado,
+      referencia_pago,
+    } = req.body;
+
+    if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ mensaje: 'La venta debe tener al menos un producto' });
     }
 
-    if (!['Efectivo', 'Yape'].includes(metodo_pago)) {
+    if (!METODOS_PAGO_VALIDOS.includes(metodo_pago)) {
       return res.status(400).json({ mensaje: 'El método de pago debe ser Efectivo o Yape' });
+    }
+
+    const tipoComprobanteFinal =
+      tipo_comprobante === undefined || tipo_comprobante === null || tipo_comprobante === ''
+        ? 'Boleta'
+        : tipo_comprobante;
+
+    if (!TIPOS_COMPROBANTE_VALIDOS.includes(tipoComprobanteFinal)) {
+      return res.status(400).json({ mensaje: 'El tipo de comprobante debe ser Boleta o Factura' });
+    }
+
+    const dniPresente = cliente_dni !== undefined && cliente_dni !== null && String(cliente_dni).trim() !== '';
+    const rucPresente = cliente_ruc !== undefined && cliente_ruc !== null && String(cliente_ruc).trim() !== '';
+
+    if (dniPresente && rucPresente) {
+      return res.status(400).json({ mensaje: 'No se puede combinar DNI y RUC en el mismo comprobante' });
+    }
+    if (tipoComprobanteFinal === 'Factura' && dniPresente) {
+      return res.status(400).json({ mensaje: 'Una Factura no acepta DNI de cliente; envía únicamente un RUC válido' });
+    }
+    if (tipoComprobanteFinal === 'Boleta' && rucPresente) {
+      return res.status(400).json({ mensaje: 'Una Boleta no acepta RUC de cliente; selecciona Factura o envía DNI' });
     }
 
     // El frontend ya bloquea el botón "Pago confirmado" sin este dato, pero
     // eso es solo UI — se revalida acá porque es el único campo que permite
     // ubicar el pago en IziPay/Yape si hay que conciliarlo o reclamarlo.
-    if (metodo_pago === 'Yape' && !/^\d{6}$/.test(referencia_pago || '')) {
+    if (metodo_pago === 'Yape' && (typeof referencia_pago !== 'string' || !/^\d{6}$/.test(referencia_pago))) {
       return res.status(400).json({ mensaje: 'El N° de autorización es obligatorio y debe tener 6 dígitos numéricos' });
     }
 
@@ -79,26 +239,27 @@ const registrar = async (req, res) => {
     }
 
     for (const item of items) {
-      if (!item.producto_id || item.producto_id <= 0) {
+      if (!item || typeof item !== 'object') {
         return res.status(400).json({ mensaje: 'Cada item debe tener un producto válido' });
       }
-      if (!Number.isInteger(Number(item.cantidad)) || Number(item.cantidad) < 1) {
+      const productoIdNum = parsearIdPositivo(item.producto_id);
+      if (!productoIdNum) {
+        return res.status(400).json({ mensaje: 'Cada item debe tener un producto válido' });
+      }
+      const cantidadNum = Number(item.cantidad);
+      if (typeof item.cantidad === 'boolean' || !Number.isInteger(cantidadNum) || cantidadNum < 1) {
         return res.status(400).json({ mensaje: 'La cantidad de cada item debe ser un número entero mayor a 0' });
       }
     }
 
     // Se llenan solo si es Factura, con lo que devuelve la propia consulta a
     // SUNAT de acá abajo — nunca con cliente_razon_social/cliente_direccion
-    // del body. El frontend ya deja esos campos de solo lectura tras validar
-    // el RUC, pero eso es solo UI: nada impide llamar este endpoint directo
-    // con una razón social o dirección inventada junto a un RUC real: sin
-    // esto, la factura se emitía igual con el dato falso, aunque el RUC
-    // estuviera perfectamente validado.
+    // del body.
     let razonSocialFinal = null;
     let direccionFinal = null;
 
-    if (tipo_comprobante === 'Factura') {
-      if (!/^\d{11}$/.test(cliente_ruc)) {
+    if (tipoComprobanteFinal === 'Factura') {
+      if (typeof cliente_ruc !== 'string' || !/^\d{11}$/.test(cliente_ruc)) {
         return res.status(400).json({ mensaje: 'Para emitir factura se requiere un RUC válido de 11 dígitos' });
       }
       let datosRuc;
@@ -117,20 +278,17 @@ const registrar = async (req, res) => {
       direccionFinal = datosRuc.direccion || null;
     }
 
-    if (cliente_dni) {
-      if (!/^\d{8}$/.test(cliente_dni)) {
+    if (dniPresente) {
+      if (typeof cliente_dni !== 'string' || !/^\d{8}$/.test(cliente_dni)) {
         return res.status(400).json({ mensaje: 'Para boleta con DNI se requiere un DNI válido de 8 dígitos' });
       }
-      // El nombre viene de la consulta RENIEC hecha en el frontend (no se
-      // re-verifica acá, igual que antes) — solo se exige que venga, ya que
-      // hace falta para crear el Cliente si el DNI es nuevo.
-      if (!cliente_nombre || !cliente_nombre.trim()) {
+      if (typeof cliente_nombre !== 'string' || !cliente_nombre.trim()) {
         return res.status(400).json({ mensaje: 'El DNI debe verificarse (consulta RENIEC) antes de registrar la venta' });
       }
     }
 
-    // ─── Validaciones previas (fuera de transacción) ──────────────────────────
-    let monto_total_prev = 0;
+    // ─── Validaciones previas (fuera de transacción, en centavos exactos) ────
+    let montoTotalPrevCentavos = 0;
     for (const item of items) {
       const producto = await Producto.findByPk(item.producto_id);
       if (!producto || !producto.activo) {
@@ -148,30 +306,43 @@ const registrar = async (req, res) => {
       if (stockVigente < cantidadBase) {
         return res.status(400).json({ mensaje: `"${producto.nombre}" tiene stock vencido: solo hay ${stockVigente} unidad(es) vigente(s) disponible(s). Da de baja el lote vencido para continuar.` });
       }
-      monto_total_prev += parseFloat(item.cantidad * producto.precio);
+      const precioUnitarioCentavos = aCentavos(producto.precio);
+      montoTotalPrevCentavos += precioUnitarioCentavos * cantidadBase;
     }
 
+    if (montoTotalPrevCentavos > MAX_DECIMAL_10_2_CENTAVOS) {
+      return res.status(400).json({ mensaje: 'El monto total de la venta excede el límite permitido' });
+    }
+
+    let montoRecibidoCentavos = null;
     if (metodo_pago === 'Efectivo') {
-      const montoRecibidoNum = parseFloat(monto_recibido);
-      if (!Number.isFinite(montoRecibidoNum) || montoRecibidoNum < 0 || montoRecibidoNum > 999999.99) {
+      const parsedRecibido = parsearMontoEstricto(monto_recibido, {
+        min: 0,
+        max: MAX_MONTO_RECIBIDO,
+        permitirCero: true,
+        maxDecimales: 2,
+      });
+      if (!parsedRecibido.ok) {
         return res.status(400).json({ mensaje: 'Monto recibido inválido' });
       }
-      if (montoRecibidoNum < monto_total_prev) {
+      montoRecibidoCentavos = parsedRecibido.centavos;
+
+      if (montoRecibidoCentavos < montoTotalPrevCentavos) {
         return res.status(400).json({ mensaje: 'Monto recibido insuficiente' });
       }
 
-      const vueltoPrev = montoRecibidoNum - monto_total_prev;
-      if (vueltoPrev > 0) {
-        const disponiblePrev = await efectivoDisponibleEnTurno(turnoActivo.id);
-        if (disponiblePrev < vueltoPrev) {
+      const vueltoPrevCentavos = montoRecibidoCentavos - montoTotalPrevCentavos;
+      if (vueltoPrevCentavos > 0) {
+        const disponiblePrevCentavos = await efectivoDisponibleEnTurnoCentavos(turnoActivo.id);
+        if (disponiblePrevCentavos < vueltoPrevCentavos) {
           return res.status(400).json({
-            mensaje: `Monto en caja insuficiente para dar el vuelto. Efectivo disponible: S/ ${disponiblePrev.toFixed(2)}, vuelto necesario: S/ ${vueltoPrev.toFixed(2)}. Registra un ingreso en Caja antes de continuar.`,
+            mensaje: `Monto en caja insuficiente para dar el vuelto. Efectivo disponible: S/ ${centavosADecimalString(disponiblePrevCentavos)}, vuelto necesario: S/ ${centavosADecimalString(vueltoPrevCentavos)}. Registra un ingreso en Caja antes de continuar.`,
           });
         }
       }
     }
 
-    const venta = await sequelize.transaction(async (t) => {
+    const ventaCompleta = await sequelize.transaction(async (t) => {
       // Re-verifica el turno con bloqueo de fila dentro de la transacción:
       // cubre la ventana entre la validación previa (arriba) y este punto,
       // por si el mismo vendedor cerró su turno desde otra pestaña/petición
@@ -185,10 +356,10 @@ const registrar = async (req, res) => {
         throw { status: 400, mensaje: MSG_SIN_TURNO };
       }
 
-      let monto_total = 0;
+      let montoTotalCentavos = 0;
       const detallesData = [];
 
-      const itemsOrdenados = [...items].sort((a, b) => a.producto_id - b.producto_id);
+      const itemsOrdenados = [...items].sort((a, b) => Number(a.producto_id) - Number(b.producto_id));
       for (const item of itemsOrdenados) {
         const producto = await Producto.findByPk(item.producto_id, { transaction: t, lock: t.LOCK.UPDATE });
         if (!producto || !producto.activo) throw { status: 400, mensaje: 'Producto no encontrado o inactivo' };
@@ -196,34 +367,39 @@ const registrar = async (req, res) => {
         const cantidadBase = Number(item.cantidad);
 
         if (producto.stock < cantidadBase) throw { status: 400, mensaje: `Stock insuficiente para: ${producto.nombre}` };
-        const subtotal = parseFloat(item.cantidad * producto.precio);
-        monto_total += subtotal;
+        const precioUnitarioCentavos = aCentavos(producto.precio);
+        const subtotalCentavos = precioUnitarioCentavos * cantidadBase;
+        montoTotalCentavos += subtotalCentavos;
 
         detallesData.push({
-          producto_id:      item.producto_id,
-          cantidad:         cantidadBase,
-          precio_unitario:  producto.precio,
-          subtotal,
+          producto_id:     Number(item.producto_id),
+          cantidad:        cantidadBase,
+          precio_unitario: centavosADecimalString(precioUnitarioCentavos),
+          subtotal:        centavosADecimalString(subtotalCentavos),
         });
       }
 
-      if (metodo_pago === 'Efectivo' && parseFloat(monto_recibido) < monto_total) {
+      if (montoTotalCentavos > MAX_DECIMAL_10_2_CENTAVOS) {
+        throw { status: 400, mensaje: 'El monto total de la venta excede el límite permitido' };
+      }
+
+      if (metodo_pago === 'Efectivo' && montoRecibidoCentavos < montoTotalCentavos) {
         throw { status: 400, mensaje: 'Monto recibido insuficiente' };
       }
 
-      const vuelto = metodo_pago === 'Efectivo'
-        ? parseFloat(monto_recibido) - monto_total
+      const vueltoCentavos = metodo_pago === 'Efectivo'
+        ? montoRecibidoCentavos - montoTotalCentavos
         : null;
 
       // Reverifica el efectivo disponible ya con el turno bloqueado (cubre la
       // ventana entre el pre-chequeo de arriba y este punto, por si otra
       // venta en efectivo del mismo turno se coló en el medio).
-      if (metodo_pago === 'Efectivo' && vuelto > 0) {
-        const disponible = await efectivoDisponibleEnTurno(turno.id, t);
-        if (disponible < vuelto) {
+      if (metodo_pago === 'Efectivo' && vueltoCentavos > 0) {
+        const disponibleCentavos = await efectivoDisponibleEnTurnoCentavos(turno.id, t);
+        if (disponibleCentavos < vueltoCentavos) {
           throw {
             status: 400,
-            mensaje: `Monto en caja insuficiente para dar el vuelto. Efectivo disponible: S/ ${disponible.toFixed(2)}, vuelto necesario: S/ ${vuelto.toFixed(2)}. Registra un ingreso en Caja antes de continuar.`,
+            mensaje: `Monto en caja insuficiente para dar el vuelto. Efectivo disponible: S/ ${centavosADecimalString(disponibleCentavos)}, vuelto necesario: S/ ${centavosADecimalString(vueltoCentavos)}. Registra un ingreso en Caja antes de continuar.`,
           };
         }
       }
@@ -232,11 +408,7 @@ const registrar = async (req, res) => {
 
       // Correlativo real por serie: cada tipo de comprobante lleva su propio
       // contador atómico en Configuracion, incrementado bajo lock dentro de
-      // esta misma transacción — así dos ventas simultáneas nunca terminan
-      // con el mismo número, y boletas/facturas intercaladas no dejan huecos
-      // en la numeración de la otra serie (antes se usaba el id autoincremental
-      // de Venta, compartido entre ambas).
-      const tipoComprobanteFinal = tipo_comprobante || 'Boleta';
+      // esta misma transacción.
       let config = await Configuracion.findByPk(1, { transaction: t, lock: t.LOCK.UPDATE });
       if (!config) {
         config = await Configuracion.create({ id: 1 }, { transaction: t });
@@ -245,41 +417,38 @@ const registrar = async (req, res) => {
       config[campoCorrelativo] = (config[campoCorrelativo] || 0) + 1;
       await config.save({ transaction: t });
 
-      // El Cliente recién se crea (o se reutiliza si el DNI ya existía) acá,
-      // atómico con la venta: si algo más adelante en esta transacción falla
-      // y se hace rollback, el Cliente tampoco queda creado. Antes se creaba
-      // apenas se validaba el DNI (buscarOCrear), dejando clientes huérfanos
-      // por cada consulta que no terminaba en una venta real.
       let clienteFinalId = null;
-      if (cliente_dni) {
+      if (dniPresente) {
         const [clienteRow] = await Cliente.findOrCreate({
           where: { dni: cliente_dni },
-          defaults: { nombre: cliente_nombre },
+          defaults: { nombre: cliente_nombre.trim() },
           transaction: t,
         });
         clienteFinalId = clienteRow.id;
       }
 
+      const montoTotalDecimal = centavosADecimalString(montoTotalCentavos);
       const nuevaVenta = await Venta.create({
-        usuario_id:    req.usuario.id,
-        cliente_id:    clienteFinalId,
-        turno_id:      turno.id,
+        usuario_id:           req.usuario.id,
+        cliente_id:           clienteFinalId,
+        turno_id:             turno.id,
         metodo_pago,
-        monto_total:   monto_total.toFixed(2),
-        monto_recibido: metodo_pago === 'Efectivo' ? parseFloat(monto_recibido).toFixed(2) : null,
-        monto_yape:    metodo_pago === 'Yape' ? monto_total.toFixed(2) : null,
-        vuelto:        metodo_pago === 'Efectivo' ? vuelto.toFixed(2) : null,
-        tipo_comprobante: tipoComprobanteFinal,
-        numero_comprobante: config[campoCorrelativo],
-        serie_comprobante: tipoComprobanteFinal === 'Factura' ? config.serie_factura : config.serie_boleta,
-        cliente_dni:   cliente_dni || null,
-        cliente_ruc:   cliente_ruc || null,
+        monto_total:          montoTotalDecimal,
+        monto_recibido:       metodo_pago === 'Efectivo' ? centavosADecimalString(montoRecibidoCentavos) : null,
+        monto_yape:           metodo_pago === 'Yape' ? montoTotalDecimal : null,
+        vuelto:               metodo_pago === 'Efectivo' ? centavosADecimalString(vueltoCentavos) : null,
+        tipo_comprobante:     tipoComprobanteFinal,
+        numero_comprobante:   config[campoCorrelativo],
+        serie_comprobante:    tipoComprobanteFinal === 'Factura' ? config.serie_factura : config.serie_boleta,
+        cliente_dni:          dniPresente ? cliente_dni : null,
+        cliente_ruc:          tipoComprobanteFinal === 'Factura' ? cliente_ruc : null,
         cliente_razon_social: razonSocialFinal,
-        cliente_direccion: direccionFinal,
-        yape_verificado: esYapeVerificado,
-        yape_verificado_por: esYapeVerificado ? req.usuario.id : null,
-        yape_verificado_en: esYapeVerificado ? new Date() : null,
-        referencia_pago: metodo_pago === 'Yape' ? (referencia_pago || null) : null,
+        cliente_direccion:    direccionFinal,
+        yape_verificado:      esYapeVerificado,
+        yape_verificado_por:  esYapeVerificado ? req.usuario.id : null,
+        yape_verificado_en:   esYapeVerificado ? new Date() : null,
+        referencia_pago:      metodo_pago === 'Yape' ? (referencia_pago || null) : null,
+        idempotency_key:      idempotencyKey,
       }, { transaction: t });
 
       const detalles = await DetalleVenta.bulkCreate(
@@ -288,8 +457,6 @@ const registrar = async (req, res) => {
       );
 
       // Descontar stock de los lotes en orden FEFO (primero vence, primero sale).
-      // soloVigente: true — nunca se vende de un lote ya vencido, aunque el
-      // pre-chequeo de arriba ya lo haya validado (cubre la ventana de carrera).
       for (const detalle of detalles) {
         await consumirStockFIFO({
           producto_id: detalle.producto_id,
@@ -300,23 +467,22 @@ const registrar = async (req, res) => {
         }, t);
       }
 
-      // El turno ya fue validado y bloqueado arriba, así que el movimiento de
-      // caja de esta venta siempre queda registrado (antes era condicional).
       await MovimientoCaja.create({
         turno_id:    turno.id,
         tipo:        'Venta',
         descripcion: `Venta #${nuevaVenta.id}`,
         metodo:      metodo_pago === 'Efectivo' ? 'Efectivo' : 'Yape',
-        monto:       monto_total.toFixed(2),
+        monto:       montoTotalDecimal,
         venta_id:    nuevaVenta.id,
         usuario_id:  req.usuario.id,
       }, { transaction: t });
 
-      return { venta: nuevaVenta, detalles };
-    });
-
-    const ventaCompleta = await Venta.findByPk(venta.venta.id, {
-      include: INCLUDE_VENTA,
+      // Lectura final dentro de la transacción (antes del commit) para evitar
+      // responder 500 cuando el cobro y el stock ya quedaron confirmados (H-VEN-01).
+      return Venta.findByPk(nuevaVenta.id, {
+        include: INCLUDE_VENTA,
+        transaction: t,
+      });
     });
 
     return res.status(201).json(presentarVenta(ventaCompleta));
@@ -324,11 +490,30 @@ const registrar = async (req, res) => {
     if (err.status && err.mensaje) {
       return res.status(err.status).json({ mensaje: err.mensaje });
     }
+    if (idempotencyKey && esErrorUniqueIdempotency(err)) {
+      const ventaExistente = await Venta.findOne({
+        where: { idempotency_key: idempotencyKey },
+        include: INCLUDE_VENTA,
+      });
+      if (ventaExistente) {
+        if (ventaExistente.usuario_id !== req.usuario.id) {
+          return res.status(409).json({
+            mensaje: 'La clave de idempotencia ya fue utilizada por otro usuario',
+          });
+        }
+        return res.status(200).json({
+          ...presentarVenta(ventaExistente),
+          idempotente: true,
+        });
+      }
+      return res.status(409).json({
+        mensaje: 'La clave de idempotencia ya fue utilizada',
+      });
+    }
     // Cubre la ventana de carrera entre el pre-chequeo de arriba y el commit
     // de la transacción (dos ventas con el mismo N° de autorización enviadas
-    // casi al mismo tiempo) — el unique index de la BD es el que de verdad
-    // lo impide; esto solo traduce ese error a un mensaje entendible.
-    if (err.name === 'SequelizeUniqueConstraintError' && err.fields?.referencia_pago) {
+    // casi al mismo tiempo).
+    if (esErrorUniqueReferencia(err)) {
       return res.status(400).json({ mensaje: 'El N° de autorización ya fue registrado en otra venta' });
     }
     console.error('Error en registrar venta:', err);
@@ -341,12 +526,21 @@ const listar = async (req, res) => {
     const { fecha_inicio, fecha_hasta, metodo_pago, estado, pagina, limite } = req.query;
     const where = {};
 
-    if (fecha_inicio && fecha_hasta && new Date(fecha_inicio) > new Date(fecha_hasta)) {
+    if (fecha_inicio && !esFechaIsoValida(fecha_inicio)) {
+      return res.status(400).json({ mensaje: 'La fecha de inicio es inválida. Use formato YYYY-MM-DD' });
+    }
+    if (fecha_hasta && !esFechaIsoValida(fecha_hasta)) {
+      return res.status(400).json({ mensaje: 'La fecha final es inválida. Use formato YYYY-MM-DD' });
+    }
+    if (fecha_inicio && fecha_hasta && fecha_inicio > fecha_hasta) {
       return res.status(400).json({ mensaje: 'La fecha de inicio no puede ser posterior a la fecha final' });
     }
 
     if (fecha_inicio && fecha_hasta) {
-      where.createdAt = { [Op.between]: [inicioDiaPeru(fecha_inicio), finDiaPeruExclusivo(fecha_hasta)] };
+      where.createdAt = {
+        [Op.gte]: inicioDiaPeru(fecha_inicio),
+        [Op.lt]: finDiaPeruExclusivo(fecha_hasta),
+      };
     } else if (fecha_inicio) {
       where.createdAt = { [Op.gte]: inicioDiaPeru(fecha_inicio) };
     } else if (fecha_hasta) {
@@ -354,10 +548,16 @@ const listar = async (req, res) => {
     }
 
     if (metodo_pago) {
+      if (!METODOS_PAGO_VALIDOS.includes(metodo_pago)) {
+        return res.status(400).json({ mensaje: 'El método de pago debe ser Efectivo o Yape' });
+      }
       where.metodo_pago = metodo_pago;
     }
 
     if (estado) {
+      if (!ESTADOS_VENTA_VALIDOS.includes(estado)) {
+        return res.status(400).json({ mensaje: 'El estado debe ser Completada o Anulada' });
+      }
       where.estado = estado;
     }
 
@@ -366,13 +566,14 @@ const listar = async (req, res) => {
       where.usuario_id = req.usuario.id;
     }
 
-    const page = Math.max(1, parseInt(pagina) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(limite) || 25));
+    const page = Math.max(1, parseInt(pagina, 10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(limite, 10) || 25));
     const offset = (page - 1) * limit;
 
     const { count, rows } = await Venta.findAndCountAll({
       where,
       include: INCLUDE_VENTA,
+      distinct: true,
       order: [['createdAt', 'DESC']],
       limit,
       offset,
@@ -395,7 +596,12 @@ const listar = async (req, res) => {
 
 const obtener = async (req, res) => {
   try {
-    const venta = await Venta.findByPk(req.params.id, {
+    const ventaId = parsearIdPositivo(req.params.id);
+    if (!ventaId) {
+      return res.status(400).json({ mensaje: 'ID de venta inválido' });
+    }
+
+    const venta = await Venta.findByPk(ventaId, {
       include: INCLUDE_VENTA,
     });
 
@@ -416,7 +622,12 @@ const obtener = async (req, res) => {
 
 const verificarYape = async (req, res) => {
   try {
-    const venta = await Venta.findByPk(req.params.id);
+    const ventaId = parsearIdPositivo(req.params.id);
+    if (!ventaId) {
+      return res.status(400).json({ mensaje: 'ID de venta inválido' });
+    }
+
+    const venta = await Venta.findByPk(ventaId);
 
     if (!venta) {
       return res.status(404).json({ mensaje: 'Venta no encontrada' });
@@ -448,13 +659,22 @@ const verificarYape = async (req, res) => {
 
 const anular = async (req, res) => {
   try {
-    const { motivo, detalles: decisiones } = req.body;
-
-    if (!motivo || !motivo.trim()) {
-      return res.status(400).json({ mensaje: 'El motivo de anulación es obligatorio' });
+    const ventaId = parsearIdPositivo(req.params.id);
+    if (!ventaId) {
+      return res.status(400).json({ mensaje: 'ID de venta inválido' });
     }
 
-    const venta = await Venta.findByPk(req.params.id, {
+    const { motivo, detalles: decisiones } = req.body;
+
+    if (typeof motivo !== 'string' || !motivo.trim()) {
+      return res.status(400).json({ mensaje: 'El motivo de anulación es obligatorio' });
+    }
+    const motivoLimpio = motivo.trim();
+    if (motivoLimpio.length > 255) {
+      return res.status(400).json({ mensaje: 'El motivo de anulación no puede superar los 255 caracteres' });
+    }
+
+    const venta = await Venta.findByPk(ventaId, {
       include: [{ association: 'detalles' }],
     });
     if (!venta) {
@@ -488,18 +708,27 @@ const anular = async (req, res) => {
       return res.status(400).json({ mensaje: 'No se puede anular: la venta no tiene un turno de caja asociado' });
     }
 
-    const turno = await Turno.findByPk(movimientoVenta.turno_id);
-    if (!turno || turno.estado !== 'Abierto') {
-      return res.status(400).json({ mensaje: 'Solo se pueden anular ventas del turno de caja actualmente abierto' });
-    }
+    const descripcionAnulacion = `Anulación venta #${venta.id}: ${motivoLimpio}`.slice(0, 255);
 
-    await sequelize.transaction(async (t) => {
+    const ventaCompleta = await sequelize.transaction(async (t) => {
+      // Bloqueo de fila sobre Turno primero (mismo orden que registrar/cerrar
+      // para evitar deadlocks) y antes de verificar estado o insertar el
+      // movimiento de anulación (CHG-05).
+      const turnoLock = await Turno.findByPk(movimientoVenta.turno_id, {
+        transaction: t,
+        lock: t.LOCK.UPDATE,
+      });
+      if (!turnoLock || turnoLock.estado !== 'Abierto') {
+        throw { status: 400, mensaje: 'Solo se pueden anular ventas del turno de caja actualmente abierto' };
+      }
+
       // Relee y bloquea la venta dentro de la transacción: cubre la ventana
       // entre el chequeo de arriba y este punto, por si otra anulación de la
-      // misma venta se coló en el medio (evita revertir el stock y crear el
-      // movimiento de caja de "Anulacion" dos veces). Mismo patrón que ya usa
-      // registrar() con el turno.
+      // misma venta se coló en el medio.
       const ventaLock = await Venta.findByPk(venta.id, { transaction: t, lock: t.LOCK.UPDATE });
+      if (!ventaLock) {
+        throw { status: 404, mensaje: 'Venta no encontrada' };
+      }
       if (ventaLock.estado === 'Anulada') {
         throw { status: 400, mensaje: 'La venta ya fue anulada' };
       }
@@ -522,24 +751,26 @@ const anular = async (req, res) => {
       }
 
       ventaLock.estado = 'Anulada';
-      ventaLock.motivo_anulacion = motivo.trim();
+      ventaLock.motivo_anulacion = motivoLimpio;
       ventaLock.anulado_por = req.usuario.id;
       ventaLock.anulado_en = new Date();
       await ventaLock.save({ transaction: t });
 
       await MovimientoCaja.create({
-        turno_id:    turno.id,
+        turno_id:    turnoLock.id,
         tipo:        'Anulacion',
-        descripcion: `Anulación venta #${venta.id}: ${motivo.trim()}`,
+        descripcion: descripcionAnulacion,
         metodo:      movimientoVenta.metodo,
         monto:       movimientoVenta.monto,
         venta_id:    venta.id,
         usuario_id:  req.usuario.id,
       }, { transaction: t });
-    });
 
-    const ventaCompleta = await Venta.findByPk(venta.id, {
-      include: INCLUDE_VENTA,
+      // Lectura final dentro de la transacción antes del commit (H-VEN-01).
+      return Venta.findByPk(venta.id, {
+        include: INCLUDE_VENTA,
+        transaction: t,
+      });
     });
 
     return res.status(200).json(presentarVenta(ventaCompleta));
