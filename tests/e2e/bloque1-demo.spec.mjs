@@ -132,15 +132,15 @@ test.describe('[BLOQUE-1-E2E] Demostraciones críticas en navegador real + Postg
 
     const qtyInput = page.locator('table input[type="number"]').first();
     await qtyInput.fill('3');
-    await expect(page.getByText('Total: S/. 3.30')).toBeVisible();
+    await expect(page.getByText('Total: S/ 3.30')).toBeVisible();
 
     const montoInput = page.getByPlaceholder('Monto recibido');
     const realizarBtn = page.getByRole('button', { name: /realizar venta/i });
 
-    // (a) Ingresar 3.29 -> botón deshabilitado, muestra Faltan S/. 0.01, BD intacta
+    // (a) Ingresar 3.29 -> botón deshabilitado, muestra Faltan S/ 0.01, BD intacta
     await montoInput.fill('3.29');
     await expect(page.getByText('Faltan')).toBeVisible();
-    await expect(page.getByText('S/. 0.01')).toBeVisible();
+    await expect(page.getByText('S/ 0.01')).toBeVisible();
     await expect(realizarBtn).toBeDisabled();
 
     const [{ count: ventasAntes }] = await queryPg('SELECT COUNT(*)::int AS count FROM ventas');
@@ -150,18 +150,18 @@ test.describe('[BLOQUE-1-E2E] Demostraciones críticas en navegador real + Postg
 
     await saveScreenshot(page, 'e2e-1a-venta-3x110-bloqueado-329.png');
 
-    // (b) Ingresar 3.30 exacto -> Vuelto S/. 0.00, botón habilitado, confirmar venta
+    // (b) Ingresar 3.30 exacto -> Vuelto S/ 0.00, botón habilitado, confirmar venta
     await montoInput.fill('3.30');
     await expect(page.getByText('Faltan')).toHaveCount(0);
     await expect(page.getByText('Vuelto')).toBeVisible();
-    await expect(page.getByText('S/. 0.00')).toBeVisible();
+    await expect(page.getByText('S/ 0.00')).toBeVisible();
     await expect(realizarBtn).toBeEnabled();
 
     await realizarBtn.click();
 
     // Verificar modal de comprobante y estado real en PostgreSQL
     await expect(page.getByText('¡Venta realizada!')).toBeVisible();
-    await expect(page.getByText(/Monto recibido: S\/\. 3\.30 — Vuelto: S\/\. 0\.00/)).toBeVisible();
+    await expect(page.getByText(/Monto recibido: S\/ 3\.30 — Vuelto: S\/ 0\.00/)).toBeVisible();
 
     const [{ count: ventasDespues }] = await queryPg('SELECT COUNT(*)::int AS count FROM ventas');
     const [{ stock: stockDespues }] = await queryPg('SELECT stock FROM productos WHERE id = $1', [prod.id]);
@@ -265,11 +265,11 @@ test.describe('[BLOQUE-1-E2E] Demostraciones críticas en navegador real + Postg
     await margenSection.scrollIntoViewIfNeeded();
     await saveScreenshot(page, 'e2e-2a-gerente-reportes-margen.png');
 
-    // Pantalla 2: /ventas/historial -> ticket S/. 10.00 y detalle con 2 uds
+    // Pantalla 2: /ventas/historial -> ticket S/ 10.00 y detalle con 2 uds
     await page.goto('/ventas/historial');
     const ventaRow = page.locator('tbody tr', { hasText: 'UAT Vendedor Uno' }).first();
     await expect(ventaRow).toBeVisible();
-    await expect(ventaRow).toContainText('S/. 10.00');
+    await expect(ventaRow).toContainText('S/ 10.00');
     await ventaRow.getByRole('button', { name: /detalle/i }).click();
     await expect(page.getByText('Yogurt Conciliado E2E')).toBeVisible();
     await expect(page.locator('div.fixed', { hasText: 'Yogurt Conciliado E2E' })).toContainText('10.00');

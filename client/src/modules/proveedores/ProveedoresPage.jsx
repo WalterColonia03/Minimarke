@@ -582,15 +582,17 @@ export default function ProveedoresPage() {
   const [filtroEstado, setFiltroEstado] = useState('Todos');
   const [confirmarEstado, setConfirmarEstado] = useState(null);
 
-  const cargarProveedores = async () => {
-    setError('');
+  const cargarProveedores = async (silencioso = false) => {
+    if (!silencioso) setError('');
     try {
       const { data } = await api.get('/proveedores');
       setProveedores(Array.isArray(data) ? data : []);
+      return true;
     } catch (err) {
-      setError(err.response?.data?.mensaje || 'Error al cargar proveedores');
+      if (!silencioso) setError(err.response?.data?.mensaje || 'Error al cargar proveedores');
+      return false;
     } finally {
-      setLoading(false);
+      if (!silencioso) setLoading(false);
     }
   };
 
@@ -599,10 +601,13 @@ export default function ProveedoresPage() {
   const abrirCrear = () => { setProveedorEditando(null); setModalAbierto(true); };
   const abrirEditar = (p) => { setProveedorEditando(p); setModalAbierto(true); };
 
-  const handleGuardar = () => {
+  const handleGuardar = async () => {
     setModalAbierto(false);
     setProveedorEditando(null);
-    cargarProveedores();
+    const recargado = await cargarProveedores(true);
+    if (!recargado) {
+      mostrarError('Guardado correctamente, pero no se pudo actualizar la lista');
+    }
   };
 
   const esActivo = (p) => p.activo === true || p.activo == null;
@@ -614,13 +619,21 @@ export default function ProveedoresPage() {
     const p = confirmarEstado;
     const activo = esActivo(p);
     const accion = activo ? 'desactivar' : 'reactivar';
+    const participio = activo ? 'desactivado' : 'reactivado';
     setConfirmarEstado(null);
+
     try {
       await api.patch(`/proveedores/${p.id}/${accion}`);
-      mostrarExito(`Proveedor ${accion}do correctamente`);
-      cargarProveedores();
     } catch (err) {
       mostrarError(err.response?.data?.mensaje || `Error al ${accion} proveedor`);
+      return;
+    }
+
+    const recargado = await cargarProveedores(true);
+    if (recargado) {
+      mostrarExito(`Proveedor ${participio} correctamente`);
+    } else {
+      mostrarError(`Proveedor ${participio} correctamente, pero no se pudo actualizar la lista`);
     }
   };
 

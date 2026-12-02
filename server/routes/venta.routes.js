@@ -26,7 +26,7 @@ router.get(
 
 router.patch(
   '/:id/verificar-yape',
-  verificarRol('Vendedor', 'Administrador'),
+  verificarRol('SuperAdmin', 'Administrador', 'Gerente'),
   ventaController.verificarYape
 );
 

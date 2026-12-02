@@ -78,8 +78,29 @@ const Venta = sequelize.define('Venta', {
     allowNull: true,
   },
   cliente_dni: {
-    type: DataTypes.STRING(8),
+    type: DataTypes.STRING(20),
     allowNull: true,
+  },
+  cliente_tipo_doc: {
+    type: DataTypes.STRING(20),
+    allowNull: true,
+  },
+  cliente_doc: {
+    type: DataTypes.STRING(20),
+    allowNull: true,
+  },
+  cliente_apellidos: {
+    type: DataTypes.STRING(150),
+    allowNull: true,
+  },
+  cliente_nombres: {
+    type: DataTypes.STRING(150),
+    allowNull: true,
+  },
+  identificacion_solicitada: {
+    type: DataTypes.BOOLEAN,
+    allowNull: false,
+    defaultValue: false,
   },
   cliente_ruc: {
     type: DataTypes.STRING(11),
@@ -100,6 +121,10 @@ const Venta = sequelize.define('Venta', {
   yape_verificado_por: {
     type: DataTypes.INTEGER,
     allowNull: true,
+    references: {
+      model: 'usuarios',
+      key: 'id',
+    },
   },
   yape_verificado_en: {
     type: DataTypes.DATE,
@@ -107,13 +132,48 @@ const Venta = sequelize.define('Venta', {
   },
   // N° de autorización del pago Yape/Plin en IziPay: siempre 6 dígitos
   // numéricos (validado en el controller), null para ventas en Efectivo.
-  // unique: cada pago real de IziPay solo puede respaldar una venta —
-  // Postgres permite múltiples NULL bajo un unique index, así que esto no
-  // afecta a las ventas en Efectivo.
+  // Unicidad parcial en PostgreSQL: solo una venta en estado 'Completada'
+  // puede tener la misma referencia (permite reutilizar un abono vigente tras
+  // anular una venta con metodo_devolucion = 'Reutilizar_Abono' — DEC-VEN-03).
   referencia_pago: {
     type: DataTypes.STRING(6),
     allowNull: true,
-    unique: true,
+  },
+  estado_abono_yape: {
+    type: DataTypes.STRING(30),
+    allowNull: true,
+  },
+  metodo_devolucion: {
+    type: DataTypes.STRING(30),
+    allowNull: true,
+  },
+  venta_reemplazada_id: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+    references: {
+      model: 'ventas',
+      key: 'id',
+    },
+  },
+  emisor_nombre_snapshot: {
+    type: DataTypes.STRING(255),
+    allowNull: true,
+  },
+  emisor_ruc_snapshot: {
+    type: DataTypes.STRING(20),
+    allowNull: true,
+  },
+  emisor_direccion_snapshot: {
+    type: DataTypes.STRING(255),
+    allowNull: true,
+  },
+  emisor_telefono_snapshot: {
+    type: DataTypes.STRING(50),
+    allowNull: true,
+  },
+  igv_porcentaje_snapshot: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
   },
   estado: {
     type: DataTypes.ENUM('Completada', 'Anulada'),
@@ -149,6 +209,15 @@ const Venta = sequelize.define('Venta', {
       fields: ['idempotency_key'],
       where: { idempotency_key: { [Op.ne]: null } },
       name: 'ventas_idempotency_key_unique',
+    },
+    {
+      unique: true,
+      fields: ['referencia_pago'],
+      where: {
+        referencia_pago: { [Op.ne]: null },
+        estado: 'Completada',
+      },
+      name: 'ventas_referencia_pago_completada_unique',
     },
   ],
 });

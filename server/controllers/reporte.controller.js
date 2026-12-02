@@ -21,6 +21,18 @@ const { construirFiltroFechaPeru, hoyPeru } = require('../utils/fechas');
 
 const MAX_INT_PG = 2147483647;
 
+const redondear2 = (valor) => {
+  const num = Number(valor);
+  if (!Number.isFinite(num)) return 0;
+  const r = Number(num.toFixed(2));
+  return r === 0 ? 0 : r;
+};
+
+const extraerFechasQuery = (query = {}) => ({
+  fecha_inicio: query.fecha_inicio !== undefined ? query.fecha_inicio : query.desde,
+  fecha_hasta: query.fecha_hasta !== undefined ? query.fecha_hasta : query.hasta,
+});
+
 const parsearEnteroRango = (valor, { porDefecto, min, max, nombre }) => {
   if (valor === undefined || valor === null || valor === '') {
     return { ok: true, valor: porDefecto };
@@ -46,7 +58,7 @@ const validarRangoFecha = (fecha_inicio, fecha_hasta) => {
 };
 
 const armarWhereFecha = (req) => {
-  const { fecha_inicio, fecha_hasta } = req.query;
+  const { fecha_inicio, fecha_hasta } = extraerFechasQuery(req.query);
   const resultado = construirFiltroFechaPeru(fecha_inicio, fecha_hasta, Op);
   if (!resultado.ok) throw { status: 400, mensaje: resultado.error };
   if (!resultado.where) return {};
@@ -55,19 +67,53 @@ const armarWhereFecha = (req) => {
 
 const resumenVentas = async (req, res) => {
   try {
-    const whereVenta = { ...armarWhereFecha(req), estado: 'Completada' };
+    const whereFecha = armarWhereFecha(req);
 
+    // DEC-REP-02: mantiene el corte calendario estricto America/Lima por Venta.createdAt
+    // y desglosa Yape conciliado vs pendiente y devoluciones (efectivo vs extorno/abono Yape).
     const data = await Venta.findAll({
-      where: whereVenta,
+      where: whereFecha,
       attributes: [
-        [sequelize.fn('COUNT', sequelize.col('id')), 'total_ventas'],
-        [sequelize.fn('SUM', sequelize.col('monto_total')), 'monto_total'],
-        [sequelize.fn('AVG', sequelize.col('monto_total')), 'promedio_venta'],
+        [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Completada')`), 'total_ventas'],
+        [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Completada' THEN "monto_total" ELSE 0 END), 0)`), 'monto_total'],
+        [sequelize.literal(`COALESCE(AVG(CASE WHEN "estado" = 'Completada' THEN "monto_total" END), 0)`), 'promedio_venta'],
+        [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Completada' AND "metodo_pago" = 'Efectivo' THEN "monto_total" ELSE 0 END), 0)`), 'efectivo_total'],
+        [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Completada' AND "metodo_pago" = 'Efectivo')`), 'cantidad_efectivo'],
+        [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Completada' AND "metodo_pago" = 'Yape' THEN "monto_total" ELSE 0 END), 0)`), 'yape_total'],
+        [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Completada' AND "metodo_pago" = 'Yape')`), 'cantidad_yape'],
+        [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Completada' AND "metodo_pago" = 'Yape' AND "yape_verificado" = true THEN "monto_total" ELSE 0 END), 0)`), 'yape_conciliado'],
+        [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Completada' AND "metodo_pago" = 'Yape' AND "yape_verificado" = true)`), 'cantidad_yape_conciliado'],
+        [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Completada' AND "metodo_pago" = 'Yape' AND COALESCE("yape_verificado", false) = false THEN "monto_total" ELSE 0 END), 0)`), 'yape_pendiente'],
+        [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Completada' AND "metodo_pago" = 'Yape' AND COALESCE("yape_verificado", false) = false)`), 'cantidad_yape_pendiente'],
+        [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Anulada' AND ("metodo_pago" = 'Efectivo' OR "metodo_devolucion" = 'Efectivo') THEN "monto_total" ELSE 0 END), 0)`), 'devuelto_efectivo'],
+        [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Anulada' AND ("metodo_pago" = 'Efectivo' OR "metodo_devolucion" = 'Efectivo'))`), 'cantidad_devuelto_efectivo'],
+        [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Anulada' AND "metodo_pago" = 'Yape' AND "metodo_devolucion" = 'Extorno_Yape' THEN "monto_total" ELSE 0 END), 0)`), 'devuelto_yape_extorno'],
+        [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Anulada' AND "metodo_pago" = 'Yape' AND "metodo_devolucion" = 'Extorno_Yape')`), 'cantidad_devuelto_yape_extorno'],
+        [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Anulada' AND "metodo_pago" = 'Yape' AND "estado_abono_yape" = 'vigente' THEN "monto_total" ELSE 0 END), 0)`), 'abono_yape_reutilizable'],
+        [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Anulada' AND "metodo_pago" = 'Yape' AND "estado_abono_yape" = 'vigente')`), 'cantidad_abono_yape_reutilizable'],
       ],
       raw: true,
     });
 
-    return res.status(200).json(presentarResumenVentas(data[0]));
+    const row = data[0] || {};
+    const base = presentarResumenVentas(row);
+    return res.status(200).json({
+      ...base,
+      efectivo_total: redondear2(row.efectivo_total),
+      cantidad_efectivo: parseInt(row.cantidad_efectivo, 10) || 0,
+      yape_total: redondear2(row.yape_total),
+      cantidad_yape: parseInt(row.cantidad_yape, 10) || 0,
+      yape_conciliado: redondear2(row.yape_conciliado),
+      cantidad_yape_conciliado: parseInt(row.cantidad_yape_conciliado, 10) || 0,
+      yape_pendiente: redondear2(row.yape_pendiente),
+      cantidad_yape_pendiente: parseInt(row.cantidad_yape_pendiente, 10) || 0,
+      devuelto_efectivo: redondear2(row.devuelto_efectivo),
+      cantidad_devuelto_efectivo: parseInt(row.cantidad_devuelto_efectivo, 10) || 0,
+      devuelto_yape_extorno: redondear2(row.devuelto_yape_extorno),
+      cantidad_devuelto_yape_extorno: parseInt(row.cantidad_devuelto_yape_extorno, 10) || 0,
+      abono_yape_reutilizable: redondear2(row.abono_yape_reutilizable),
+      cantidad_abono_yape_reutilizable: parseInt(row.cantidad_abono_yape_reutilizable, 10) || 0,
+    });
   } catch (err) {
     if (err.status && err.mensaje) return res.status(err.status).json({ mensaje: err.mensaje });
     console.error('Error en resumenVentas:', err);
@@ -155,23 +201,277 @@ const ventasPorDia = async (req, res) => {
 
 const ventasPorMetodoPago = async (req, res) => {
   try {
-    const whereVenta = { ...armarWhereFecha(req), estado: 'Completada' };
+    const whereFecha = armarWhereFecha(req);
 
+    // DEC-REP-02: conserva las claves base (metodo_pago, total_ventas, monto_total)
+    // y añade desglose explícito de Yape conciliado vs pendiente y devoluciones.
     const data = await Venta.findAll({
-      where: whereVenta,
+      where: whereFecha,
       attributes: [
         'metodo_pago',
-        [sequelize.fn('COUNT', sequelize.col('id')), 'total_ventas'],
-        [sequelize.fn('SUM', sequelize.col('monto_total')), 'monto_total'],
+        [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Completada')`), 'total_ventas'],
+        [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Completada' THEN "monto_total" ELSE 0 END), 0)`), 'monto_total'],
+        [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Completada' AND "metodo_pago" = 'Yape' AND "yape_verificado" = true THEN "monto_total" ELSE 0 END), 0)`), 'yape_conciliado'],
+        [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Completada' AND "metodo_pago" = 'Yape' AND "yape_verificado" = true)`), 'cantidad_yape_conciliado'],
+        [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Completada' AND "metodo_pago" = 'Yape' AND COALESCE("yape_verificado", false) = false THEN "monto_total" ELSE 0 END), 0)`), 'yape_pendiente'],
+        [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Completada' AND "metodo_pago" = 'Yape' AND COALESCE("yape_verificado", false) = false)`), 'cantidad_yape_pendiente'],
+        [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Anulada' AND ("metodo_pago" = 'Efectivo' OR "metodo_devolucion" = 'Efectivo') THEN "monto_total" ELSE 0 END), 0)`), 'devuelto_efectivo'],
+        [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Anulada' AND ("metodo_pago" = 'Efectivo' OR "metodo_devolucion" = 'Efectivo'))`), 'cantidad_devuelto_efectivo'],
+        [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Anulada' AND "metodo_pago" = 'Yape' AND "metodo_devolucion" = 'Extorno_Yape' THEN "monto_total" ELSE 0 END), 0)`), 'devuelto_yape_extorno'],
+        [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Anulada' AND "metodo_pago" = 'Yape' AND "metodo_devolucion" = 'Extorno_Yape')`), 'cantidad_devuelto_yape_extorno'],
+        [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Anulada' AND "metodo_pago" = 'Yape' AND "estado_abono_yape" = 'vigente' THEN "monto_total" ELSE 0 END), 0)`), 'abono_yape_reutilizable'],
+        [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Anulada' AND "metodo_pago" = 'Yape' AND "estado_abono_yape" = 'vigente')`), 'cantidad_abono_yape_reutilizable'],
       ],
       group: ['metodo_pago'],
+      order: [['metodo_pago', 'ASC']],
       raw: true,
     });
 
-    return res.status(200).json(data.map(presentarMetodoPago));
+    const resultado = data.map((row) => ({
+      ...presentarMetodoPago(row),
+      yape_conciliado: redondear2(row.yape_conciliado),
+      cantidad_yape_conciliado: parseInt(row.cantidad_yape_conciliado, 10) || 0,
+      yape_pendiente: redondear2(row.yape_pendiente),
+      cantidad_yape_pendiente: parseInt(row.cantidad_yape_pendiente, 10) || 0,
+      devuelto_efectivo: redondear2(row.devuelto_efectivo),
+      cantidad_devuelto_efectivo: parseInt(row.cantidad_devuelto_efectivo, 10) || 0,
+      devuelto_yape_extorno: redondear2(row.devuelto_yape_extorno),
+      cantidad_devuelto_yape_extorno: parseInt(row.cantidad_devuelto_yape_extorno, 10) || 0,
+      abono_yape_reutilizable: redondear2(row.abono_yape_reutilizable),
+      cantidad_abono_yape_reutilizable: parseInt(row.cantidad_abono_yape_reutilizable, 10) || 0,
+    }));
+
+    return res.status(200).json(resultado);
   } catch (err) {
     if (err.status && err.mensaje) return res.status(err.status).json({ mensaje: err.mensaje });
     console.error('Error en ventasPorMetodoPago:', err);
+    return res.status(500).json({ mensaje: 'Error interno del servidor' });
+  }
+};
+
+// DEC-REP-02: Conciliación por turno (incluye turnos nocturnos que cruzan medianoche Lima).
+// Filtra turnos cuya fecha_apertura o alguna venta Completada cae en [desde, hasta) (o por turno_id)
+// y devuelve el total del turno con desglose por día calendario America/Lima.
+const conciliacionTurnos = async (req, res) => {
+  try {
+    const { fecha_inicio, fecha_hasta } = extraerFechasQuery(req.query);
+    const filtroFecha = construirFiltroFechaPeru(fecha_inicio, fecha_hasta, Op);
+    if (!filtroFecha.ok) {
+      return res.status(400).json({ mensaje: filtroFecha.error });
+    }
+
+    const turnoIdParsed = parsearEnteroRango(req.query?.turno_id, {
+      porDefecto: null,
+      min: 1,
+      max: MAX_INT_PG,
+      nombre: 'turno_id',
+    });
+    if (!turnoIdParsed.ok) {
+      return res.status(400).json({ mensaje: turnoIdParsed.error });
+    }
+    const turnoId = turnoIdParsed.valor;
+
+    const condiciones = [];
+    const reemplazos = {};
+
+    if (turnoId !== null) {
+      condiciones.push('t.id = :turnoId');
+      reemplazos.turnoId = turnoId;
+    }
+
+    if (filtroFecha.inicio || filtroFecha.finExclusivo) {
+      const condApertura = [];
+      const condVenta = [];
+      if (filtroFecha.inicio) {
+        condApertura.push('t.fecha_apertura >= :desde');
+        condVenta.push('v."createdAt" >= :desde');
+        reemplazos.desde = filtroFecha.inicio;
+      }
+      if (filtroFecha.finExclusivo) {
+        condApertura.push('t.fecha_apertura < :hasta');
+        condVenta.push('v."createdAt" < :hasta');
+        reemplazos.hasta = filtroFecha.finExclusivo;
+      }
+      condiciones.push(
+        `((${condApertura.join(' AND ')}) OR EXISTS (SELECT 1 FROM ventas v WHERE v.turno_id = t.id AND v.estado = 'Completada' AND ${condVenta.join(' AND ')}))`
+      );
+    }
+
+    const whereSql = condiciones.length > 0 ? `WHERE ${condiciones.join(' AND ')}` : '';
+
+    const sqlTurnos = `
+      SELECT
+        t.id,
+        t.usuario_id,
+        t.estado,
+        t.fecha_apertura,
+        t.fecha_cierre,
+        t.monto_apertura,
+        TO_CHAR((t.fecha_apertura AT TIME ZONE 'America/Lima')::date, 'YYYY-MM-DD') AS fecha_apertura_lima,
+        CASE
+          WHEN t.fecha_cierre IS NOT NULL
+            THEN TO_CHAR((t.fecha_cierre AT TIME ZONE 'America/Lima')::date, 'YYYY-MM-DD')
+          ELSE NULL
+        END AS fecha_cierre_lima,
+        u.id AS cajero_id,
+        u.nombre AS cajero_nombre,
+        u.rol AS cajero_rol
+      FROM turnos t
+      JOIN usuarios u ON u.id = t.usuario_id
+      ${whereSql}
+      ORDER BY t.fecha_apertura DESC, t.id DESC
+    `;
+
+    const turnos = await sequelize.query(sqlTurnos, {
+      replacements: reemplazos,
+      type: QueryTypes.SELECT,
+    });
+
+    if (!turnos.length) {
+      return res.status(200).json([]);
+    }
+
+    const turnoIds = turnos.map((t) => t.id);
+
+    const sqlDesgloseDia = `
+      SELECT
+        v.turno_id,
+        TO_CHAR((v."createdAt" AT TIME ZONE 'America/Lima')::date, 'YYYY-MM-DD') AS fecha_lima,
+        CAST(COUNT(v.id) AS INTEGER) AS cantidad_ventas,
+        ROUND(COALESCE(SUM(v.monto_total), 0), 2) AS total
+      FROM ventas v
+      WHERE v.turno_id IN (:turnoIds)
+        AND v.estado = 'Completada'
+      GROUP BY v.turno_id, (v."createdAt" AT TIME ZONE 'America/Lima')::date
+      ORDER BY v.turno_id ASC, fecha_lima ASC
+    `;
+
+    const sqlVentasTurno = `
+      SELECT
+        v.turno_id,
+        CAST(COUNT(*) FILTER (WHERE v.estado = 'Completada') AS INTEGER) AS cantidad_ventas_turno,
+        ROUND(COALESCE(SUM(CASE WHEN v.estado = 'Completada' THEN v.monto_total ELSE 0 END), 0), 2) AS total_ventas_turno,
+        ROUND(COALESCE(SUM(CASE WHEN v.estado = 'Completada' AND v.metodo_pago = 'Efectivo' THEN v.monto_total ELSE 0 END), 0), 2) AS efectivo_ventas,
+        ROUND(COALESCE(SUM(CASE WHEN v.estado = 'Completada' AND v.metodo_pago = 'Yape' AND v.yape_verificado = true THEN v.monto_total ELSE 0 END), 0), 2) AS yape_conciliado,
+        CAST(COUNT(*) FILTER (WHERE v.estado = 'Completada' AND v.metodo_pago = 'Yape' AND v.yape_verificado = true) AS INTEGER) AS cantidad_yape_conciliado,
+        ROUND(COALESCE(SUM(CASE WHEN v.estado = 'Completada' AND v.metodo_pago = 'Yape' AND COALESCE(v.yape_verificado, false) = false THEN v.monto_total ELSE 0 END), 0), 2) AS yape_pendiente,
+        CAST(COUNT(*) FILTER (WHERE v.estado = 'Completada' AND v.metodo_pago = 'Yape' AND COALESCE(v.yape_verificado, false) = false) AS INTEGER) AS cantidad_yape_pendiente,
+        ROUND(COALESCE(SUM(CASE WHEN v.estado = 'Anulada' AND (v.metodo_pago = 'Efectivo' OR v.metodo_devolucion = 'Efectivo') THEN v.monto_total ELSE 0 END), 0), 2) AS devuelto_efectivo,
+        ROUND(COALESCE(SUM(CASE WHEN v.estado = 'Anulada' AND v.metodo_pago = 'Yape' AND v.metodo_devolucion = 'Extorno_Yape' THEN v.monto_total ELSE 0 END), 0), 2) AS devuelto_yape_extorno,
+        ROUND(COALESCE(SUM(CASE WHEN v.estado = 'Anulada' AND v.metodo_pago = 'Yape' AND v.estado_abono_yape = 'vigente' THEN v.monto_total ELSE 0 END), 0), 2) AS abono_yape_reutilizable
+      FROM ventas v
+      WHERE v.turno_id IN (:turnoIds)
+      GROUP BY v.turno_id
+    `;
+
+    const sqlMovimientosTurno = `
+      SELECT
+        m.turno_id,
+        ROUND(COALESCE(SUM(CASE WHEN m.tipo = 'Ingreso' THEN m.monto ELSE 0 END), 0), 2) AS ingresos_manuales,
+        ROUND(COALESCE(SUM(CASE WHEN m.tipo = 'Egreso' THEN m.monto ELSE 0 END), 0), 2) AS egresos_manuales,
+        ROUND(COALESCE(SUM(CASE
+          WHEN m.metodo = 'Efectivo' AND m.tipo IN ('Apertura', 'Venta', 'Ingreso') THEN m.monto
+          WHEN m.metodo = 'Efectivo' AND m.tipo IN ('Egreso', 'Anulacion') THEN -m.monto
+          ELSE 0
+        END), 0), 2) AS esperado_efectivo_mov,
+        ROUND(COALESCE(SUM(CASE
+          WHEN m.metodo = 'Yape' AND m.tipo IN ('Apertura', 'Venta', 'Ingreso') THEN m.monto
+          WHEN m.metodo = 'Yape' AND m.tipo IN ('Egreso', 'Anulacion') THEN -m.monto
+          ELSE 0
+        END), 0), 2) AS esperado_yape_mov,
+        CAST(COUNT(m.id) AS INTEGER) AS cantidad_movimientos
+      FROM movimientos_caja m
+      WHERE m.turno_id IN (:turnoIds)
+      GROUP BY m.turno_id
+    `;
+
+    const [desgloseRows, ventasRows, movRows] = await Promise.all([
+      sequelize.query(sqlDesgloseDia, { replacements: { turnoIds }, type: QueryTypes.SELECT }),
+      sequelize.query(sqlVentasTurno, { replacements: { turnoIds }, type: QueryTypes.SELECT }),
+      sequelize.query(sqlMovimientosTurno, { replacements: { turnoIds }, type: QueryTypes.SELECT }),
+    ]);
+
+    const mapaDesglose = new Map();
+    for (const row of desgloseRows) {
+      const lista = mapaDesglose.get(row.turno_id) || [];
+      lista.push({
+        fecha_lima: row.fecha_lima,
+        cantidad_ventas: parseInt(row.cantidad_ventas, 10) || 0,
+        total: redondear2(row.total),
+      });
+      mapaDesglose.set(row.turno_id, lista);
+    }
+
+    const mapaVentas = new Map(ventasRows.map((r) => [r.turno_id, r]));
+    const mapaMovs = new Map(movRows.map((r) => [r.turno_id, r]));
+
+    const resultado = turnos.map((t) => {
+      const desglose = mapaDesglose.get(t.id) || [];
+      const vRow = mapaVentas.get(t.id) || {};
+      const mRow = mapaMovs.get(t.id) || {};
+
+      const fechasSet = new Set();
+      if (t.fecha_apertura_lima) fechasSet.add(t.fecha_apertura_lima);
+      if (t.fecha_cierre_lima) fechasSet.add(t.fecha_cierre_lima);
+      for (const d of desglose) {
+        if (d.fecha_lima) fechasSet.add(d.fecha_lima);
+      }
+      const cruzaMedianoche = desglose.length > 1 || fechasSet.size > 1;
+
+      const montoApertura = redondear2(t.monto_apertura);
+      const efectivoVentas = redondear2(vRow.efectivo_ventas);
+      const yapeConciliado = redondear2(vRow.yape_conciliado);
+      const yapePendiente = redondear2(vRow.yape_pendiente);
+      const ingresosManuales = redondear2(mRow.ingresos_manuales);
+      const egresosManuales = redondear2(mRow.egresos_manuales);
+      const devueltoEfectivo = redondear2(vRow.devuelto_efectivo);
+      const devueltoYapeExtorno = redondear2(vRow.devuelto_yape_extorno);
+      const abonoYapeReutilizable = redondear2(vRow.abono_yape_reutilizable);
+      const cantidadMovimientos = parseInt(mRow.cantidad_movimientos, 10) || 0;
+
+      const esperadoEfectivo = cantidadMovimientos > 0
+        ? redondear2(mRow.esperado_efectivo_mov)
+        : redondear2(montoApertura + efectivoVentas + ingresosManuales - egresosManuales - devueltoEfectivo);
+      const esperadoYape = cantidadMovimientos > 0
+        ? redondear2(mRow.esperado_yape_mov)
+        : redondear2(yapeConciliado + yapePendiente);
+
+      return {
+        turno_id: t.id,
+        cajero: {
+          id: t.cajero_id ?? t.usuario_id,
+          nombre: t.cajero_nombre || '',
+          rol: t.cajero_rol || '',
+        },
+        estado: t.estado,
+        fecha_apertura: t.fecha_apertura,
+        fecha_cierre: t.fecha_cierre || null,
+        fecha_apertura_lima: t.fecha_apertura_lima || null,
+        fecha_cierre_lima: t.fecha_cierre_lima || null,
+        monto_apertura: montoApertura,
+        cantidad_ventas_turno: parseInt(vRow.cantidad_ventas_turno, 10) || 0,
+        total_ventas_turno: redondear2(vRow.total_ventas_turno),
+        desglose_por_dia: desglose,
+        cruza_medianoche: cruzaMedianoche,
+        efectivo_ventas: efectivoVentas,
+        yape_conciliado: yapeConciliado,
+        cantidad_yape_conciliado: parseInt(vRow.cantidad_yape_conciliado, 10) || 0,
+        yape_pendiente: yapePendiente,
+        cantidad_yape_pendiente: parseInt(vRow.cantidad_yape_pendiente, 10) || 0,
+        ingresos_manuales: ingresosManuales,
+        egresos_manuales: egresosManuales,
+        devuelto_efectivo: devueltoEfectivo,
+        devuelto_yape_extorno: devueltoYapeExtorno,
+        abono_yape_reutilizable: abonoYapeReutilizable,
+        esperado_efectivo: esperadoEfectivo,
+        esperado_yape: esperadoYape,
+      };
+    });
+
+    return res.status(200).json(resultado);
+  } catch (err) {
+    if (err.status && err.mensaje) return res.status(err.status).json({ mensaje: err.mensaje });
+    console.error('Error en conciliacionTurnos:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
   }
 };
@@ -329,7 +629,7 @@ const resumenInventario = async (req, res) => {
 
 const margenProductos = async (req, res) => {
   try {
-    const { fecha_inicio, fecha_hasta } = req.query;
+    const { fecha_inicio, fecha_hasta } = extraerFechasQuery(req.query);
     const filtroFecha = construirFiltroFechaPeru(fecha_inicio, fecha_hasta, Op);
     if (!filtroFecha.ok) return res.status(400).json({ mensaje: filtroFecha.error });
 
@@ -423,7 +723,7 @@ const margenProductos = async (req, res) => {
 
 const mermasPorMotivo = async (req, res) => {
   try {
-    const { fecha_inicio, fecha_hasta } = req.query;
+    const { fecha_inicio, fecha_hasta } = extraerFechasQuery(req.query);
     const filtroFecha = construirFiltroFechaPeru(fecha_inicio, fecha_hasta, Op);
     if (!filtroFecha.ok) return res.status(400).json({ mensaje: filtroFecha.error });
 
@@ -491,6 +791,8 @@ module.exports = {
   productosTop,
   ventasPorDia,
   ventasPorMetodoPago,
+  recaudacionMetodoPago: ventasPorMetodoPago,
+  conciliacionTurnos,
   stockCritico,
   resumenInventario,
   margenProductos,

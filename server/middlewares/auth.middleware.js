@@ -11,6 +11,7 @@ const MSG_SERVICIO_NO_DISPONIBLE = 'Servicio temporalmente no disponible. Intent
 const MENSAJES_MOTIVO = {
   'Cambio de contraseña': 'La contraseña de tu cuenta fue cambiada. Vuelve a iniciar sesión.',
   'Cierre forzado por SuperAdmin': 'Un SuperAdmin cerró tu sesión.',
+  'Cambio de rol por SuperAdmin': 'Tu rol fue modificado por un SuperAdmin. Vuelve a iniciar sesión.',
   'Nuevo inicio de sesión en otro dispositivo': 'Se inició sesión con esta cuenta desde otro dispositivo.',
 };
 

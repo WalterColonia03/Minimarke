@@ -457,10 +457,11 @@ describe('[BLOQUE-1] Verificación de integración en PostgreSQL real', () => {
     expect(ingRes.status).toBe(201);
 
     // Egreso > efectivo disponible (550.01 > 550.00) -> 400 sin crear movimiento
+    // (DEC-CAJ-02/03: Egreso manual solo Administrador/SuperAdmin; se envía con adm.token + turno_id)
     const egrExcess = await request(app)
       .post('/api/caja/movimientos')
-      .set('Authorization', `Bearer ${ven1.token}`)
-      .send({ tipo: 'Egreso', descripcion: 'Retiro excesivo', monto: 550.01 });
+      .set('Authorization', `Bearer ${adm.token}`)
+      .send({ turno_id: turnoId, tipo: 'Egreso', descripcion: 'Retiro excesivo', monto: 550.01 });
     expect(egrExcess.status).toBe(400);
     expect(egrExcess.body.mensaje).toMatch(/insuficiente/i);
 
@@ -534,8 +535,8 @@ describe('[BLOQUE-1] Verificación de integración en PostgreSQL real', () => {
     expect(open2.status).toBe(201);
     const egrOk = await request(app)
       .post('/api/caja/movimientos')
-      .set('Authorization', `Bearer ${ven2.token}`)
-      .send({ tipo: 'Egreso', descripcion: 'Pago proveedor menor', monto: 20 });
+      .set('Authorization', `Bearer ${adm.token}`)
+      .send({ turno_id: open2.body.id, tipo: 'Egreso', descripcion: 'Pago proveedor menor', monto: 20 });
     expect(egrOk.status).toBe(201);
 
     const close2 = await request(app)

@@ -516,7 +516,7 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada }) {
 
           <div>
             <label className="mb-1 block text-sm font-medium text-gray-700">
-              Costo unitario <span className="text-xs font-normal text-gray-400">(opcional)</span>
+              Costo unitario (S/) <span className="text-xs font-normal text-gray-400">(opcional)</span>
             </label>
             <input
               {...propsMonto(costoUnitario, setCostoUnitario)}
@@ -675,7 +675,16 @@ export default function SolicitudesPage() {
       </div>
 
       {error && (
-        <div className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">{error}</div>
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => cargarDatos(false)}
+            className="rounded-lg border border-red-200 bg-white px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
+          >
+            Reintentar
+          </button>
+        </div>
       )}
 
       <div className="flex flex-wrap gap-2">
@@ -697,7 +706,9 @@ export default function SolicitudesPage() {
       <div className="overflow-x-auto rounded-2xl border border-gray-100 bg-white shadow-sm">
         {solicitudesFiltradas.length === 0 ? (
           <div className="flex h-32 items-center justify-center text-sm text-gray-400">
-            No hay solicitudes registradas
+            {solicitudes.length === 0
+              ? 'No hay solicitudes registradas'
+              : 'No se encontraron solicitudes para el estado seleccionado'}
           </div>
         ) : (
           <table className="w-full text-left text-sm">

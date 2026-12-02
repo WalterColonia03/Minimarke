@@ -155,12 +155,11 @@ test.describe('[BLOQUE-2-E2E] Demostraciones críticas en navegador real + Postg
     await expect(page.getByRole('button', { name: /realizar venta/i })).toBeDisabled();
     await saveScreenshot(page, 'e2e-b2-1a-pos-vencido-bloqueado.png');
 
-    // Salir como Vendedor (con turno abierto aparece diálogo de confirmación)
+    // Salir como Vendedor (con turno abierto aparece diálogo de confirmación tras consultar /caja/activo)
     await page.getByRole('button', { name: /cerrar sesión/i }).click();
-    const confirmSalir = page.getByRole('button', { name: /confirmar/i });
-    if ((await confirmSalir.count()) > 0) {
-      await confirmSalir.first().click();
-    }
+    const confirmSalir = page.getByRole('button', { name: /confirmar/i }).first();
+    await expect(confirmSalir).toBeVisible();
+    await confirmSalir.click();
     await expect(page).toHaveURL(/\/login$/);
 
     // 2. Almacenero en /productos ubica las 10 uds vencidas y da de baja Vencido(10)

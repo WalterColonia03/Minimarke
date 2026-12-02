@@ -1,8 +1,8 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Plus, Search, Pencil, EyeOff, Eye, X, Trash2, AlertTriangle, Loader2, Package, ScanLine, Layers } from 'lucide-react';
+import { Plus, Search, Pencil, EyeOff, Eye, X, Trash2, AlertTriangle, Loader2, Package, ScanLine, Layers, RefreshCw } from 'lucide-react';
 import api from '../../utils/axios';
-import { formatMoneda, formatStock, formatFecha, sanitizarMonto, handlePasteMonto } from '../../utils/format';
+import { formatStock, formatFecha, sanitizarMonto, handlePasteMonto } from '../../utils/format';
 import { useAuth } from '../../context/AuthContext';
 import { rolSatisface } from '../../utils/roles';
 import { useStockSync } from '../../context/StockSyncContext';
@@ -11,6 +11,12 @@ import Spinner from '../../components/Spinner';
 import ConfirmDialog from '../../components/ConfirmDialog';
 import Toast from '../../components/Toast';
 import useToast from '../../hooks/useToast';
+
+// Símbolo monetario oficial S/ (Ley N.° 30381 / DEC-MSG-01).
+function formatSoles(valor) {
+  const num = Number(valor ?? 0);
+  return `S/ ${(Number.isFinite(num) ? num : 0).toFixed(2)}`;
+}
 
 // Valores que puede traer la URL en ?alerta=... (ej. al llegar desde el
 // Dashboard) mapeados al valor interno de filtroAlerta. Cualquier otro valor
@@ -122,6 +128,7 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
   const handleBuscarCodigo = async () => {
     const codigo = codigoBarras.trim();
     if (!codigo || buscandoCodigo) return;
+
     buscarAbortRef.current?.abort();
     const controller = new AbortController();
     buscarAbortRef.current = controller;
@@ -134,21 +141,53 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
+
       if (data.ya_existe) {
         setYaExiste(data.producto);
-      } else if (data.encontrado) {
+      } else if (data.estado === 'encontrado' || data.encontrado) {
         if (data.nombre) setNombre(data.nombre);
         if (data.marca) setMarca(data.marca);
         if (data.categoria_id_sugerido) setCategoriaId(String(data.categoria_id_sugerido));
         setImagenPreview(data.imagen_url || null);
         setAutocompletado(true);
-        setMensajeBusqueda({ tipo: 'exito', texto: 'Datos completados automáticamente. Verifica antes de guardar.' });
+        setMensajeBusqueda({
+          tipo: 'exito',
+          estado: 'encontrado',
+          texto: 'Datos completados automáticamente. Verifica antes de guardar.',
+        });
+      } else if (data.estado === 'servicio_no_disponible') {
+        // DEC-QA-01: conserva todos los campos ya escritos y distingue caída del servicio externo.
+        setMensajeBusqueda({
+          tipo: 'advertencia',
+          estado: 'servicio_no_disponible',
+          texto: data.mensaje || 'El servicio externo de códigos de barras no está disponible temporalmente. Puedes reintentar o completar los datos manualmente.',
+        });
       } else {
-        setMensajeBusqueda({ tipo: 'info', texto: 'No se encontró información para este código. Completa los datos manualmente.' });
+        // DEC-QA-01: al menos una fuente respondió confirmando ausencia; preserva borrador actual.
+        setMensajeBusqueda({
+          tipo: 'info',
+          estado: 'no_encontrado',
+          texto: data.mensaje || 'No se encontró información para este código en los catálogos externos. Completa los datos manualmente.',
+        });
       }
     } catch (err) {
       if (esCancelacion(err)) return;
-      setMensajeBusqueda({ tipo: 'info', texto: 'No se pudo consultar el código de barras. Completa los datos manualmente.' });
+      const status = err.response?.status;
+      const mensajeSrv = err.response?.data?.mensaje || err.response?.data?.message;
+      if (status === 400) {
+        // DEC-QA-01: muestra el error real de formato (6-14 dígitos) sin sobrescribir borrador.
+        setMensajeBusqueda({
+          tipo: 'error',
+          estado: 'formato_invalido',
+          texto: mensajeSrv || 'Código de barras inválido. Debe tener entre 6 y 14 dígitos numéricos.',
+        });
+      } else {
+        setMensajeBusqueda({
+          tipo: 'advertencia',
+          estado: 'servicio_no_disponible',
+          texto: mensajeSrv || 'El servicio externo de códigos de barras no está disponible en este momento. Puedes reintentar o completar los datos manualmente.',
+        });
+      }
     } finally {
       if (!controller.signal.aborted) {
         setBuscandoCodigo(false);
@@ -248,30 +287,50 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
           {esCreacion ? (
             <div>
               <label className="mb-1 block text-sm font-medium text-gray-700">Código de Barras</label>
-              <div className="relative">
-                <ScanLine className={`absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 transition-colors ${barcodeFocused ? 'text-green-500' : 'text-gray-400'}`} />
-                <input
-                  ref={inputCodigoRef}
-                  type="text"
-                  value={codigoBarras}
-                  onChange={(e) => setCodigoBarras(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), handleBuscarCodigo())}
-                  onFocus={() => setBarcodeFocused(true)}
-                  onBlur={() => setBarcodeFocused(false)}
-                  placeholder={barcodeFocused ? 'Escanea o escribe el código...' : 'Haz clic aquí para escanear'}
-                  autoFocus
-                  className={`w-full rounded-lg border-2 px-4 py-2 pl-10 pr-32 focus:outline-none focus:ring-2 transition-colors ${
-                    barcodeFocused ? 'border-green-400 focus:ring-green-100' : 'border-gray-200 focus:border-indigo-400 focus:ring-indigo-100'
-                  }`}
-                />
-                {buscandoCodigo ? (
-                  <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-indigo-500" />
-                ) : barcodeFocused && (
-                  <span className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1.5 text-xs text-green-600 pointer-events-none">
-                    <span className="h-2 w-2 rounded-full bg-green-500 animate-pulse" />
-                    Listo para escanear
-                  </span>
-                )}
+              <div className="flex gap-2">
+                <div className="relative flex-1">
+                  <ScanLine className={`absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 transition-colors ${barcodeFocused ? 'text-green-500' : 'text-gray-400'}`} />
+                  <input
+                    ref={inputCodigoRef}
+                    type="text"
+                    value={codigoBarras}
+                    onChange={(e) => {
+                      buscarAbortRef.current?.abort();
+                      setBuscandoCodigo(false);
+                      setCodigoBarras(e.target.value);
+                      setMensajeBusqueda(null);
+                      setYaExiste(null);
+                    }}
+                    onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), handleBuscarCodigo())}
+                    onFocus={() => setBarcodeFocused(true)}
+                    onBlur={() => setBarcodeFocused(false)}
+                    placeholder={barcodeFocused ? 'Escanea o escribe 6–14 dígitos...' : 'Haz clic aquí para escanear'}
+                    autoFocus
+                    className={`w-full rounded-lg border-2 px-4 py-2 pl-10 focus:outline-none focus:ring-2 transition-colors ${
+                      barcodeFocused ? 'border-green-400 focus:ring-green-100' : 'border-gray-200 focus:border-indigo-400 focus:ring-indigo-100'
+                    }`}
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleBuscarCodigo}
+                  disabled={!codigoBarras.trim() || buscandoCodigo}
+                  title="Buscar / Reintentar código de barras"
+                  className="flex shrink-0 items-center gap-1.5 rounded-lg bg-indigo-500 px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-indigo-600 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {buscandoCodigo ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : mensajeBusqueda?.estado === 'servicio_no_disponible' ? (
+                    <RefreshCw className="h-4 w-4" />
+                  ) : (
+                    <Search className="h-4 w-4" />
+                  )}
+                  {buscandoCodigo
+                    ? 'Buscando...'
+                    : mensajeBusqueda?.estado === 'servicio_no_disponible'
+                    ? 'Reintentar'
+                    : 'Buscar'}
+                </button>
               </div>
               {imagenPreview && (
                 <div className="mt-2 flex items-center gap-2">
@@ -280,9 +339,20 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
                 </div>
               )}
               {mensajeBusqueda && (
-                <p className={`mt-1 text-xs ${mensajeBusqueda.tipo === 'exito' ? 'text-emerald-600' : 'text-gray-500'}`}>
+                <div
+                  role={mensajeBusqueda.tipo === 'error' ? 'alert' : 'status'}
+                  className={`mt-2 rounded-lg px-3 py-2 text-xs ${
+                    mensajeBusqueda.tipo === 'exito'
+                      ? 'border border-emerald-200 bg-emerald-50 text-emerald-700'
+                      : mensajeBusqueda.tipo === 'error'
+                      ? 'border border-red-200 bg-red-50 text-red-700'
+                      : mensajeBusqueda.tipo === 'advertencia'
+                      ? 'border border-amber-200 bg-amber-50 text-amber-800'
+                      : 'border border-gray-200 bg-gray-50 text-gray-600'
+                  }`}
+                >
                   {mensajeBusqueda.texto}
-                </p>
+                </div>
               )}
               {yaExiste && (
                 <div className="mt-2 space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
@@ -368,7 +438,7 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
           <div>
             <label className="mb-1 block text-sm font-medium text-gray-700">Precio</label>
             <div className="relative">
-              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-gray-400">S./</span>
+              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-gray-400">S/</span>
               <input
                 type="text"
                 inputMode="decimal"
@@ -482,7 +552,11 @@ function ModalLotes({ abierto, onCerrar, producto }) {
       })
       .catch((err) => {
         if (esCancelacion(err)) return;
-        setError('Error al cargar los lotes de este producto');
+        if (err.response?.status === 403) {
+          setError(err.response?.data?.mensaje || 'Tu rol no tiene permisos para consultar el detalle de lotes.');
+        } else {
+          setError(err.response?.data?.mensaje || 'Error al cargar los lotes de este producto');
+        }
       })
       .finally(() => {
         if (!controller.signal.aborted) {
@@ -1012,26 +1086,31 @@ export default function ProductosPage() {
   }, []);
   const ITEMS_POR_PAGINA = 12;
   const rol = usuario?.rol;
-  const puedeDarBaja = rolSatisface(rol, ['Almacenero', 'Administrador']);
+  const esSoloLectura = rol === 'Gerente';
+  const puedeDarBaja = !esSoloLectura && rolSatisface(rol, ['Almacenero', 'Administrador']);
 
   const cargarDatos = async (silencioso = false) => {
     if (!silencioso) setLoading(true);
-    setError('');
+    if (!silencioso) setError('');
     setAdvertenciasCarga([]);
     try {
-      const [resProductos, resCategorias, resVenc, resProv] = await Promise.allSettled([
+      const solicitudes = [
         api.get('/productos'),
         api.get('/categorias'),
         api.get('/productos/vencer?dias=30'),
-        api.get('/proveedores?soloActivos=true'),
-      ]);
+      ];
+      if (!esSoloLectura) {
+        solicitudes.push(api.get('/proveedores?soloActivos=true'));
+      }
+
+      const [resProductos, resCategorias, resVenc, resProv] = await Promise.allSettled(solicitudes);
 
       if (resProductos.status === 'rejected' || resCategorias.status === 'rejected') {
         const fallo = resProductos.status === 'rejected' ? resProductos.reason : resCategorias.reason;
         if (!silencioso) {
           setError(fallo?.response?.data?.mensaje || 'Error al cargar datos de productos');
         }
-        return;
+        return false;
       }
 
       setProductos(Array.isArray(resProductos.value.data) ? resProductos.value.data : []);
@@ -1045,16 +1124,20 @@ export default function ProductosPage() {
         avisos.push('No se pudieron cargar las alertas de vencimiento (/productos/vencer).');
       }
 
-      if (resProv.status === 'fulfilled') {
-        setProveedores(Array.isArray(resProv.value.data) ? resProv.value.data : []);
-      } else {
-        setProveedores([]);
-        avisos.push('No se pudo cargar la lista de proveedores activos (/proveedores).');
+      if (!esSoloLectura && resProv) {
+        if (resProv.status === 'fulfilled') {
+          setProveedores(Array.isArray(resProv.value.data) ? resProv.value.data : []);
+        } else {
+          setProveedores([]);
+          avisos.push('No se pudo cargar la lista de proveedores activos (/proveedores).');
+        }
       }
 
       setAdvertenciasCarga(avisos);
+      return true;
     } catch (err) {
       if (!silencioso) setError(err.response?.data?.mensaje || 'Error al cargar datos');
+      return false;
     } finally {
       if (!silencioso) setLoading(false);
     }
@@ -1064,31 +1147,51 @@ export default function ProductosPage() {
   useEffect(() => {
     cargarDatos(!primeraCargaRef.current);
     primeraCargaRef.current = false;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stockVersion]);
 
-  const abrirCrear = () => { setProductoEditando(null); setModalAbierto(true); };
-  const abrirEditar = (p) => { setProductoEditando(p); setModalAbierto(true); };
+  const abrirCrear = () => {
+    if (esSoloLectura) return;
+    setProductoEditando(null);
+    setModalAbierto(true);
+  };
+  const abrirEditar = (p) => {
+    if (esSoloLectura) return;
+    setProductoEditando(p);
+    setModalAbierto(true);
+  };
 
-  const handleGuardar = () => {
+  const handleGuardar = async () => {
     setModalAbierto(false);
     setProductoEditando(null);
-    cargarDatos();
+    const recargado = await cargarDatos(true);
+    if (!recargado) {
+      mostrarError('Guardado correctamente, pero no se pudo actualizar la lista');
+    }
   };
 
   const esActivo = (p) => p.activo === true || p.activo == null;
 
   const toggleEstado = async () => {
-    if (!confirmarEstado) return;
+    if (!confirmarEstado || esSoloLectura) return;
     const p = confirmarEstado;
     const activo = esActivo(p);
     const accion = activo ? 'desactivar' : 'reactivar';
+    const participio = activo ? 'desactivado' : 'reactivado';
     setConfirmarEstado(null);
+
     try {
       await api.patch(`/productos/${p.id}/${accion}`);
-      mostrarExito(`Producto ${accion}do correctamente`);
-      cargarDatos();
     } catch (err) {
       mostrarError(err.response?.data?.mensaje || `Error al ${accion} producto`);
+      return;
+    }
+
+    const recargado = await cargarDatos(true);
+    if (recargado) {
+      mostrarExito(`Producto ${participio} correctamente`);
+    } else {
+      mostrarError(`Producto ${participio} correctamente, pero no se pudo actualizar la lista`);
     }
   };
 
@@ -1251,15 +1354,26 @@ export default function ProductosPage() {
         </div>
       )}
 
+      {esSoloLectura && (
+        <div
+          role="status"
+          className="rounded-xl border border-indigo-100 bg-indigo-50 px-4 py-3 text-sm text-indigo-800"
+        >
+          Modo solo lectura (<span className="font-semibold">Gerente</span>): puedes consultar el catálogo, filtrar alertas de stock y revisar lotes sin modificar productos.
+        </div>
+      )}
+
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-bold text-gray-800">Productos</h1>
-        <button
-          onClick={abrirCrear}
-          className="flex items-center gap-2 rounded-lg bg-[#6366f1] px-4 py-2 text-sm text-white transition-colors hover:bg-indigo-600"
-        >
-          <Plus className="h-4 w-4" />
-          Nuevo Producto
-        </button>
+        {!esSoloLectura && (
+          <button
+            onClick={abrirCrear}
+            className="flex items-center gap-2 rounded-lg bg-[#6366f1] px-4 py-2 text-sm text-white transition-colors hover:bg-indigo-600"
+          >
+            <Plus className="h-4 w-4" />
+            Nuevo Producto
+          </button>
+        )}
       </div>
 
       <div className="flex flex-wrap gap-4">
@@ -1357,7 +1471,7 @@ export default function ProductosPage() {
                     <td className="px-4 py-3 text-gray-500">
                       {p.categoria?.nombre || categorias.find((c) => String(c.id) === String(p.categoria?.id))?.nombre || '-'}
                     </td>
-                    <td className="px-4 py-3 text-gray-800">{formatMoneda(p.precio)}</td>
+                    <td className="px-4 py-3 text-gray-800">{formatSoles(p.precio)}</td>
                     <td className="px-4 py-3 text-gray-600">
                       <div className="flex flex-col gap-0.5">
                         <span className={vendible === 0 ? 'font-semibold text-red-600' : 'text-gray-700'}>
@@ -1385,13 +1499,15 @@ export default function ProductosPage() {
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2">
-                        <button
-                          onClick={() => abrirEditar(p)}
-                          className="rounded-lg p-1.5 text-[#6366f1] transition-colors hover:bg-indigo-50"
-                          title="Editar"
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </button>
+                        {!esSoloLectura && (
+                          <button
+                            onClick={() => abrirEditar(p)}
+                            className="rounded-lg p-1.5 text-[#6366f1] transition-colors hover:bg-indigo-50"
+                            title="Editar"
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </button>
+                        )}
                         <button
                           onClick={() => setModalLotes(p)}
                           className="rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100"
@@ -1399,22 +1515,24 @@ export default function ProductosPage() {
                         >
                           <Layers className="h-4 w-4" />
                         </button>
-                        <button
-                          onClick={() => setConfirmarEstado(p)}
-                          className={`rounded-lg p-1.5 transition-colors ${
-                            esActivo(p)
-                              ? 'text-red-500 hover:bg-red-50'
-                              : 'text-green-500 hover:bg-green-50'
-                          }`}
-                          title={esActivo(p) ? 'Desactivar' : 'Reactivar'}
-                        >
-                          {esActivo(p) ? (
-                            <EyeOff className="h-4 w-4" />
-                          ) : (
-                            <Eye className="h-4 w-4" />
-                          )}
-                        </button>
-                        {puedeDarBaja && esActivo(p) && (p.stock || 0) > 0 && (
+                        {!esSoloLectura && (
+                          <button
+                            onClick={() => setConfirmarEstado(p)}
+                            className={`rounded-lg p-1.5 transition-colors ${
+                              esActivo(p)
+                                ? 'text-red-500 hover:bg-red-50'
+                                : 'text-green-500 hover:bg-green-50'
+                            }`}
+                            title={esActivo(p) ? 'Desactivar' : 'Reactivar'}
+                          >
+                            {esActivo(p) ? (
+                              <EyeOff className="h-4 w-4" />
+                            ) : (
+                              <Eye className="h-4 w-4" />
+                            )}
+                          </button>
+                        )}
+                        {!esSoloLectura && puedeDarBaja && esActivo(p) && (p.stock || 0) > 0 && (
                           <button
                             onClick={() => setModalBaja(p)}
                             className="rounded-lg p-1.5 text-red-500 transition-colors hover:bg-red-50"
@@ -1423,7 +1541,7 @@ export default function ProductosPage() {
                             <Trash2 className="h-4 w-4" />
                           </button>
                         )}
-                        {esActivo(p) && vendible <= umbralStockBajo(p) && (
+                        {!esSoloLectura && esActivo(p) && vendible <= umbralStockBajo(p) && (
                           <button
                             onClick={() => setModalSolicitud(p)}
                             className="rounded-lg p-1.5 text-amber-600 transition-colors hover:bg-amber-50"
@@ -1482,27 +1600,31 @@ export default function ProductosPage() {
         </>
       )}
 
-      <ModalProducto
-        abierto={modalAbierto}
-        onCerrar={() => { setModalAbierto(false); setProductoEditando(null); }}
-        onGuardar={handleGuardar}
-        productoEditando={productoEditando}
-        categorias={categorias}
-        productos={productos}
-        onProductoExistente={abrirEditar}
-      />
+      {!esSoloLectura && (
+        <ModalProducto
+          abierto={modalAbierto}
+          onCerrar={() => { setModalAbierto(false); setProductoEditando(null); }}
+          onGuardar={handleGuardar}
+          productoEditando={productoEditando}
+          categorias={categorias}
+          productos={productos}
+          onProductoExistente={abrirEditar}
+        />
+      )}
 
-      <ModalBaja
-        abierto={!!modalBaja}
-        onCerrar={() => setModalBaja(null)}
-        producto={modalBaja}
-        onRegistrada={() => {
-          setModalBaja(null);
-          mostrarExito('Baja registrada correctamente');
-          cargarDatos();
-          notificarCambioStock();
-        }}
-      />
+      {!esSoloLectura && (
+        <ModalBaja
+          abierto={!!modalBaja}
+          onCerrar={() => setModalBaja(null)}
+          producto={modalBaja}
+          onRegistrada={() => {
+            setModalBaja(null);
+            mostrarExito('Baja registrada correctamente');
+            cargarDatos();
+            notificarCambioStock();
+          }}
+        />
+      )}
 
       <ModalLotes
         abierto={!!modalLotes}
@@ -1510,26 +1632,30 @@ export default function ProductosPage() {
         producto={modalLotes}
       />
 
-      <ModalSolicitud
-        abierto={!!modalSolicitud}
-        onCerrar={() => setModalSolicitud(null)}
-        producto={modalSolicitud}
-        proveedores={proveedores}
-        onCreada={() => {
-          setModalSolicitud(null);
-          mostrarExito('Solicitud de reposición creada');
-          cargarDatos();
-        }}
-      />
+      {!esSoloLectura && (
+        <ModalSolicitud
+          abierto={!!modalSolicitud}
+          onCerrar={() => setModalSolicitud(null)}
+          producto={modalSolicitud}
+          proveedores={proveedores}
+          onCreada={() => {
+            setModalSolicitud(null);
+            mostrarExito('Solicitud de reposición creada');
+            cargarDatos();
+          }}
+        />
+      )}
 
-      <ConfirmDialog
-        abierto={!!confirmarEstado}
-        titulo={confirmarEstado ? `${esActivo(confirmarEstado) ? 'Desactivar' : 'Reactivar'} producto` : ''}
-        mensaje={confirmarEstado ? `¿${esActivo(confirmarEstado) ? 'Desactivar' : 'Reactivar'} producto "${confirmarEstado.nombre}"?` : ''}
-        onConfirmar={toggleEstado}
-        onCancelar={() => setConfirmarEstado(null)}
-        colorConfirmar={confirmarEstado && esActivo(confirmarEstado) ? '#ef4444' : '#10b981'}
-      />
+      {!esSoloLectura && (
+        <ConfirmDialog
+          abierto={!!confirmarEstado}
+          titulo={confirmarEstado ? `${esActivo(confirmarEstado) ? 'Desactivar' : 'Reactivar'} producto` : ''}
+          mensaje={confirmarEstado ? `¿${esActivo(confirmarEstado) ? 'Desactivar' : 'Reactivar'} producto "${confirmarEstado.nombre}"?` : ''}
+          onConfirmar={toggleEstado}
+          onCancelar={() => setConfirmarEstado(null)}
+          colorConfirmar={confirmarEstado && esActivo(confirmarEstado) ? '#ef4444' : '#10b981'}
+        />
+      )}
     </div>
   );
 }

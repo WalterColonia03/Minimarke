@@ -252,23 +252,35 @@ const buscarPorCodigo = async (req, res) => {
 // ─── Buscar info de producto en APIs externas (autocompletar registro) ────────
 const buscarInfoExterna = async (req, res) => {
   try {
-    const { codigo } = req.params;
+    const codigo = typeof req.params.codigo === 'string' ? req.params.codigo.trim() : '';
     if (!codigo || !/^\d{6,14}$/.test(codigo)) {
-      return res.status(400).json({ mensaje: 'Código de barras inválido' });
+      return res.status(400).json({
+        mensaje: 'Código de barras inválido. Debe tener entre 6 y 14 dígitos numéricos.',
+      });
     }
 
     const existente = await Producto.findOne({ where: { codigo_barras: codigo }, include: INCLUDE });
     if (existente) {
       await adjuntarProximasFechas([existente]);
-      return res.status(200).json({ ya_existe: true, producto: formatearProducto(existente) });
+      return res.status(200).json({
+        ya_existe: true,
+        estado: 'ya_existe',
+        encontrado: true,
+        producto: formatearProducto(existente),
+      });
     }
 
     const resultado = await buscarEnApisExternas(codigo);
+    const estado = resultado.estado || (resultado.encontrado ? 'encontrado' : 'no_encontrado');
+    const fuentesFallidas = Array.isArray(resultado.fuentesFallidas) ? resultado.fuentesFallidas : [];
 
-    if (!resultado.encontrado) {
+    if (estado === 'servicio_no_disponible') {
       return res.status(200).json({
         ya_existe: false,
         encontrado: false,
+        estado: 'servicio_no_disponible',
+        fuentesFallidas,
+        mensaje: 'El servicio externo de códigos de barras no está disponible en este momento. Puedes reintentar o completar los datos manualmente.',
         nombre: null,
         marca: null,
         categoria_id_sugerido: null,
@@ -276,10 +288,25 @@ const buscarInfoExterna = async (req, res) => {
       });
     }
 
+    if (!resultado.encontrado) {
+      return res.status(200).json({
+        ya_existe: false,
+        encontrado: false,
+        estado: 'no_encontrado',
+        fuentesFallidas,
+        mensaje: 'No se encontró información para este código de barras en los catálogos externos.',
+        nombre: null,
+        marca: null,
+        categoria_id_sugerido: null,
+        imagen_url: null,
+      });
+    }
+
+    const datos = resultado.datos || resultado.data || {};
     let categoria_id_sugerido = null;
-    if (resultado.data.categorias_texto) {
+    if (datos.categorias_texto) {
       const categorias = await Categoria.findAll();
-      const texto = resultado.data.categorias_texto.toLowerCase();
+      const texto = datos.categorias_texto.toLowerCase();
       const match = categorias.find((c) => texto.includes(c.nombre.toLowerCase()));
       if (match) categoria_id_sugerido = match.id;
     }
@@ -287,10 +314,14 @@ const buscarInfoExterna = async (req, res) => {
     return res.status(200).json({
       ya_existe: false,
       encontrado: true,
-      nombre: resultado.data.nombre,
-      marca: resultado.data.marca,
+      estado: 'encontrado',
+      datos,
+      fuente: resultado.fuente || null,
+      fuentesFallidas,
+      nombre: datos.nombre,
+      marca: datos.marca,
       categoria_id_sugerido,
-      imagen_url: resultado.data.imagen_url,
+      imagen_url: datos.imagen_url,
     });
   } catch (err) {
     return responderErrorProducto(res, err, 'buscarInfoExterna');

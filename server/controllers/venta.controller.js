@@ -1,9 +1,13 @@
 const { Op } = require('sequelize');
 const { sequelize, Venta, DetalleVenta, Producto, Usuario, Cliente, Turno, MovimientoCaja, Configuracion, BajaInventario } = require('../models');
-const { presentarVenta, presentarLista } = require('../presenters/venta.presenter');
+const { presentarVenta } = require('../presenters/venta.presenter');
 const { consumirStockFIFO, revertirConsumo, calcularStockVigente } = require('../services/inventario.service');
 const { consultarRucSunat } = require('../services/consulta.service');
 const { inicioDiaPeru, finDiaPeruExclusivo } = require('../utils/fechas');
+const {
+  calcularEfectivoDisponibleCentavos,
+  validarIdentificacionAdquirenteBoleta,
+} = require('../utils/caja');
 const {
   MAX_DECIMAL_10_2,
   aCentavos,
@@ -11,16 +15,17 @@ const {
   parsearMontoEstricto,
 } = require('../utils/dinero');
 
-// Mismo catálogo que MOTIVOS_BAJA en inventario.controller.js (sin config
-// compartida cliente/servidor ni entre controllers en este proyecto) — una
-// devolución que no repone stock a un producto es, en el fondo, una baja.
+// Mismo catálogo que MOTIVOS_BAJA en inventario.controller.js — una devolución
+// que no repone stock a un producto genera una baja real para mermas.
 const MOTIVOS_PERDIDA_DEVOLUCION = ['Vencido', 'Dañado', 'Robo o faltante', 'Consumo interno', 'Error de registro', 'Otro'];
 const TIPOS_COMPROBANTE_VALIDOS = ['Boleta', 'Factura'];
 const METODOS_PAGO_VALIDOS = ['Efectivo', 'Yape'];
 const ESTADOS_VENTA_VALIDOS = ['Completada', 'Anulada'];
+const METODOS_DEVOLUCION_YAPE = ['Efectivo', 'Extorno_Yape', 'Reutilizar_Abono'];
 const MAX_DECIMAL_10_2_CENTAVOS = aCentavos(MAX_DECIMAL_10_2);
 const MAX_MONTO_RECIBIDO = 999999.99;
 const MAX_IDEMPOTENCY_KEY_LEN = 100;
+const MSG_FACTURA_NO_HABILITADA = 'La configuración tributaria actual no habilita la emisión de Facturas.';
 
 const esFechaIsoValida = (valor) => {
   if (typeof valor !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(valor)) {
@@ -103,44 +108,86 @@ const esErrorUniqueIdempotency = (err) =>
 const esErrorUniqueReferencia = (err) =>
   err?.name === 'SequelizeUniqueConstraintError' &&
   (Boolean(err.fields?.referencia_pago) ||
+    err.parent?.constraint === 'ventas_referencia_pago_completada_unique' ||
+    err.original?.constraint === 'ventas_referencia_pago_completada_unique' ||
     err.parent?.constraint === 'ventas_referencia_pago_key' ||
     err.original?.constraint === 'ventas_referencia_pago_key' ||
     (Array.isArray(err.errors) && err.errors.some((e) => e.path === 'referencia_pago')));
 
-// Efectivo realmente disponible en el turno para dar vuelto, en centavos
-// enteros exactos: apertura + ingresos/ventas en efectivo - egresos/anulaciones.
+// Efectivo realmente disponible en el turno en centavos enteros exactos:
+// apertura + ingresos/ventas en efectivo - egresos/anulaciones en efectivo.
 const efectivoDisponibleEnTurnoCentavos = async (turnoId, transaction) => {
   const movimientos = await MovimientoCaja.findAll({ where: { turno_id: turnoId }, transaction });
-  let efectivoCentavos = 0;
-  for (const m of movimientos) {
-    if (m.metodo !== 'Efectivo') continue;
-    const montoCentavos = aCentavos(m.monto);
-    if (m.tipo === 'Egreso' || m.tipo === 'Anulacion') {
-      efectivoCentavos -= montoCentavos;
-    } else {
-      efectivoCentavos += montoCentavos;
-    }
-  }
-  return efectivoCentavos;
+  return calcularEfectivoDisponibleCentavos(movimientos);
 };
 
 const INCLUDE_VENTA = [
   { association: 'usuario', attributes: ['id', 'nombre'] },
   { association: 'cliente', attributes: ['id', 'nombre', 'dni'] },
   { association: 'anulador', attributes: ['id', 'nombre'] },
+  { association: 'verificadorYape', attributes: ['id', 'nombre'] },
+  { association: 'ventaReemplazada', attributes: ['id', 'numero_comprobante', 'serie_comprobante', 'referencia_pago'] },
+  { association: 'ventaReemplazo', attributes: ['id', 'numero_comprobante', 'serie_comprobante'] },
   {
     association: 'detalles',
     include: [{ association: 'producto', attributes: ['id', 'nombre', 'marca', 'codigo_barras'] }],
   },
 ];
 
-// Único mensaje para "no hay turno utilizable": la consulta que lo produce
-// siempre está acotada a { usuario_id: req.usuario.id, estado: 'Abierto' },
-// así que un turno inexistente, uno cerrado o uno de otro vendedor son, desde
-// la perspectiva de este endpoint, exactamente el mismo caso — nunca se
-// aceptó ni se acepta un turno_id enviado por el cliente, por lo que no hay
-// forma de que una venta quede asociada al turno de otro usuario.
+// Enriquecemos presentarVenta con los campos del Bloque 3 (Yape conciliación,
+// trazabilidad de reemplazo, snapshots inmutables y Art. 8.3.10) sin alterar
+// los campos históricos existentes.
+const serializarVenta = (venta) => {
+  const base = presentarVenta(venta);
+  const detallesOrig = Array.isArray(venta.detalles) ? venta.detalles : [];
+  return {
+    ...base,
+    estado_abono_yape:         venta.estado_abono_yape || null,
+    metodo_devolucion:         venta.metodo_devolucion || null,
+    venta_reemplazada_id:      venta.venta_reemplazada_id || null,
+    verificadorYape:           venta.verificadorYape
+      ? { id: venta.verificadorYape.id, nombre: venta.verificadorYape.nombre }
+      : null,
+    ventaReemplazada:          venta.ventaReemplazada
+      ? {
+          id:                 venta.ventaReemplazada.id,
+          numero_comprobante: venta.ventaReemplazada.numero_comprobante || null,
+          serie_comprobante:  venta.ventaReemplazada.serie_comprobante || null,
+          serie:              venta.ventaReemplazada.serie_comprobante || null,
+          referencia_pago:    venta.ventaReemplazada.referencia_pago || null,
+        }
+      : null,
+    ventaReemplazo:            venta.ventaReemplazo
+      ? {
+          id:                 venta.ventaReemplazo.id,
+          numero_comprobante: venta.ventaReemplazo.numero_comprobante || null,
+          serie_comprobante:  venta.ventaReemplazo.serie_comprobante || null,
+          serie:              venta.ventaReemplazo.serie_comprobante || null,
+        }
+      : null,
+    emisor_nombre_snapshot:    venta.emisor_nombre_snapshot || null,
+    emisor_ruc_snapshot:       venta.emisor_ruc_snapshot || null,
+    emisor_direccion_snapshot: venta.emisor_direccion_snapshot || null,
+    emisor_telefono_snapshot:  venta.emisor_telefono_snapshot || null,
+    igv_porcentaje_snapshot:   venta.igv_porcentaje_snapshot ?? null,
+    cliente_tipo_doc:          venta.cliente_tipo_doc || null,
+    cliente_doc:               venta.cliente_doc || venta.cliente_dni || venta.cliente_ruc || null,
+    cliente_apellidos:         venta.cliente_apellidos || null,
+    cliente_nombres:           venta.cliente_nombres || null,
+    identificacion_solicitada: Boolean(venta.identificacion_solicitada),
+    detalles: base.detalles.map((d, idx) => ({
+      ...d,
+      producto_nombre_snapshot: detallesOrig[idx]?.producto_nombre_snapshot || null,
+      producto_marca_snapshot:  detallesOrig[idx]?.producto_marca_snapshot || null,
+    })),
+  };
+};
+
+const serializarListaVentas = (ventas) => ventas.map(serializarVenta);
+
 const MSG_SIN_TURNO = 'No puedes realizar ventas porque no tienes un turno de caja abierto. Abre un turno para continuar.';
+
+const tieneValorTexto = (v) => v !== undefined && v !== null && String(v).trim() !== '';
 
 const registrar = async (req, res) => {
   let idempotencyKey = null;
@@ -163,7 +210,7 @@ const registrar = async (req, res) => {
           });
         }
         return res.status(200).json({
-          ...presentarVenta(ventaExistente),
+          ...serializarVenta(ventaExistente),
           idempotente: true,
         });
       }
@@ -176,8 +223,12 @@ const registrar = async (req, res) => {
       tipo_comprobante,
       cliente_dni,
       cliente_nombre,
+      cliente_tipo_doc,
+      cliente_doc,
+      cliente_apellidos,
+      cliente_nombres,
+      identificacion_solicitada,
       cliente_ruc,
-      yape_verificado,
       referencia_pago,
     } = req.body;
 
@@ -198,39 +249,40 @@ const registrar = async (req, res) => {
       return res.status(400).json({ mensaje: 'El tipo de comprobante debe ser Boleta o Factura' });
     }
 
-    const dniPresente = cliente_dni !== undefined && cliente_dni !== null && String(cliente_dni).trim() !== '';
-    const rucPresente = cliente_ruc !== undefined && cliente_ruc !== null && String(cliente_ruc).trim() !== '';
-
-    if (dniPresente && rucPresente) {
-      return res.status(400).json({ mensaje: 'No se puede combinar DNI y RUC en el mismo comprobante' });
-    }
-    if (tipoComprobanteFinal === 'Factura' && dniPresente) {
-      return res.status(400).json({ mensaje: 'Una Factura no acepta DNI de cliente; envía únicamente un RUC válido' });
-    }
-    if (tipoComprobanteFinal === 'Boleta' && rucPresente) {
-      return res.status(400).json({ mensaje: 'Una Boleta no acepta RUC de cliente; selecciona Factura o envía DNI' });
-    }
-
-    // El frontend ya bloquea el botón "Pago confirmado" sin este dato, pero
-    // eso es solo UI — se revalida acá porque es el único campo que permite
-    // ubicar el pago en IziPay/Yape si hay que conciliarlo o reclamarlo.
-    if (metodo_pago === 'Yape' && (typeof referencia_pago !== 'string' || !/^\d{6}$/.test(referencia_pago))) {
-      return res.status(400).json({ mensaje: 'El N° de autorización es obligatorio y debe tener 6 dígitos numéricos' });
-    }
-
-    // Un N° de autorización corresponde a un único pago real en IziPay: si ya
-    // quedó registrado en otra venta, no puede reutilizarse — eso rompería la
-    // trazabilidad (dos ventas distintas "respaldadas" por el mismo pago).
-    if (metodo_pago === 'Yape') {
-      const yaRegistrado = await Venta.findOne({ where: { referencia_pago } });
-      if (yaRegistrado) {
-        return res.status(400).json({ mensaje: `El N° de autorización ${referencia_pago} ya fue registrado en otra venta (#${yaRegistrado.id})` });
+    // DEC-CFG-01: pre-chequeo antes de llamar a SUNAT cuando Factura está deshabilitada
+    // (se re-verifica bajo LOCK.UPDATE dentro de la transacción).
+    if (tipoComprobanteFinal === 'Factura') {
+      const configPre = await Configuracion.findByPk(1);
+      if (configPre && configPre.emite_factura === false) {
+        return res.status(400).json({ mensaje: MSG_FACTURA_NO_HABILITADA });
       }
     }
 
+    const boletaIdPresente =
+      tieneValorTexto(cliente_dni) ||
+      tieneValorTexto(cliente_doc) ||
+      tieneValorTexto(cliente_tipo_doc) ||
+      tieneValorTexto(cliente_apellidos) ||
+      tieneValorTexto(cliente_nombres);
+    const rucPresente = tieneValorTexto(cliente_ruc);
+
+    if (boletaIdPresente && rucPresente) {
+      return res.status(400).json({ mensaje: 'No se puede combinar DNI/documento de boleta y RUC en el mismo comprobante' });
+    }
+    if (tipoComprobanteFinal === 'Factura' && boletaIdPresente) {
+      return res.status(400).json({ mensaje: 'Una Factura no acepta DNI de cliente; envía únicamente un RUC válido' });
+    }
+    if (tipoComprobanteFinal === 'Boleta' && rucPresente) {
+      return res.status(400).json({ mensaje: 'Una Boleta no acepta RUC de cliente; selecciona Factura o envía DNI/CE/Pasaporte' });
+    }
+
+    // DEC-VEN-01: conservar ceros a la izquierda (string de exactamente 6 dígitos).
+    const refPagoLimpia = typeof referencia_pago === 'string' ? referencia_pago.trim() : '';
+    if (metodo_pago === 'Yape' && !/^\d{6}$/.test(refPagoLimpia)) {
+      return res.status(400).json({ mensaje: 'El N° de autorización es obligatorio y debe tener 6 dígitos numéricos' });
+    }
+
     // ─── Turno de caja obligatorio ─────────────────────────────────────────
-    // Validación de negocio (no solo de UI): sin un turno abierto del propio
-    // vendedor autenticado, la venta ni siquiera llega a tocar stock/BD.
     const turnoActivo = await Turno.findOne({
       where: { usuario_id: req.usuario.id, estado: 'Abierto' },
     });
@@ -252,42 +304,7 @@ const registrar = async (req, res) => {
       }
     }
 
-    // Se llenan solo si es Factura, con lo que devuelve la propia consulta a
-    // SUNAT de acá abajo — nunca con cliente_razon_social/cliente_direccion
-    // del body.
-    let razonSocialFinal = null;
-    let direccionFinal = null;
-
-    if (tipoComprobanteFinal === 'Factura') {
-      if (typeof cliente_ruc !== 'string' || !/^\d{11}$/.test(cliente_ruc)) {
-        return res.status(400).json({ mensaje: 'Para emitir factura se requiere un RUC válido de 11 dígitos' });
-      }
-      let datosRuc;
-      try {
-        datosRuc = await consultarRucSunat(cliente_ruc);
-      } catch (err) {
-        return res.status(err.status || 502).json({ mensaje: err.mensaje || 'No se pudo verificar el RUC con SUNAT' });
-      }
-      if (datosRuc.estado && datosRuc.estado.toUpperCase() !== 'ACTIVO') {
-        return res.status(400).json({ mensaje: `RUC dado de baja en SUNAT (estado: ${datosRuc.estado})` });
-      }
-      if (datosRuc.condicion && datosRuc.condicion.toUpperCase() !== 'HABIDO') {
-        return res.status(400).json({ mensaje: `RUC con domicilio no habido en SUNAT (condición: ${datosRuc.condicion})` });
-      }
-      razonSocialFinal = datosRuc.razon_social || null;
-      direccionFinal = datosRuc.direccion || null;
-    }
-
-    if (dniPresente) {
-      if (typeof cliente_dni !== 'string' || !/^\d{8}$/.test(cliente_dni)) {
-        return res.status(400).json({ mensaje: 'Para boleta con DNI se requiere un DNI válido de 8 dígitos' });
-      }
-      if (typeof cliente_nombre !== 'string' || !cliente_nombre.trim()) {
-        return res.status(400).json({ mensaje: 'El DNI debe verificarse (consulta RENIEC) antes de registrar la venta' });
-      }
-    }
-
-    // ─── Validaciones previas (fuera de transacción, en centavos exactos) ────
+    // Validación previa de stock, vigencia y monto total en centavos exactos.
     let montoTotalPrevCentavos = 0;
     for (const item of items) {
       const producto = await Producto.findByPk(item.producto_id);
@@ -300,8 +317,6 @@ const registrar = async (req, res) => {
       if (producto.stock < cantidadBase) {
         return res.status(400).json({ mensaje: `Stock insuficiente para: ${producto.nombre}` });
       }
-      // Es ilegal vender producto vencido: el stock "vigente" excluye lotes
-      // ya vencidos, aunque el stock total del producto los siga contando.
       const stockVigente = await calcularStockVigente(item.producto_id);
       if (stockVigente < cantidadBase) {
         return res.status(400).json({ mensaje: `"${producto.nombre}" tiene stock vencido: solo hay ${stockVigente} unidad(es) vigente(s) disponible(s). Da de baja el lote vencido para continuar.` });
@@ -312,6 +327,48 @@ const registrar = async (req, res) => {
 
     if (montoTotalPrevCentavos > MAX_DECIMAL_10_2_CENTAVOS) {
       return res.status(400).json({ mensaje: 'El monto total de la venta excede el límite permitido' });
+    }
+
+    // DEC-VEN-02 (Art. 8.3.10 R.S. 007-99/SUNAT): validar identificación del adquirente en Boleta.
+    if (tipoComprobanteFinal === 'Boleta') {
+      const validBoletaPrev = validarIdentificacionAdquirenteBoleta({
+        totalCentavos: montoTotalPrevCentavos,
+        identificacion_solicitada,
+        cliente_tipo_doc,
+        cliente_doc,
+        cliente_dni,
+        cliente_apellidos,
+        cliente_nombres,
+        cliente_nombre,
+      });
+      if (!validBoletaPrev.ok) {
+        return res.status(400).json({ mensaje: validBoletaPrev.error });
+      }
+    }
+
+    // Se llenan solo si es Factura, con lo que devuelve SUNAT.
+    let razonSocialFinal = null;
+    let direccionFinal = null;
+    const rucLimpio = typeof cliente_ruc === 'string' ? cliente_ruc.trim() : '';
+
+    if (tipoComprobanteFinal === 'Factura') {
+      if (!/^\d{11}$/.test(rucLimpio)) {
+        return res.status(400).json({ mensaje: 'Para emitir factura se requiere un RUC válido de 11 dígitos' });
+      }
+      let datosRuc;
+      try {
+        datosRuc = await consultarRucSunat(rucLimpio);
+      } catch (err) {
+        return res.status(err.status || 502).json({ mensaje: err.mensaje || 'No se pudo verificar el RUC con SUNAT' });
+      }
+      if (datosRuc.estado && datosRuc.estado.toUpperCase() !== 'ACTIVO') {
+        return res.status(400).json({ mensaje: `RUC dado de baja en SUNAT (estado: ${datosRuc.estado})` });
+      }
+      if (datosRuc.condicion && datosRuc.condicion.toUpperCase() !== 'HABIDO') {
+        return res.status(400).json({ mensaje: `RUC con domicilio no habido en SUNAT (condición: ${datosRuc.condicion})` });
+      }
+      razonSocialFinal = datosRuc.razon_social || null;
+      direccionFinal = datosRuc.direccion || null;
     }
 
     let montoRecibidoCentavos = null;
@@ -343,10 +400,6 @@ const registrar = async (req, res) => {
     }
 
     const ventaCompleta = await sequelize.transaction(async (t) => {
-      // Re-verifica el turno con bloqueo de fila dentro de la transacción:
-      // cubre la ventana entre la validación previa (arriba) y este punto,
-      // por si el mismo vendedor cerró su turno desde otra pestaña/petición
-      // justo en el medio (evita una venta "huérfana" sin turno real).
       const turno = await Turno.findOne({
         where: { id: turnoActivo.id, usuario_id: req.usuario.id, estado: 'Abierto' },
         transaction: t,
@@ -372,15 +425,35 @@ const registrar = async (req, res) => {
         montoTotalCentavos += subtotalCentavos;
 
         detallesData.push({
-          producto_id:     Number(item.producto_id),
-          cantidad:        cantidadBase,
-          precio_unitario: centavosADecimalString(precioUnitarioCentavos),
-          subtotal:        centavosADecimalString(subtotalCentavos),
+          producto_id:              Number(item.producto_id),
+          cantidad:                 cantidadBase,
+          precio_unitario:          centavosADecimalString(precioUnitarioCentavos),
+          subtotal:                 centavosADecimalString(subtotalCentavos),
+          producto_nombre_snapshot: producto.nombre || null,
+          producto_marca_snapshot:  producto.marca || null,
         });
       }
 
       if (montoTotalCentavos > MAX_DECIMAL_10_2_CENTAVOS) {
         throw { status: 400, mensaje: 'El monto total de la venta excede el límite permitido' };
+      }
+
+      // Re-valida Art. 8.3.10 con el total autoritativo bajo lock.
+      let identificacionBoleta = null;
+      if (tipoComprobanteFinal === 'Boleta') {
+        identificacionBoleta = validarIdentificacionAdquirenteBoleta({
+          totalCentavos: montoTotalCentavos,
+          identificacion_solicitada,
+          cliente_tipo_doc,
+          cliente_doc,
+          cliente_dni,
+          cliente_apellidos,
+          cliente_nombres,
+          cliente_nombre,
+        });
+        if (!identificacionBoleta.ok) {
+          throw { status: 400, mensaje: identificacionBoleta.error };
+        }
       }
 
       if (metodo_pago === 'Efectivo' && montoRecibidoCentavos < montoTotalCentavos) {
@@ -391,9 +464,6 @@ const registrar = async (req, res) => {
         ? montoRecibidoCentavos - montoTotalCentavos
         : null;
 
-      // Reverifica el efectivo disponible ya con el turno bloqueado (cubre la
-      // ventana entre el pre-chequeo de arriba y este punto, por si otra
-      // venta en efectivo del mismo turno se coló en el medio).
       if (metodo_pago === 'Efectivo' && vueltoCentavos > 0) {
         const disponibleCentavos = await efectivoDisponibleEnTurnoCentavos(turno.id, t);
         if (disponibleCentavos < vueltoCentavos) {
@@ -404,51 +474,157 @@ const registrar = async (req, res) => {
         }
       }
 
-      const esYapeVerificado = metodo_pago === 'Yape' && yape_verificado === true;
+      // DEC-VEN-03: bloqueo sobre posibles ventas previas con la misma referencia Yape.
+      // Solo se permite reutilizar si no existe ninguna venta 'Completada' activa Y
+      // la última venta anulada mantiene estado_abono_yape === 'vigente' (Reutilizar_Abono).
+      let ventaReemplazadaId = null;
+      if (metodo_pago === 'Yape') {
+        const ventasPrevias = await Venta.findAll({
+          where: { referencia_pago: refPagoLimpia },
+          order: [['id', 'DESC']],
+          transaction: t,
+          lock: t.LOCK.UPDATE,
+        });
 
-      // Correlativo real por serie: cada tipo de comprobante lleva su propio
-      // contador atómico en Configuracion, incrementado bajo lock dentro de
-      // esta misma transacción.
+        if (ventasPrevias.some((v) => v.estado === 'Completada')) {
+          throw {
+            status: 400,
+            mensaje: 'Este código de operación Yape ya fue registrado en una venta activa.',
+          };
+        }
+
+        if (ventasPrevias.length > 0) {
+          const ventaPrevia = ventasPrevias[0];
+          if (ventaPrevia.estado_abono_yape !== 'vigente') {
+            throw {
+              status: 400,
+              mensaje: 'No se puede reutilizar esta referencia: el abono original ya fue devuelto o reutilizado.',
+            };
+          }
+          ventaReemplazadaId = ventaPrevia.id;
+          ventaPrevia.estado_abono_yape = 'reutilizado';
+          await ventaPrevia.save({ transaction: t });
+        }
+      }
+
+      // Correlativo real por serie + verificación tributaria (DEC-CFG-01) + snapshot emisor (DEC-DOC-01).
       let config = await Configuracion.findByPk(1, { transaction: t, lock: t.LOCK.UPDATE });
       if (!config) {
         config = await Configuracion.create({ id: 1 }, { transaction: t });
       }
+      if (tipoComprobanteFinal === 'Factura' && config.emite_factura === false) {
+        throw { status: 400, mensaje: MSG_FACTURA_NO_HABILITADA };
+      }
+
       const campoCorrelativo = tipoComprobanteFinal === 'Factura' ? 'correlativo_factura' : 'correlativo_boleta';
       config[campoCorrelativo] = (config[campoCorrelativo] || 0) + 1;
       await config.save({ transaction: t });
 
+      // Upsert atómico de Cliente para Boleta con identificación (DNI/CE/Pasaporte) Y Factura (RUC).
       let clienteFinalId = null;
-      if (dniPresente) {
-        const [clienteRow] = await Cliente.findOrCreate({
-          where: { dni: cliente_dni },
-          defaults: { nombre: cliente_nombre.trim() },
-          transaction: t,
-        });
-        clienteFinalId = clienteRow.id;
+      const datosClienteUpsert =
+        tipoComprobanteFinal === 'Factura'
+          ? {
+              doc: rucLimpio,
+              tipo_documento: 'RUC',
+              nombre: razonSocialFinal || `RUC ${rucLimpio}`,
+              apellidos: null,
+              nombres: null,
+            }
+          : identificacionBoleta?.tieneIdentificacion
+            ? {
+                doc: identificacionBoleta.cliente_doc,
+                tipo_documento: identificacionBoleta.cliente_tipo_doc,
+                nombre: identificacionBoleta.cliente_nombre,
+                apellidos: identificacionBoleta.cliente_apellidos,
+                nombres: identificacionBoleta.cliente_nombres,
+              }
+            : null;
+
+      if (datosClienteUpsert) {
+        const soportaDocExtendido = Boolean(Cliente?.rawAttributes?.tipo_documento);
+        if (soportaDocExtendido || /^\d{8}$/.test(datosClienteUpsert.doc)) {
+          const defaultsCliente = soportaDocExtendido
+            ? {
+                nombre: datosClienteUpsert.nombre,
+                tipo_documento: datosClienteUpsert.tipo_documento,
+                apellidos: datosClienteUpsert.apellidos,
+                nombres: datosClienteUpsert.nombres,
+              }
+            : { nombre: datosClienteUpsert.nombre };
+
+          const [clienteRow, creado] = await Cliente.findOrCreate({
+            where: { dni: datosClienteUpsert.doc },
+            defaults: defaultsCliente,
+            transaction: t,
+          });
+          if (!creado && soportaDocExtendido) {
+            let requiereGuardar = false;
+            if (!clienteRow.tipo_documento && datosClienteUpsert.tipo_documento) {
+              clienteRow.tipo_documento = datosClienteUpsert.tipo_documento;
+              requiereGuardar = true;
+            }
+            if (datosClienteUpsert.apellidos && !clienteRow.apellidos) {
+              clienteRow.apellidos = datosClienteUpsert.apellidos;
+              requiereGuardar = true;
+            }
+            if (datosClienteUpsert.nombres && !clienteRow.nombres) {
+              clienteRow.nombres = datosClienteUpsert.nombres;
+              requiereGuardar = true;
+            }
+            if (
+              datosClienteUpsert.tipo_documento === 'RUC' &&
+              datosClienteUpsert.nombre &&
+              clienteRow.nombre !== datosClienteUpsert.nombre
+            ) {
+              clienteRow.nombre = datosClienteUpsert.nombre;
+              requiereGuardar = true;
+            }
+            if (requiereGuardar) {
+              await clienteRow.save({ transaction: t });
+            }
+          }
+          clienteFinalId = clienteRow.id;
+        }
       }
 
       const montoTotalDecimal = centavosADecimalString(montoTotalCentavos);
       const nuevaVenta = await Venta.create({
-        usuario_id:           req.usuario.id,
-        cliente_id:           clienteFinalId,
-        turno_id:             turno.id,
+        usuario_id:                req.usuario.id,
+        cliente_id:                clienteFinalId,
+        turno_id:                  turno.id,
         metodo_pago,
-        monto_total:          montoTotalDecimal,
-        monto_recibido:       metodo_pago === 'Efectivo' ? centavosADecimalString(montoRecibidoCentavos) : null,
-        monto_yape:           metodo_pago === 'Yape' ? montoTotalDecimal : null,
-        vuelto:               metodo_pago === 'Efectivo' ? centavosADecimalString(vueltoCentavos) : null,
-        tipo_comprobante:     tipoComprobanteFinal,
-        numero_comprobante:   config[campoCorrelativo],
-        serie_comprobante:    tipoComprobanteFinal === 'Factura' ? config.serie_factura : config.serie_boleta,
-        cliente_dni:          dniPresente ? cliente_dni : null,
-        cliente_ruc:          tipoComprobanteFinal === 'Factura' ? cliente_ruc : null,
-        cliente_razon_social: razonSocialFinal,
-        cliente_direccion:    direccionFinal,
-        yape_verificado:      esYapeVerificado,
-        yape_verificado_por:  esYapeVerificado ? req.usuario.id : null,
-        yape_verificado_en:   esYapeVerificado ? new Date() : null,
-        referencia_pago:      metodo_pago === 'Yape' ? (referencia_pago || null) : null,
-        idempotency_key:      idempotencyKey,
+        monto_total:               montoTotalDecimal,
+        monto_recibido:            metodo_pago === 'Efectivo' ? centavosADecimalString(montoRecibidoCentavos) : null,
+        monto_yape:                metodo_pago === 'Yape' ? montoTotalDecimal : null,
+        vuelto:                    metodo_pago === 'Efectivo' ? centavosADecimalString(vueltoCentavos) : null,
+        tipo_comprobante:          tipoComprobanteFinal,
+        numero_comprobante:        config[campoCorrelativo],
+        serie_comprobante:         tipoComprobanteFinal === 'Factura' ? config.serie_factura : config.serie_boleta,
+        cliente_tipo_doc:          tipoComprobanteFinal === 'Factura' ? 'RUC' : (identificacionBoleta?.cliente_tipo_doc || null),
+        cliente_doc:               tipoComprobanteFinal === 'Factura' ? rucLimpio : (identificacionBoleta?.cliente_doc || null),
+        cliente_dni:               tipoComprobanteFinal === 'Boleta' ? (identificacionBoleta?.cliente_doc || null) : null,
+        cliente_apellidos:         tipoComprobanteFinal === 'Boleta' ? (identificacionBoleta?.cliente_apellidos || null) : null,
+        cliente_nombres:           tipoComprobanteFinal === 'Boleta' ? (identificacionBoleta?.cliente_nombres || null) : null,
+        identificacion_solicitada: tipoComprobanteFinal === 'Boleta' ? Boolean(identificacionBoleta?.identificacion_solicitada) : false,
+        cliente_ruc:               tipoComprobanteFinal === 'Factura' ? rucLimpio : null,
+        cliente_razon_social:      razonSocialFinal,
+        cliente_direccion:         direccionFinal,
+        // DEC-VEN-01: toda venta Yape nace SIN conciliar; solo un supervisor
+        // (SuperAdmin/Administrador/Gerente) la concilia vía PATCH /:id/verificar-yape.
+        yape_verificado:           false,
+        yape_verificado_por:       null,
+        yape_verificado_en:        null,
+        referencia_pago:           metodo_pago === 'Yape' ? refPagoLimpia : null,
+        estado_abono_yape:         metodo_pago === 'Yape' ? 'vigente' : null,
+        metodo_devolucion:         null,
+        venta_reemplazada_id:      ventaReemplazadaId,
+        emisor_nombre_snapshot:    config.nombre_empresa || null,
+        emisor_ruc_snapshot:       config.ruc || null,
+        emisor_direccion_snapshot: config.direccion || null,
+        emisor_telefono_snapshot:  config.telefono || null,
+        igv_porcentaje_snapshot:   config.igv != null ? Number(config.igv) : 18,
+        idempotency_key:           idempotencyKey,
       }, { transaction: t });
 
       const detalles = await DetalleVenta.bulkCreate(
@@ -456,7 +632,6 @@ const registrar = async (req, res) => {
         { transaction: t, returning: true }
       );
 
-      // Descontar stock de los lotes en orden FEFO (primero vence, primero sale).
       for (const detalle of detalles) {
         await consumirStockFIFO({
           producto_id: detalle.producto_id,
@@ -477,15 +652,13 @@ const registrar = async (req, res) => {
         usuario_id:  req.usuario.id,
       }, { transaction: t });
 
-      // Lectura final dentro de la transacción (antes del commit) para evitar
-      // responder 500 cuando el cobro y el stock ya quedaron confirmados (H-VEN-01).
       return Venta.findByPk(nuevaVenta.id, {
         include: INCLUDE_VENTA,
         transaction: t,
       });
     });
 
-    return res.status(201).json(presentarVenta(ventaCompleta));
+    return res.status(201).json(serializarVenta(ventaCompleta));
   } catch (err) {
     if (err.status && err.mensaje) {
       return res.status(err.status).json({ mensaje: err.mensaje });
@@ -502,7 +675,7 @@ const registrar = async (req, res) => {
           });
         }
         return res.status(200).json({
-          ...presentarVenta(ventaExistente),
+          ...serializarVenta(ventaExistente),
           idempotente: true,
         });
       }
@@ -510,11 +683,10 @@ const registrar = async (req, res) => {
         mensaje: 'La clave de idempotencia ya fue utilizada',
       });
     }
-    // Cubre la ventana de carrera entre el pre-chequeo de arriba y el commit
-    // de la transacción (dos ventas con el mismo N° de autorización enviadas
-    // casi al mismo tiempo).
     if (esErrorUniqueReferencia(err)) {
-      return res.status(400).json({ mensaje: 'El N° de autorización ya fue registrado en otra venta' });
+      return res.status(400).json({
+        mensaje: 'Este código de operación Yape ya fue registrado en una venta activa.',
+      });
     }
     console.error('Error en registrar venta:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
@@ -561,7 +733,6 @@ const listar = async (req, res) => {
       where.estado = estado;
     }
 
-    // Un Vendedor solo ve sus propias ventas; Administrador/Gerente ven todas.
     if (req.usuario.rol === 'Vendedor') {
       where.usuario_id = req.usuario.id;
     }
@@ -580,7 +751,7 @@ const listar = async (req, res) => {
     });
 
     return res.status(200).json({
-      data: presentarLista(rows),
+      data: serializarListaVentas(rows),
       pagination: {
         total: count,
         pagina: page,
@@ -613,13 +784,14 @@ const obtener = async (req, res) => {
       return res.status(403).json({ mensaje: 'No tienes acceso a esta venta' });
     }
 
-    return res.status(200).json(presentarVenta(venta));
+    return res.status(200).json(serializarVenta(venta));
   } catch (err) {
     console.error('Error en obtener venta:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
   }
 };
 
+// ─── Conciliar pago Yape (SuperAdmin / Administrador / Gerente — DEC-VEN-01) ─
 const verificarYape = async (req, res) => {
   try {
     const ventaId = parsearIdPositivo(req.params.id);
@@ -627,36 +799,47 @@ const verificarYape = async (req, res) => {
       return res.status(400).json({ mensaje: 'ID de venta inválido' });
     }
 
-    const venta = await Venta.findByPk(ventaId);
+    const ventaCompleta = await sequelize.transaction(async (t) => {
+      const venta = await Venta.findByPk(ventaId, {
+        transaction: t,
+        lock: t.LOCK.UPDATE,
+      });
 
-    if (!venta) {
-      return res.status(404).json({ mensaje: 'Venta no encontrada' });
-    }
+      if (!venta) {
+        throw { status: 404, mensaje: 'Venta no encontrada' };
+      }
+      if (venta.estado !== 'Completada') {
+        throw { status: 400, mensaje: 'Solo se puede verificar el pago Yape de una venta completada' };
+      }
+      if (venta.metodo_pago !== 'Yape') {
+        throw { status: 400, mensaje: 'La venta no es de tipo Yape' };
+      }
+      if (venta.yape_verificado) {
+        throw { status: 400, mensaje: 'El pago Yape ya fue conciliado anteriormente' };
+      }
 
-    if (venta.metodo_pago !== 'Yape') {
-      return res.status(400).json({ mensaje: 'La venta no es de tipo Yape' });
-    }
+      venta.yape_verificado = true;
+      venta.yape_verificado_por = req.usuario.id;
+      venta.yape_verificado_en = new Date();
+      await venta.save({ transaction: t });
 
-    if (venta.yape_verificado) {
-      return res.status(400).json({ mensaje: 'El Yape ya fue verificado anteriormente' });
-    }
-
-    venta.yape_verificado = true;
-    venta.yape_verificado_por = req.usuario.id;
-    venta.yape_verificado_en = new Date();
-    await venta.save();
-
-    const ventaCompleta = await Venta.findByPk(venta.id, {
-      include: INCLUDE_VENTA,
+      return Venta.findByPk(venta.id, {
+        include: INCLUDE_VENTA,
+        transaction: t,
+      });
     });
 
-    return res.status(200).json(presentarVenta(ventaCompleta));
+    return res.status(200).json(serializarVenta(ventaCompleta));
   } catch (err) {
+    if (err.status && err.mensaje) {
+      return res.status(err.status).json({ mensaje: err.mensaje });
+    }
     console.error('Error en verificarYape:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
   }
 };
 
+// ─── Anular venta / devolución (DEC-VEN-03) ──────────────────────────────────
 const anular = async (req, res) => {
   try {
     const ventaId = parsearIdPositivo(req.params.id);
@@ -664,7 +847,7 @@ const anular = async (req, res) => {
       return res.status(400).json({ mensaje: 'ID de venta inválido' });
     }
 
-    const { motivo, detalles: decisiones } = req.body;
+    const { motivo, detalles: decisiones, metodo_devolucion } = req.body;
 
     if (typeof motivo !== 'string' || !motivo.trim()) {
       return res.status(400).json({ mensaje: 'El motivo de anulación es obligatorio' });
@@ -684,11 +867,30 @@ const anular = async (req, res) => {
       return res.status(400).json({ mensaje: 'La venta ya fue anulada' });
     }
 
-    // Anular también sirve como devolución de cliente: por cada producto de
-    // la venta hay que decidir si vuelve a stock vendible (ej. error de
-    // cobro) o no (ej. dañado/vencido) — en ese último caso se exige un
-    // motivo del catálogo de Bajas de Inventario, porque se va a generar una
-    // baja real para que la pérdida aparezca en reportes de mermas.
+    // Validación estricta de metodo_devolucion (DEC-VEN-03).
+    const tieneMetodoDevolucion =
+      metodo_devolucion !== undefined && metodo_devolucion !== null && metodo_devolucion !== '';
+    let metodoDevolucionFinal;
+    if (venta.metodo_pago === 'Yape') {
+      if (tieneMetodoDevolucion) {
+        if (!METODOS_DEVOLUCION_YAPE.includes(metodo_devolucion)) {
+          return res.status(400).json({
+            mensaje: 'Método de devolución Yape inválido. Use Efectivo, Extorno_Yape o Reutilizar_Abono',
+          });
+        }
+        metodoDevolucionFinal = metodo_devolucion;
+      } else {
+        metodoDevolucionFinal = 'Extorno_Yape';
+      }
+    } else {
+      if (tieneMetodoDevolucion && metodo_devolucion !== 'Efectivo') {
+        return res.status(400).json({
+          mensaje: 'Una venta en efectivo solo puede devolverse en Efectivo',
+        });
+      }
+      metodoDevolucionFinal = 'Efectivo';
+    }
+
     if (!Array.isArray(decisiones)) {
       return res.status(400).json({ mensaje: 'Debes indicar si cada producto de la venta vuelve a stock' });
     }
@@ -711,9 +913,6 @@ const anular = async (req, res) => {
     const descripcionAnulacion = `Anulación venta #${venta.id}: ${motivoLimpio}`.slice(0, 255);
 
     const ventaCompleta = await sequelize.transaction(async (t) => {
-      // Bloqueo de fila sobre Turno primero (mismo orden que registrar/cerrar
-      // para evitar deadlocks) y antes de verificar estado o insertar el
-      // movimiento de anulación (CHG-05).
       const turnoLock = await Turno.findByPk(movimientoVenta.turno_id, {
         transaction: t,
         lock: t.LOCK.UPDATE,
@@ -722,15 +921,43 @@ const anular = async (req, res) => {
         throw { status: 400, mensaje: 'Solo se pueden anular ventas del turno de caja actualmente abierto' };
       }
 
-      // Relee y bloquea la venta dentro de la transacción: cubre la ventana
-      // entre el chequeo de arriba y este punto, por si otra anulación de la
-      // misma venta se coló en el medio.
       const ventaLock = await Venta.findByPk(venta.id, { transaction: t, lock: t.LOCK.UPDATE });
       if (!ventaLock) {
         throw { status: 404, mensaje: 'Venta no encontrada' };
       }
       if (ventaLock.estado === 'Anulada') {
         throw { status: 400, mensaje: 'La venta ya fue anulada' };
+      }
+
+      let metodoMovimientoAnulacion = 'Efectivo';
+      if (ventaLock.metodo_pago === 'Yape') {
+        if (metodoDevolucionFinal === 'Efectivo') {
+          const montoCentavos = aCentavos(movimientoVenta.monto);
+          const efectivoDisponibleCentavos = await efectivoDisponibleEnTurnoCentavos(turnoLock.id, t);
+          if (efectivoDisponibleCentavos < montoCentavos) {
+            throw {
+              status: 400,
+              mensaje: `Efectivo insuficiente en caja para devolver esta venta en efectivo. Efectivo disponible: S/ ${centavosADecimalString(Math.max(0, efectivoDisponibleCentavos))}, monto a devolver: S/ ${centavosADecimalString(montoCentavos)}.`,
+            };
+          }
+          metodoMovimientoAnulacion = 'Efectivo';
+          ventaLock.estado_abono_yape = 'devuelto';
+          ventaLock.metodo_devolucion = 'Efectivo';
+        } else if (metodoDevolucionFinal === 'Extorno_Yape') {
+          metodoMovimientoAnulacion = 'Yape';
+          ventaLock.estado_abono_yape = 'devuelto';
+          ventaLock.metodo_devolucion = 'Extorno_Yape';
+        } else {
+          // 'Reutilizar_Abono': anula la venta errónea, deja el abono 'vigente'
+          // para su vinculación exacta en la venta de reemplazo.
+          metodoMovimientoAnulacion = 'Yape';
+          ventaLock.estado_abono_yape = 'vigente';
+          ventaLock.metodo_devolucion = 'Reutilizar_Abono';
+        }
+      } else {
+        metodoMovimientoAnulacion = 'Efectivo';
+        ventaLock.metodo_devolucion = 'Efectivo';
+        ventaLock.estado_abono_yape = null;
       }
 
       for (const detalle of venta.detalles) {
@@ -760,20 +987,19 @@ const anular = async (req, res) => {
         turno_id:    turnoLock.id,
         tipo:        'Anulacion',
         descripcion: descripcionAnulacion,
-        metodo:      movimientoVenta.metodo,
+        metodo:      metodoMovimientoAnulacion,
         monto:       movimientoVenta.monto,
         venta_id:    venta.id,
         usuario_id:  req.usuario.id,
       }, { transaction: t });
 
-      // Lectura final dentro de la transacción antes del commit (H-VEN-01).
       return Venta.findByPk(venta.id, {
         include: INCLUDE_VENTA,
         transaction: t,
       });
     });
 
-    return res.status(200).json(presentarVenta(ventaCompleta));
+    return res.status(200).json(serializarVenta(ventaCompleta));
   } catch (err) {
     if (err.status && err.mensaje) {
       return res.status(err.status).json({ mensaje: err.mensaje });

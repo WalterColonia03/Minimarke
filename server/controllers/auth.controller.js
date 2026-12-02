@@ -1,13 +1,14 @@
+const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt    = require('jsonwebtoken');
 const { Op } = require('sequelize');
 
 const { sequelize, Usuario, LogAcceso } = require('../models');
 const { presentarLogin, presentarUsuario } = require('../presenters/auth.presenter');
-const { enviarCorreo } = require('../services/mail.service');
+const mailService = require('../services/mail.service');
 const { getJwtSecret } = require('../middlewares/auth.middleware');
 
-const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
+const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '12h';
 
 const INTENTOS_MAX     = 5;
 const BLOQUEO_MINUTOS  = 15;
@@ -175,11 +176,14 @@ const validatePassword = (password) => {
   return null;
 };
 
-// Mismo mensaje y status (200) exista o no la cuenta: revelar la diferencia
-// (como hacía antes con un 404 aparte) permite enumerar qué correos están
-// registrados probando contra este endpoint, sin necesitar contraseña —
-// login() ya evita esto mismo con "Credenciales incorrectas" genérico.
-const MSG_FORGOT_PASSWORD = 'Si el correo está registrado, se envió un código de recuperación.';
+// Código CSPRNG de 6 dígitos (DEC-AUT-02): reemplaza Math.random() de 4 dígitos.
+const generarCodigoRecuperacion = () => crypto.randomInt(100000, 1000000).toString();
+
+// Mismo mensaje y status (200) exista o no la cuenta, e incluso ante fallo SMTP:
+// revelar la diferencia (con 404 o 500) permite enumerar qué correos están
+// registrados probando contra este endpoint sin contraseña (DEC-AUT-02).
+const MSG_FORGOT_PASSWORD =
+  'Si el correo está registrado en una cuenta activa, recibirás un código de 6 dígitos en los próximos minutos.';
 
 const forgotPassword = async (req, res) => {
   try {
@@ -204,16 +208,24 @@ const forgotPassword = async (req, res) => {
       return res.status(200).json({ mensaje: MSG_FORGOT_PASSWORD });
     }
 
-    const codigo = Math.floor(1000 + Math.random() * 9000).toString();
+    const codigo = generarCodigoRecuperacion();
+    const codigoHash = await bcrypt.hash(codigo, 10);
+
+    // Persistir SIEMPRE el hash y la expiración en PostgreSQL ANTES de invocar SMTP:
+    // evita códigos fantasma enviados por correo que nunca quedaron guardados en BD (DEC-AUT-02).
+    usuario.reset_code = codigoHash;
+    usuario.reset_expiry = new Date(Date.now() + 15 * 60 * 1000);
+    usuario.reset_used = false;
+    await usuario.save();
 
     try {
-      await enviarCorreo({
+      await mailService.enviarCorreo({
         para: email,
         asunto: 'Código de recuperación - Minimarket',
         html: `
           <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto;">
             <h2 style="color: #6366f1;">Recuperación de contraseña</h2>
-            <p>Usa el siguiente código para restablecer tu contraseña:</p>
+            <p>Usa el siguiente código de 6 dígitos para restablecer tu contraseña:</p>
             <div style="font-size: 36px; font-family: monospace; letter-spacing: 8px; color: #6366f1; text-align: center; padding: 16px; background: #f5f3ff; border-radius: 8px; margin: 16px 0;">
               ${codigo}
             </div>
@@ -222,14 +234,14 @@ const forgotPassword = async (req, res) => {
           </div>
         `,
       });
-    } catch {
-      return res.status(500).json({ mensaje: 'Error al enviar el correo' });
+    } catch (mailErr) {
+      // Log técnico únicamente (sin correo ni código — Ley N.° 29733 / DEC-AUT-02).
+      // Se responde igualmente 200 genérico para no crear un oráculo 500 de existencia de cuenta.
+      console.error(
+        'Error SMTP al enviar código de recuperación:',
+        mailErr?.code || mailErr?.name || 'SMTP_ERROR'
+      );
     }
-
-    usuario.reset_code = codigo;
-    usuario.reset_expiry = new Date(Date.now() + 15 * 60 * 1000);
-    usuario.reset_used = false;
-    await usuario.save();
 
     await LogAcceso.create({
       usuario_id: usuario.id,
@@ -242,7 +254,7 @@ const forgotPassword = async (req, res) => {
 
     return res.status(200).json({ mensaje: MSG_FORGOT_PASSWORD });
   } catch (err) {
-    console.error('Error en forgotPassword:', err);
+    console.error('Error en forgotPassword:', err?.code || err?.name || 'INTERNAL_ERROR');
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
   }
 };
@@ -256,8 +268,8 @@ const resetPassword = async (req, res) => {
       return res.status(400).json({ mensaje: 'El correo electrónico es requerido' });
     }
 
-    if (typeof codigo !== 'string' || !/^\d{4}$/.test(codigo)) {
-      return res.status(400).json({ mensaje: 'El código debe tener exactamente 4 dígitos' });
+    if (typeof codigo !== 'string' || !/^\d{6}$/.test(codigo)) {
+      return res.status(400).json({ mensaje: 'El código debe tener exactamente 6 dígitos' });
     }
 
     if (typeof password_nueva !== 'string') {
@@ -289,10 +301,8 @@ const resetPassword = async (req, res) => {
       return res.status(400).json({ mensaje: 'Código inválido o expirado' });
     }
 
-    // Mismo candado que login(): sin esto, el código de reset (solo 4 dígitos,
-    // 10 000 combinaciones) quedaba protegido únicamente por el rate-limit de
-    // IP del router — alguien rotando de IP podía probar miles de códigos
-    // contra la misma cuenta dentro de la ventana de 15 minutos del código.
+    // Mismo candado que login(): protege el código de 6 dígitos frente a fuerza
+    // bruta distribuida dentro de la ventana de 15 minutos.
     if (usuario.bloqueo_hasta && new Date() < new Date(usuario.bloqueo_hasta)) {
       const minutosRestantes = Math.ceil((new Date(usuario.bloqueo_hasta) - new Date()) / 60000);
       return res.status(401).json({
@@ -300,7 +310,8 @@ const resetPassword = async (req, res) => {
       });
     }
 
-    if (usuario.reset_code !== codigo) {
+    const codigoValido = await bcrypt.compare(codigo, usuario.reset_code);
+    if (!codigoValido) {
       usuario.intentos_fallidos = (usuario.intentos_fallidos || 0) + 1;
       if (usuario.intentos_fallidos >= INTENTOS_MAX) {
         usuario.bloqueo_hasta = new Date(Date.now() + BLOQUEO_MINUTOS * 60 * 1000);
@@ -345,9 +356,19 @@ const resetPassword = async (req, res) => {
 
     return res.status(200).json({ success: true, mensaje: 'Contraseña actualizada correctamente' });
   } catch (err) {
-    console.error('Error en resetPassword:', err);
+    console.error('Error en resetPassword:', err?.code || err?.name || 'INTERNAL_ERROR');
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
   }
 };
 
-module.exports = { login, logout, me, forgotPassword, resetPassword, validatePassword };
+module.exports = {
+  login,
+  logout,
+  me,
+  forgotPassword,
+  resetPassword,
+  validatePassword,
+  generarCodigoRecuperacion,
+  JWT_EXPIRES_IN,
+  MSG_FORGOT_PASSWORD,
+};

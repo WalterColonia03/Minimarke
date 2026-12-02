@@ -20,14 +20,11 @@ router.patch(
   inventarioController.actualizarCostoEntrada
 );
 
-// Gerente no tiene acceso a Inventario (ver CLAUDE.md — su acceso es
-// Dashboard, ventas de solo consulta, historial, solicitudes y reportes), y
-// el frontend nunca expone esta pantalla para ese rol (App.jsx: ruta
-// /inventario solo admite Almacenero/Administrador) — el permiso de acá
-// quedaba muerto, sin nadie que pudiera usarlo.
+// Almacenero/Administrador operan inventario; Gerente consulta lotes desde
+// ProductosPage ("Ver lotes", solo lectura — Bloque 3 QA).
 router.get(
   '/entradas',
-  verificarRol('Almacenero', 'Administrador'),
+  verificarRol('Almacenero', 'Administrador', 'Gerente'),
   inventarioController.listarEntradas
 );
 

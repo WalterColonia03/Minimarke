@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Pencil, UserX, UserCheck, Plus, Eye, EyeOff, X, LogOut, Lock } from 'lucide-react';
+import { Pencil, UserX, UserCheck, Plus, Eye, EyeOff, X, LogOut, Lock, RefreshCw } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import api from '../../utils/axios';
 import Breadcrumb from '../../components/Breadcrumb';
@@ -183,6 +183,8 @@ export default function UsuariosPage() {
   const esSuperAdmin = currentUser?.rol === 'SuperAdmin';
 
   const cargarUsuarios = async () => {
+    setLoading(true);
+    setError('');
     try {
       const { data } = await api.get('/usuarios');
       setUsuarios(Array.isArray(data) ? data : []);
@@ -210,12 +212,14 @@ export default function UsuariosPage() {
   const handleGuardar = ({ rolCambio } = {}) => {
     setModalAbierto(false);
     setUsuarioEditando(null);
-    cargarUsuarios();
     if (rolCambio) {
-      mostrarExito('Rol actualizado. El cambio será efectivo en el próximo inicio de sesión del usuario.');
+      mostrarExito(
+        'Rol actualizado. La sesión activa del usuario fue cerrada inmediatamente para aplicar el nuevo rol.'
+      );
     } else {
       mostrarExito('Usuario guardado correctamente');
     }
+    cargarUsuarios();
   };
 
   const esActivo = (u) => u.activo === true || u.activo == null;
@@ -225,14 +229,16 @@ export default function UsuariosPage() {
     const u = confirmarEstado;
     const activo = esActivo(u);
     const accion = activo ? 'desactivar' : 'reactivar';
+    const participio = activo ? 'desactivado' : 'reactivado';
     setConfirmarEstado(null);
     try {
       await api.patch(`/usuarios/${u.id}/${accion}`);
-      mostrarExito(`Usuario ${accion}do correctamente`);
-      cargarUsuarios();
+      mostrarExito(`Usuario ${participio} correctamente`);
     } catch (err) {
       mostrarError(err.response?.data?.mensaje || `Error al ${accion} usuario`);
+      return;
     }
+    cargarUsuarios();
   };
 
   const forzarCierreSesion = async () => {
@@ -246,6 +252,8 @@ export default function UsuariosPage() {
       mostrarError(err.response?.data?.mensaje || 'Error al forzar el cierre de sesión');
     }
   };
+
+  const hayFiltrosActivos = filtroRol !== 'Todos' || filtroEstado !== 'Todos';
 
   const filtrados = usuarios.filter((u) => {
     if (filtroRol !== 'Todos' && u.rol !== filtroRol) return false;
@@ -310,10 +318,36 @@ export default function UsuariosPage() {
       {loading ? (
         <Spinner texto="Cargando usuarios..." />
       ) : error ? (
-        <div className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">{error}</div>
-      ) : filtrados.length === 0 ? (
+        <div className="flex items-center justify-between rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={cargarUsuarios}
+            className="flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-700"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Reintentar
+          </button>
+        </div>
+      ) : usuarios.length === 0 ? (
         <div className="flex h-64 items-center justify-center text-sm text-gray-400">
           No hay usuarios registrados
+        </div>
+      ) : filtrados.length === 0 ? (
+        <div className="flex h-64 flex-col items-center justify-center gap-2 text-sm text-gray-400">
+          <span>No hay usuarios que coincidan con los filtros seleccionados</span>
+          {hayFiltrosActivos && (
+            <button
+              type="button"
+              onClick={() => {
+                setFiltroRol('Todos');
+                setFiltroEstado('Todos');
+              }}
+              className="text-xs font-medium text-indigo-500 hover:underline"
+            >
+              Limpiar filtros
+            </button>
+          )}
         </div>
       ) : (
         <div className="overflow-x-auto rounded-2xl border border-gray-100 shadow-sm">
@@ -324,7 +358,7 @@ export default function UsuariosPage() {
                 <th className="px-4 py-3 font-medium">Email</th>
                 <th className="px-4 py-3 font-medium">Rol</th>
                 <th className="px-4 py-3 font-medium">Estado</th>
-                <th className="px-4 py-3 font-medium">Acciones</th>
+                {esSuperAdmin && <th className="px-4 py-3 font-medium">Acciones</th>}
               </tr>
             </thead>
             <tbody>
@@ -352,49 +386,45 @@ export default function UsuariosPage() {
                       {esActivo(u) ? 'Activo' : 'Inactivo'}
                     </span>
                   </td>
-                  <td className="px-4 py-3">
-                    <div className="flex items-center gap-2">
-                      {esSuperAdmin ? (
-                        <>
+                  {esSuperAdmin && (
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => abrirEditar(u)}
+                          className="rounded-lg p-1.5 text-[#6366f1] transition-colors hover:bg-indigo-50"
+                          title="Editar"
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                        {currentUser?.id !== u.id && (
                           <button
-                            onClick={() => abrirEditar(u)}
-                            className="rounded-lg p-1.5 text-[#6366f1] transition-colors hover:bg-indigo-50"
-                            title="Editar"
+                            onClick={() => setConfirmarEstado(u)}
+                            className={`rounded-lg p-1.5 transition-colors ${
+                              esActivo(u)
+                                ? 'text-red-500 hover:bg-red-50'
+                                : 'text-green-500 hover:bg-green-50'
+                            }`}
+                            title={esActivo(u) ? 'Desactivar' : 'Reactivar'}
                           >
-                            <Pencil className="h-4 w-4" />
+                            {esActivo(u) ? (
+                              <UserX className="h-4 w-4" />
+                            ) : (
+                              <UserCheck className="h-4 w-4" />
+                            )}
                           </button>
-                          {currentUser?.id !== u.id && (
-                            <button
-                              onClick={() => setConfirmarEstado(u)}
-                              className={`rounded-lg p-1.5 transition-colors ${
-                                esActivo(u)
-                                  ? 'text-red-500 hover:bg-red-50'
-                                  : 'text-green-500 hover:bg-green-50'
-                              }`}
-                              title={esActivo(u) ? 'Desactivar' : 'Reactivar'}
-                            >
-                              {esActivo(u) ? (
-                                <UserX className="h-4 w-4" />
-                              ) : (
-                                <UserCheck className="h-4 w-4" />
-                              )}
-                            </button>
-                          )}
-                          {currentUser?.id !== u.id && (
-                            <button
-                              onClick={() => setConfirmarCierreSesion(u)}
-                              className="rounded-lg p-1.5 text-amber-600 transition-colors hover:bg-amber-50"
-                              title="Forzar cierre de sesión"
-                            >
-                              <LogOut className="h-4 w-4" />
-                            </button>
-                          )}
-                        </>
-                      ) : (
-                        <span className="text-xs text-gray-300">—</span>
-                      )}
-                    </div>
-                  </td>
+                        )}
+                        {currentUser?.id !== u.id && (
+                          <button
+                            onClick={() => setConfirmarCierreSesion(u)}
+                            className="rounded-lg p-1.5 text-amber-600 transition-colors hover:bg-amber-50"
+                            title="Forzar cierre de sesión"
+                          >
+                            <LogOut className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -402,30 +432,34 @@ export default function UsuariosPage() {
         </div>
       )}
 
-      <ModalUsuario
-        abierto={modalAbierto}
-        onCerrar={() => { setModalAbierto(false); setUsuarioEditando(null); }}
-        onGuardar={handleGuardar}
-        usuarioEditando={usuarioEditando}
-      />
+      {esSuperAdmin && (
+        <>
+          <ModalUsuario
+            abierto={modalAbierto}
+            onCerrar={() => { setModalAbierto(false); setUsuarioEditando(null); }}
+            onGuardar={handleGuardar}
+            usuarioEditando={usuarioEditando}
+          />
 
-      <ConfirmDialog
-        abierto={!!confirmarEstado}
-        titulo={confirmarEstado ? `${esActivo(confirmarEstado) ? 'Desactivar' : 'Reactivar'} usuario` : ''}
-        mensaje={confirmarEstado ? `¿Deseas ${esActivo(confirmarEstado) ? 'desactivar' : 'reactivar'} a ${confirmarEstado.nombre}?` : ''}
-        onConfirmar={toggleEstado}
-        onCancelar={() => setConfirmarEstado(null)}
-        colorConfirmar={confirmarEstado && esActivo(confirmarEstado) ? '#ef4444' : '#10b981'}
-      />
+          <ConfirmDialog
+            abierto={!!confirmarEstado}
+            titulo={confirmarEstado ? `${esActivo(confirmarEstado) ? 'Desactivar' : 'Reactivar'} usuario` : ''}
+            mensaje={confirmarEstado ? `¿Deseas ${esActivo(confirmarEstado) ? 'desactivar' : 'reactivar'} a ${confirmarEstado.nombre}?` : ''}
+            onConfirmar={toggleEstado}
+            onCancelar={() => setConfirmarEstado(null)}
+            colorConfirmar={confirmarEstado && esActivo(confirmarEstado) ? '#ef4444' : '#10b981'}
+          />
 
-      <ConfirmDialog
-        abierto={!!confirmarCierreSesion}
-        titulo="Forzar cierre de sesión"
-        mensaje={confirmarCierreSesion ? `¿Invalidar de inmediato cualquier sesión activa de ${confirmarCierreSesion.nombre}? Deberá volver a iniciar sesión.` : ''}
-        onConfirmar={forzarCierreSesion}
-        onCancelar={() => setConfirmarCierreSesion(null)}
-        colorConfirmar="#d97706"
-      />
+          <ConfirmDialog
+            abierto={!!confirmarCierreSesion}
+            titulo="Forzar cierre de sesión"
+            mensaje={confirmarCierreSesion ? `¿Invalidar de inmediato cualquier sesión activa de ${confirmarCierreSesion.nombre}? Deberá volver a iniciar sesión.` : ''}
+            onConfirmar={forzarCierreSesion}
+            onCancelar={() => setConfirmarCierreSesion(null)}
+            colorConfirmar="#d97706"
+          />
+        </>
+      )}
     </div>
   );
 }

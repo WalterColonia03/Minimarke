@@ -38,7 +38,9 @@ export default function LoginPage() {
     const mensaje = sessionStorage.getItem('auth_logout_mensaje');
     if (mensaje) {
       setAvisoSesionCerrada(mensaje);
-      sessionStorage.removeItem('auth_logout_mensaje');
+      if (!window.__minimarketRedirecting401) {
+        sessionStorage.removeItem('auth_logout_mensaje');
+      }
     }
   }, []);
 

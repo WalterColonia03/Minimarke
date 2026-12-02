@@ -1,5 +1,5 @@
 export function formatMoneda(valor) {
-  return `S./ ${parseFloat(valor).toFixed(2)}`;
+  return `S/ ${parseFloat(valor).toFixed(2)}`;
 }
 
 // Para fechas "solo fecha" (sin hora, ej. fecha_vencimiento) el backend manda

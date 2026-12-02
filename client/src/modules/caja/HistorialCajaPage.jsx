@@ -1,22 +1,22 @@
 import { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { CheckCircle, ChevronDown, ChevronUp, AlertCircle, AlertTriangle, Loader, X } from 'lucide-react';
+import {
+  CheckCircle, ChevronDown, ChevronUp, AlertCircle, AlertTriangle, Loader, X, ArrowUpCircle,
+} from 'lucide-react';
 import api from '../../utils/axios';
 import { useAuth } from '../../context/AuthContext';
 import { rolSatisface } from '../../utils/roles';
-import { propsMonto } from '../../utils/format';
+import { propsMonto, aCentavos, desdeCentavos } from '../../utils/format';
 
 const fmt = (n) => (n == null ? '—' : `S/ ${parseFloat(n).toFixed(2)}`);
 const fmtFecha = (d) => d ? new Date(d).toLocaleString('es-PE', { dateStyle: 'short', timeStyle: 'short' }) : '—';
 
-// Umbral para marcar un turno "Abierto" como sospechoso de haber sido
-// olvidado por el cajero — mismo valor documentado en DashboardPage.jsx
-// (no hay config compartida cliente/servidor en este proyecto).
 const HORAS_ALERTA_TURNO_ABIERTO = 16;
+const MONTO_MAXIMO_MOVIMIENTO = 5000;
 
 const horasAbierto = (turno) => (Date.now() - new Date(turno.fecha_apertura).getTime()) / 3_600_000;
 
-// ── Modal: cierre forzado de un turno ajeno (Administrador/Gerente) ────────────
+// ── Modal: cierre forzado de un turno ajeno (Administrador/Gerente — DEC-CAJ-03) ──
 function ModalCerrarForzado({ turno, onClose, onCerrado }) {
   const [contadoEfectivo, setContadoEfectivo] = useState('');
   const [contadoYape, setContadoYape]         = useState('');
@@ -40,7 +40,7 @@ function ModalCerrarForzado({ turno, onClose, onCerrado }) {
       const { data } = await api.patch(`/caja/${turno.id}/cerrar-forzado`, {
         monto_contado_efectivo: parseFloat(contadoEfectivo || 0),
         monto_contado_yape:     parseFloat(contadoYape || 0),
-        motivo,
+        motivo: motivo.trim(),
         observaciones,
       });
       onCerrado(data);
@@ -66,12 +66,12 @@ function ModalCerrarForzado({ turno, onClose, onCerrado }) {
           <div className="mb-4 flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>
-              El cajero no cerró este turno. Cuenta el efectivo y Yape físicos de esa caja antes de continuar —
-              este cierre queda registrado con tu usuario y el motivo.
+              El cajero no cerró este turno. Cuenta el efectivo físico de esa caja y verifica el total Yape/IziPay
+              según comprobantes del turno antes de continuar — este cierre queda registrado con tu usuario y el motivo.
             </span>
           </div>
           <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-sm font-medium text-gray-700">Efectivo contado (S/)</label>
                 <input
@@ -83,7 +83,9 @@ function ModalCerrarForzado({ turno, onClose, onCerrado }) {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-sm font-medium text-gray-700">Yape contado (S/)</label>
+                <label className="mb-1 block text-sm font-medium text-gray-700">
+                  Total Yape/IziPay según comprobantes (S/)
+                </label>
                 <input
                   {...propsMonto(contadoYape, setContadoYape)}
                   className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
@@ -108,7 +110,7 @@ function ModalCerrarForzado({ turno, onClose, onCerrado }) {
               <label className="mb-1 block text-sm font-medium text-gray-700">Observaciones (opcional)</label>
               <textarea rows={2} value={observaciones} onChange={(e) => setObservaciones(e.target.value)}
                 className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                placeholder="Ej: faltaron 5 soles, billetes mojados, etc."
+                placeholder="Ej: faltaron S/ 5.00, billetes deteriorados, etc."
               />
             </div>
             {error && (
@@ -131,6 +133,121 @@ function ModalCerrarForzado({ turno, onClose, onCerrado }) {
   );
 }
 
+// ── Modal: registrar egreso manual en turno abierto (Admin / SuperAdmin — DEC-CAJ-02) ──
+function ModalEgresoTurno({ turno, onClose, onRegistrado }) {
+  const [monto, setMonto]             = useState('');
+  const [descripcion, setDescripcion] = useState('');
+  const [enviando, setEnviando]       = useState(false);
+  const [error, setError]             = useState('');
+  const enviandoRef = useRef(false);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (enviandoRef.current) return;
+    setError('');
+
+    const montoCentavos = aCentavos(monto);
+    if (!monto.trim() || !Number.isFinite(montoCentavos) || montoCentavos <= 0) {
+      setError('Ingresa un monto válido mayor a S/ 0.00.');
+      return;
+    }
+    if (montoCentavos > aCentavos(MONTO_MAXIMO_MOVIMIENTO)) {
+      setError(`El monto del egreso no puede superar S/ ${MONTO_MAXIMO_MOVIMIENTO.toFixed(2)}.`);
+      return;
+    }
+    if (!descripcion.trim()) {
+      setError('El motivo del egreso es obligatorio.');
+      return;
+    }
+
+    enviandoRef.current = true;
+    setEnviando(true);
+    try {
+      await api.post('/caja/movimientos', {
+        tipo: 'Egreso',
+        turno_id: turno.id,
+        monto: desdeCentavos(montoCentavos),
+        descripcion: descripcion.trim(),
+      });
+      onRegistrado(`Egreso de S/ ${desdeCentavos(montoCentavos).toFixed(2)} registrado en el turno #${turno.id} (${turno.cajero?.nombre ?? 'cajero'}).`);
+      onClose();
+    } catch (err) {
+      setError(err.response?.data?.mensaje || 'No se pudo registrar el egreso.');
+    } finally {
+      enviandoRef.current = false;
+      setEnviando(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+      <div className="w-full max-w-md rounded-xl bg-white shadow-xl">
+        <div className="flex items-center justify-between border-b border-gray-100 px-5 py-4">
+          <h3 className="font-semibold text-gray-800">
+            Registrar egreso · Turno #{turno.id}
+          </h3>
+          <button onClick={onClose} className="text-gray-400 hover:text-gray-600">
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+        <div className="p-5">
+          <div className="mb-4 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            Turno abierto de <strong>{turno.cajero?.nombre ?? 'cajero'}</strong> (apertura {fmtFecha(turno.fecha_apertura)}).
+            El retiro quedará registrado con tu usuario de autorización.
+          </div>
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div>
+              <label className="mb-1 block text-sm font-medium text-gray-700">
+                Monto del egreso (S/) <span className="text-red-500">*</span>
+              </label>
+              <input
+                {...propsMonto(monto, setMonto)}
+                required
+                autoFocus
+                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                placeholder="Ej: 50.00"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-sm font-medium text-gray-700">
+                Motivo del egreso <span className="text-red-500">*</span>
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={255}
+                value={descripcion}
+                onChange={(e) => setDescripcion(e.target.value)}
+                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                placeholder="Ej: retiro a caja fuerte, pago de proveedor menor"
+              />
+            </div>
+            {error && (
+              <div className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-lg border border-gray-300 px-4 py-2 text-sm hover:bg-gray-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={enviando}
+                className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-medium text-white hover:bg-amber-700 disabled:opacity-50"
+              >
+                {enviando ? 'Registrando...' : 'Registrar egreso'}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function BadgeDiff({ valor }) {
   if (valor == null) return <span className="text-gray-400">—</span>;
   const v = parseFloat(valor);
@@ -139,12 +256,25 @@ function BadgeDiff({ valor }) {
   return <span className="font-semibold text-gray-500">S/ 0.00</span>;
 }
 
-function FilaTurno({ turno, puedeAprobar, onActualizado, onAbrirCierreForzado, onError }) {
+function FilaTurno({
+  turno,
+  usuarioActualId,
+  puedeAprobar,
+  puedeRegistrarEgreso,
+  onActualizado,
+  onAbrirCierreForzado,
+  onAbrirEgreso,
+  onError,
+}) {
   const [expandido, setExpandido] = useState(false);
   const [detalle, setDetalle]     = useState(null);
   const [aprobando, setAprobando] = useState(false);
   const aprobandoRef = useRef(false);
   const horasAbiertoTurno = turno.estado === 'Abierto' ? horasAbierto(turno) : 0;
+
+  // DEC-CAJ-03: nadie puede aprobar ni forzar el cierre de su propio turno.
+  const esPropioTurno =
+    usuarioActualId != null && (turno.usuario_id ?? turno.cajero?.id) === usuarioActualId;
 
   const cargarDetalle = async () => {
     if (detalle) { setExpandido(!expandido); return; }
@@ -159,7 +289,7 @@ function FilaTurno({ turno, puedeAprobar, onActualizado, onAbrirCierreForzado, o
   };
 
   const handleAprobar = async () => {
-    if (aprobandoRef.current) return;
+    if (aprobandoRef.current || esPropioTurno) return;
     aprobandoRef.current = true;
     setAprobando(true);
     try {
@@ -174,10 +304,6 @@ function FilaTurno({ turno, puedeAprobar, onActualizado, onAbrirCierreForzado, o
     }
   };
 
-  // El padre reemplaza el objeto `turno` de esta fila (nueva referencia)
-  // cada vez que aprueba o fuerza el cierre desde el modal — se limpia el
-  // detalle cacheado para que la próxima vez que se expanda la fila se
-  // vuelva a pedir con los datos ya actualizados (ej. "Cerrado por").
   useEffect(() => {
     setDetalle(null);
   }, [turno]);
@@ -206,29 +332,69 @@ function FilaTurno({ turno, puedeAprobar, onActualizado, onAbrirCierreForzado, o
           }
         </td>
         <td className="px-4 py-3 text-sm" onClick={(e) => e.stopPropagation()}>
-          {turno.estado === 'Abierto'
-            ? puedeAprobar
-              ? <button
-                  onClick={() => onAbrirCierreForzado(turno)}
-                  className="rounded-lg bg-red-600 px-3 py-1 text-xs font-medium text-white hover:bg-red-700"
+          {turno.estado === 'Abierto' ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {puedeRegistrarEgreso && (
+                <button
+                  type="button"
+                  onClick={() => onAbrirEgreso(turno)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-amber-700"
+                  title="Registrar egreso en efectivo en este turno abierto"
                 >
-                  Cerrar turno
+                  <ArrowUpCircle className="h-3.5 w-3.5" />
+                  Egreso
                 </button>
-              : <span className="text-gray-400 text-xs">—</span>
-            : turno.aprobador
-              ? <span className="flex items-center gap-1 text-green-600 text-xs">
-                  <CheckCircle className="h-3.5 w-3.5" /> {turno.aprobador.nombre}
-                </span>
-              : puedeAprobar
-                ? <button
-                    onClick={handleAprobar}
-                    disabled={aprobando}
-                    className="rounded-lg bg-indigo-600 px-3 py-1 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+              )}
+              {puedeAprobar ? (
+                esPropioTurno ? (
+                  <button
+                    type="button"
+                    disabled
+                    title="Requiere otro supervisor"
+                    className="cursor-not-allowed rounded-lg border border-gray-200 bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-400"
                   >
-                    {aprobando ? '...' : 'Aprobar'}
+                    Cierre forzado
                   </button>
-                : <span className="text-gray-400 text-xs">Pendiente</span>
-          }
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onAbrirCierreForzado(turno)}
+                    className="rounded-lg bg-red-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-red-700"
+                  >
+                    Cerrar turno
+                  </button>
+                )
+              ) : (
+                !puedeRegistrarEgreso && <span className="text-gray-400 text-xs">—</span>
+              )}
+            </div>
+          ) : turno.aprobador ? (
+            <span className="flex items-center gap-1 text-green-600 text-xs">
+              <CheckCircle className="h-3.5 w-3.5" /> {turno.aprobador.nombre}
+            </span>
+          ) : puedeAprobar ? (
+            esPropioTurno ? (
+              <button
+                type="button"
+                disabled
+                title="Requiere otro supervisor"
+                className="cursor-not-allowed rounded-lg border border-gray-200 bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-400"
+              >
+                Requiere otro supervisor
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleAprobar}
+                disabled={aprobando}
+                className="rounded-lg bg-indigo-600 px-3 py-1 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {aprobando ? '...' : 'Aprobar'}
+              </button>
+            )
+          ) : (
+            <span className="text-gray-400 text-xs">Pendiente</span>
+          )}
         </td>
         <td className="px-4 py-3 text-gray-400">
           {expandido ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
@@ -248,6 +414,7 @@ function FilaTurno({ turno, puedeAprobar, onActualizado, onAbrirCierreForzado, o
                       <th className="py-1 text-left">Tipo</th>
                       <th className="py-1 text-left">Descripción</th>
                       <th className="py-1 text-left">Método</th>
+                      <th className="py-1 text-left">Registrado por</th>
                       <th className="py-1 text-right">Monto</th>
                       <th className="py-1 text-right">Hora</th>
                     </tr>
@@ -265,6 +432,7 @@ function FilaTurno({ turno, puedeAprobar, onActualizado, onAbrirCierreForzado, o
                         </td>
                         <td className="py-1.5 text-gray-700">{m.descripcion}</td>
                         <td className="py-1.5 text-gray-500">{m.metodo}</td>
+                        <td className="py-1.5 text-gray-500">{m.usuario?.nombre ?? '—'}</td>
                         <td className={`py-1.5 text-right font-medium ${m.tipo === 'Egreso' || m.tipo === 'Anulacion' ? 'text-red-600' : 'text-gray-800'}`}>
                           {m.tipo === 'Egreso' || m.tipo === 'Anulacion' ? '-' : '+'}{fmt(m.monto)}
                         </td>
@@ -304,17 +472,14 @@ export default function HistorialCajaPage() {
   const [turnos, setTurnos] = useState([]);
   const [cargando, setCargando] = useState(true);
   const [error, setError]   = useState('');
+  const [exito, setExito]   = useState('');
   const [turnoCerrando, setTurnoCerrando] = useState(null);
+  const [turnoEgreso, setTurnoEgreso]     = useState(null);
 
   const [filtroFechaInicio, setFiltroFechaInicio] = useState('');
   const [filtroFechaFin, setFiltroFechaFin]       = useState('');
-  // Lazy init: si se llega desde el Dashboard con ?estado=Abierto (turnos
-  // olvidados), arranca ya filtrado — mismo patrón que ALERTA_POR_QUERY en
-  // ProductosPage.jsx.
   const [filtroEstado, setFiltroEstado] = useState(() => searchParams.get('estado') || '');
 
-  // Una vez consumido, se limpia de la URL — un refresh posterior no debe
-  // volver a forzar el mismo filtro si el usuario ya lo cambió a mano.
   useEffect(() => {
     if (searchParams.toString()) {
       setSearchParams({}, { replace: true });
@@ -322,10 +487,8 @@ export default function HistorialCajaPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // rolSatisface (no una comparación cruda contra el array): así SuperAdmin
-  // también puede aprobar, igual que ya lo permite el backend
-  // (verificarRol('Administrador', 'Gerente') deja pasar a SuperAdmin).
   const puedeAprobar = rolSatisface(usuario?.rol, ['Administrador', 'Gerente']);
+  const puedeRegistrarEgreso = rolSatisface(usuario?.rol, ['Administrador']);
 
   const cargar = async () => {
     if (filtroFechaInicio && filtroFechaFin && filtroFechaInicio > filtroFechaFin) {
@@ -377,6 +540,11 @@ export default function HistorialCajaPage() {
     cargar();
   };
 
+  const handleEgresoRegistrado = (mensajeExito) => {
+    setExito(mensajeExito);
+    cargar();
+  };
+
   return (
     <div className="space-y-5">
       {/* Filtros */}
@@ -416,6 +584,20 @@ export default function HistorialCajaPage() {
           </button>
         )}
       </div>
+
+      {exito && (
+        <div className="flex items-center gap-2 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-700">
+          <CheckCircle className="h-4 w-4 shrink-0" />
+          <span>{exito}</span>
+          <button
+            onClick={() => setExito('')}
+            className="ml-auto rounded p-0.5 text-emerald-500 hover:bg-emerald-100"
+            aria-label="Cerrar alerta de éxito"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="flex items-center gap-2 rounded-lg bg-red-50 p-3 text-sm text-red-700">
@@ -464,9 +646,12 @@ export default function HistorialCajaPage() {
                   <FilaTurno
                     key={t.id}
                     turno={t}
+                    usuarioActualId={usuario?.id}
                     puedeAprobar={puedeAprobar}
+                    puedeRegistrarEgreso={puedeRegistrarEgreso}
                     onActualizado={handleTurnoActualizado}
                     onAbrirCierreForzado={setTurnoCerrando}
+                    onAbrirEgreso={setTurnoEgreso}
                     onError={setError}
                   />
                 ))}
@@ -481,6 +666,14 @@ export default function HistorialCajaPage() {
           turno={turnoCerrando}
           onClose={() => setTurnoCerrando(null)}
           onCerrado={handleTurnoCerradoForzado}
+        />
+      )}
+
+      {turnoEgreso && (
+        <ModalEgresoTurno
+          turno={turnoEgreso}
+          onClose={() => setTurnoEgreso(null)}
+          onRegistrado={handleEgresoRegistrado}
         />
       )}
     </div>

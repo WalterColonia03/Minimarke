@@ -1,9 +1,9 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  Search, User, X, Trash2, Minus, Plus, Banknote,
+  Search, X, Trash2, Minus, Plus, Banknote, RefreshCw,
   CheckCircle, Loader2, ShoppingCart, ChevronLeft, ChevronRight,
-  ScanLine, ChevronDown, ChevronUp, FileText, QrCode, AlertTriangle,
+  ScanLine, ChevronDown, ChevronUp, FileText, QrCode, AlertTriangle, Clock,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useStockSync } from '../../context/StockSyncContext';
@@ -15,9 +15,10 @@ import { aCentavos, desdeCentavos, sanitizarMonto, handlePasteMonto } from '../.
 
 const ITEMS_PER_PAGE = 25;
 const MONTO_RECIBIDO_MAX_CENTAVOS = 99999999; // S/ 999,999.99
+const UMBRAL_ART_8_3_10_CENTAVOS = 70000; // S/ 700.00 exactos
+const REGEX_DNI = /^\d{8}$/;
+const REGEX_CE_PASAPORTE = /^[A-Za-z0-9-]{6,15}$/;
 
-// Convierte el string del input a centavos enteros acotados a [0, MONTO_RECIBIDO_MAX_CENTAVOS],
-// evitando residuos binarios IEEE-754 (p. ej. 3 × 1.10 = 330 centavos exactos).
 function parsearMontoRecibidoCentavos(valor) {
   if (!valor || typeof valor !== 'string') return 0;
   const centavos = aCentavos(valor);
@@ -35,8 +36,14 @@ function generarIdempotencyKey() {
 function ModalComprobante({ venta, empresa, pdfError, onCerrar, onDescargarPDF }) {
   const esFactura = venta?.tipo_comprobante === 'Factura';
   const numero = construirNumeroComprobante(venta, empresa);
+  const docBoleta = venta?.cliente_doc || venta?.cliente_dni || '';
+  const tipoDocBoleta = venta?.cliente_tipo_doc || (docBoleta ? 'DNI' : '');
+  const nombreAdquirente = [venta?.cliente_nombres, venta?.cliente_apellidos].filter(Boolean).join(' ').trim();
+  const emisorNombre = venta?.emisor_nombre_snapshot || empresa?.nombre || '';
+  const emisorRuc = venta?.emisor_ruc_snapshot || empresa?.ruc || '';
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
       <div className="relative w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
         <button
           onClick={onCerrar}
@@ -48,17 +55,24 @@ function ModalComprobante({ venta, empresa, pdfError, onCerrar, onDescargarPDF }
         <div className="mb-4 text-center">
           <CheckCircle className="mx-auto h-12 w-12 text-green-500" />
           <h2 className="mt-3 text-lg font-bold text-gray-800">¡Venta realizada!</h2>
-          <p className="mt-1 text-sm text-gray-400">{esFactura ? 'Factura' : 'Boleta'} {numero}</p>
+          <p className="mt-1 text-sm text-gray-500">
+            {esFactura ? 'Factura Interna' : 'Boleta Interna'} {numero}
+          </p>
+          {emisorNombre && (
+            <p className="mt-1 text-xs text-gray-500">
+              {emisorNombre}{emisorRuc ? ` · RUC ${emisorRuc}` : ''}
+            </p>
+          )}
         </div>
 
         <div className="space-y-2">
           {(venta?.detalles || venta?.items || []).map((item, i) => (
             <div key={item.id ?? i} className="flex items-center justify-between text-sm">
               <span className="text-gray-600">
-                {item.producto?.nombre || item.nombre} x{item.cantidad}
+                {item.producto_nombre_snapshot || item.producto?.nombre || item.nombre} x{item.cantidad}
               </span>
               <span className="text-gray-800 font-medium">
-                S/. {Number(item.subtotal || 0).toFixed(2)}
+                S/ {Number(item.subtotal || 0).toFixed(2)}
               </span>
             </div>
           ))}
@@ -69,7 +83,7 @@ function ModalComprobante({ venta, empresa, pdfError, onCerrar, onDescargarPDF }
         <div className="flex items-center justify-between text-sm">
           <span className="text-gray-600">Total</span>
           <span className="text-lg font-bold text-gray-800">
-            S/. {Number(venta?.monto_total || venta?.total || 0).toFixed(2)}
+            S/ {Number(venta?.monto_total || venta?.total || 0).toFixed(2)}
           </span>
         </div>
 
@@ -79,13 +93,17 @@ function ModalComprobante({ venta, empresa, pdfError, onCerrar, onDescargarPDF }
               ? 'bg-amber-100 text-amber-700'
               : 'bg-indigo-100 text-indigo-700'
           }`}>
-            {esFactura ? 'Factura' : venta.cliente_dni ? 'Boleta con DNI' : 'Boleta Simple'}
+            {esFactura ? 'Factura Interna' : docBoleta ? `Boleta con ${tipoDocBoleta}` : 'Boleta Simple'}
           </span>
-          {venta.cliente_dni && (
-            <span className="rounded-full bg-gray-100 px-3 py-1 text-xs font-semibold text-gray-600">DNI: {venta.cliente_dni}</span>
+          {docBoleta && !esFactura && (
+            <span className="rounded-full bg-gray-100 px-3 py-1 text-xs font-semibold text-gray-600">
+              {tipoDocBoleta}: {docBoleta}
+            </span>
           )}
           {venta.cliente_ruc && (
-            <span className="rounded-full bg-gray-100 px-3 py-1 text-xs font-semibold text-gray-600">RUC: {venta.cliente_ruc}</span>
+            <span className="rounded-full bg-gray-100 px-3 py-1 text-xs font-semibold text-gray-600">
+              RUC: {venta.cliente_ruc}
+            </span>
           )}
           <span className={`rounded-full px-3 py-1 text-xs font-semibold ${
             venta.metodo_pago === 'Yape'
@@ -95,26 +113,36 @@ function ModalComprobante({ venta, empresa, pdfError, onCerrar, onDescargarPDF }
             {venta.metodo_pago}
           </span>
         </div>
-        {(venta.cliente_razon_social || venta.cliente_direccion) && (
+
+        {(nombreAdquirente || venta.cliente_razon_social || venta.cliente_direccion) && (
           <div className="mt-2 text-xs text-gray-500 text-center">
+            {nombreAdquirente && !esFactura && <p>{nombreAdquirente}</p>}
             {venta.cliente_razon_social && <p>{venta.cliente_razon_social}</p>}
             {venta.cliente_direccion && <p>{venta.cliente_direccion}</p>}
           </div>
         )}
 
         {venta?.monto_recibido > 0 && (
-          <p className="text-sm text-gray-500 text-center">
-            Monto recibido: S/. {Number(venta?.monto_recibido).toFixed(2)}
-            {' '}— Vuelto: S/. {Number(venta?.vuelto || 0).toFixed(2)}
+          <p className="mt-2 text-sm text-gray-500 text-center">
+            Monto recibido: S/ {Number(venta?.monto_recibido).toFixed(2)}
+            {' '}— Vuelto: S/ {Number(venta?.vuelto || 0).toFixed(2)}
           </p>
         )}
 
-        {venta?.yape_verificado && (
-          <p className="text-center text-xs text-emerald-600">
-            <CheckCircle className="mr-1 inline h-3 w-3" />
-            Yape verificado — S/. {Number(venta?.monto_total || 0).toFixed(2)}
-            {venta?.referencia_pago && ` — N° de autorización: ${venta.referencia_pago}`}
-          </p>
+        {venta?.metodo_pago === 'Yape' && (
+          venta.yape_verificado ? (
+            <p className="mt-2 text-center text-xs text-emerald-600">
+              <CheckCircle className="mr-1 inline h-3 w-3" />
+              Yape conciliado — S/ {Number(venta?.monto_total || 0).toFixed(2)}
+              {venta?.referencia_pago && ` — N° de autorización: ${venta.referencia_pago}`}
+            </p>
+          ) : (
+            <p className="mt-2 rounded-lg bg-amber-50 px-3 py-1.5 text-center text-xs text-amber-800">
+              <Clock className="mr-1 inline h-3 w-3" />
+              Referencia Yape/IziPay declarada — pendiente de conciliación
+              {venta?.referencia_pago && ` (Ref. ${venta.referencia_pago})`}
+            </p>
+          )
         )}
 
         {pdfError && (
@@ -123,12 +151,16 @@ function ModalComprobante({ venta, empresa, pdfError, onCerrar, onDescargarPDF }
           </p>
         )}
 
+        <p className="mt-3 rounded-lg border border-gray-200 bg-gray-50 px-3 py-1.5 text-center text-[11px] font-medium text-gray-600">
+          Comprobante interno de venta — Sin validez tributaria SUNAT
+        </p>
+
         <button
           onClick={onDescargarPDF}
           className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-600"
         >
           <FileText className="h-4 w-4" />
-          {esFactura ? 'Descargar Factura PDF' : 'Descargar Boleta PDF'}
+          {esFactura ? 'Descargar Factura Interna PDF' : 'Descargar Boleta Interna PDF'}
         </button>
 
         <button
@@ -142,27 +174,222 @@ function ModalComprobante({ venta, empresa, pdfError, onCerrar, onDescargarPDF }
   );
 }
 
+// Vista limpia de consulta exclusiva para Gerente (DEC-USU-01):
+// sin carrito vacío, sin escáner ni panel de cobro.
+function VistaConsultaGerente({
+  productos,
+  cargandoProductos,
+  errorProductos,
+  onReintentarProductos,
+  busqueda,
+  setBusqueda,
+  categoriaFiltro,
+  setCategoriaFiltro,
+  categorias,
+  productosFiltrados,
+  productosPagina,
+  paginaSegura,
+  totalPaginas,
+  setPaginaActual,
+  stockVendible,
+}) {
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-2xl font-bold text-gray-800">Consulta de Productos para Venta</h1>
+          <p className="text-xs text-gray-500">
+            Vista de solo lectura para Gerencia (precios vigentes y disponibilidad real por lotes).
+          </p>
+        </div>
+        <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-medium text-amber-800">
+          Solo lectura · Gerente
+        </span>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-gray-100 bg-white p-4 shadow-sm">
+        <div className="relative flex-1 min-w-[220px] max-w-md">
+          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={busqueda}
+            onChange={(e) => { setBusqueda(e.target.value); setPaginaActual(1); }}
+            placeholder="Buscar producto por nombre, marca o código..."
+            className="w-full rounded-lg border border-gray-200 px-4 py-2 pl-10 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+          />
+        </div>
+        <select
+          value={categoriaFiltro}
+          onChange={(e) => { setCategoriaFiltro(e.target.value); setPaginaActual(1); }}
+          className="rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+        >
+          <option value="">Todas las categorías</option>
+          {categorias.map((cat) => (
+            <option key={cat.id} value={cat.id}>{cat.nombre}</option>
+          ))}
+        </select>
+        <span className="ml-auto text-sm text-gray-500">
+          {productosFiltrados.length} producto{productosFiltrados.length !== 1 ? 's' : ''}
+        </span>
+      </div>
+
+      {cargandoProductos ? (
+        <div className="flex items-center justify-center rounded-2xl border border-gray-100 bg-white py-16">
+          <Loader2 className="h-8 w-8 animate-spin text-indigo-500" />
+        </div>
+      ) : errorProductos ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-700">
+          <span>{errorProductos}</span>
+          <button
+            type="button"
+            onClick={onReintentarProductos}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-700"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Reintentar
+          </button>
+        </div>
+      ) : productos.length === 0 ? (
+        <div className="rounded-2xl border border-gray-100 bg-white py-14 text-center text-sm text-gray-400">
+          No hay productos activos registrados en el catálogo.
+        </div>
+      ) : productosPagina.length === 0 ? (
+        <div className="rounded-2xl border border-gray-100 bg-white py-14 text-center text-sm text-gray-400">
+          No se encontraron productos con los filtros aplicados.
+        </div>
+      ) : (
+        <div className="overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-sm">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="border-b border-gray-100 bg-gray-50 text-xs font-semibold uppercase text-gray-500">
+                  <th className="px-4 py-3">Producto</th>
+                  <th className="px-4 py-3">Categoría</th>
+                  <th className="px-4 py-3">Código</th>
+                  <th className="px-4 py-3 text-right">Precio</th>
+                  <th className="px-4 py-3 text-right">Stock vendible</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-50">
+                {productosPagina.map((p) => {
+                  const disponible = stockVendible(p);
+                  const vencidoTotal = p.stock > 0 && disponible === 0;
+                  const vencidoParcial = disponible > 0 && disponible < p.stock;
+                  return (
+                    <tr key={p.id} className="hover:bg-gray-50">
+                      <td className="px-4 py-3">
+                        <p className="font-medium text-gray-800">{p.nombre}</p>
+                        {p.marca && <p className="text-xs text-gray-400">{p.marca}</p>}
+                      </td>
+                      <td className="px-4 py-3 text-gray-600">{p.categoria?.nombre || '—'}</td>
+                      <td className="px-4 py-3 font-mono text-xs text-gray-500">{p.codigo_barras || '—'}</td>
+                      <td className="px-4 py-3 text-right font-semibold text-indigo-600">
+                        S/ {Number(p.precio).toFixed(2)}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        {vencidoTotal ? (
+                          <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-medium text-red-700">
+                            Vencido (0 vig.)
+                          </span>
+                        ) : disponible === 0 ? (
+                          <span className="rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-medium text-gray-500">
+                            Sin stock
+                          </span>
+                        ) : vencidoParcial ? (
+                          <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-700">
+                            {disponible} vig. / {p.stock} total
+                          </span>
+                        ) : (
+                          <span className="font-medium text-gray-700">{disponible} ud.</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {totalPaginas > 1 && (
+            <div className="flex items-center justify-center gap-2 border-t border-gray-100 px-4 py-3">
+              <button
+                type="button"
+                onClick={() => setPaginaActual((p) => Math.max(1, p - 1))}
+                disabled={paginaSegura <= 1}
+                className="flex items-center gap-1 rounded-lg border border-gray-200 px-3 py-1.5 text-sm text-gray-600 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ChevronLeft className="h-4 w-4" />
+                Anterior
+              </button>
+              <span className="px-2 text-sm text-gray-600">{paginaSegura} / {totalPaginas}</span>
+              <button
+                type="button"
+                onClick={() => setPaginaActual((p) => Math.min(totalPaginas, p + 1))}
+                disabled={paginaSegura >= totalPaginas}
+                className="flex items-center gap-1 rounded-lg border border-gray-200 px-3 py-1.5 text-sm text-gray-600 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Siguiente
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function VentasPage() {
   const { usuario } = useAuth();
   const { stockVersion, notificarCambioStock } = useStockSync();
-  const { empresa, igv } = useConfiguracion();
+
+  // Adaptador compatible tanto con la nueva forma de useConfiguracion()
+  // ({ config, cargando, error, recargar }) como con la anterior ({ empresa, igv, cargando }).
+  const cfgHook = useConfiguracion();
+  const usaNuevoHookCfg = Boolean(cfgHook && Object.prototype.hasOwnProperty.call(cfgHook, 'config'));
+  const configCargando = Boolean(cfgHook?.cargando);
+  const configError = cfgHook?.error || '';
+  const recargarConfig = cfgHook?.recargar || null;
+  const configData = usaNuevoHookCfg ? cfgHook.config : null;
+  const empresa = configData
+    ? {
+        nombre: configData.nombre_empresa,
+        ruc: configData.ruc,
+        direccion: configData.direccion,
+        telefono: configData.telefono,
+        serieBoleta: configData.serie_boleta || 'B001',
+        serieFactura: configData.serie_factura || 'F001',
+      }
+    : (usaNuevoHookCfg ? null : cfgHook?.empresa || null);
+  const igv = configData?.igv != null
+    ? Number(configData.igv) / 100
+    : (cfgHook?.igv ?? 0.18);
+  const emiteFactura = configData ? configData.emite_factura !== false : true;
+  const configBloqueada = usaNuevoHookCfg && !configCargando && (Boolean(configError) || !configData);
+
   const esSoloLectura = usuario?.rol === 'Gerente';
   const [productos, setProductos] = useState([]);
+  const [cargandoProductos, setCargandoProductos] = useState(true);
+  const [errorProductos, setErrorProductos] = useState('');
   const [carrito, setCarrito] = useState([]);
   const [busqueda, setBusqueda] = useState('');
   const [categoriaFiltro, setCategoriaFiltro] = useState('');
   const [paginaActual, setPaginaActual] = useState(1);
   const [metodoPago, setMetodoPago] = useState('Efectivo');
   const [montoRecibido, setMontoRecibido] = useState('');
-  const [yapeVerificado, setYapeVerificado] = useState(false);
+  const [yapeConfirmado, setYapeConfirmado] = useState(false);
+  const [avisoYapeInvalidado, setAvisoYapeInvalidado] = useState(false);
 
-  // Cobro Yape/Plin vía IziPay (POS físico, manual)
+  // Cobro Yape/Plin vía IziPay (POS físico, declaración de referencia)
   const [pasoYape, setPasoYape] = useState('inicio'); // inicio|mostrando
   const [nroAutorizacion, setNroAutorizacion] = useState('');
 
-  // Tipo de comprobante
-  const [tipoComprobante, setTipoComprobante] = useState('BoletaSimple');
-  const [clienteDni, setClienteDni] = useState('');
+  // Tipo de comprobante ('Boleta' | 'Factura') y datos Art. 8.3.10 SUNAT (DEC-VEN-02)
+  const [tipoComprobante, setTipoComprobante] = useState('Boleta');
+  const [identificacionSolicitada, setIdentificacionSolicitada] = useState(false);
+  const [clienteTipoDoc, setClienteTipoDoc] = useState('DNI');
+  const [clienteDoc, setClienteDoc] = useState('');
+  const [clienteApellidos, setClienteApellidos] = useState('');
+  const [clienteNombres, setClienteNombres] = useState('');
   const [clienteRuc, setClienteRuc] = useState('');
   const [clienteRazonSocial, setClienteRazonSocial] = useState('');
   const [clienteDireccion, setClienteDireccion] = useState('');
@@ -187,60 +414,103 @@ export default function VentasPage() {
 
   const [buscandoDni, setBuscandoDni] = useState(false);
   const [buscandoRuc, setBuscandoRuc] = useState(false);
-  const [nombreDni, setNombreDni] = useState('');
-  const [dniValidado, setDniValidado] = useState(false);
   const [rucValidado, setRucValidado] = useState(false);
   const [rucInfo, setRucInfo] = useState(null);
-  // Guardan el DNI/RUC exacto de la última consulta que dio un resultado
-  // definitivo negativo (no existe / no encontrado / dado de baja), para no
-  // volver a gastar una petición a la API externa (cuota limitada) si el
-  // cajero le da varias veces a la lupita sin cambiar el valor. Un fallo
-  // transitorio del proveedor (caído, sin cuota) NO se guarda acá — ese caso
-  // debe poder reintentarse siempre.
   const [dniNoEncontrado, setDniNoEncontrado] = useState('');
   const [rucNoEncontrado, setRucNoEncontrado] = useState('');
-  // true cuando el DNI ya estaba registrado con un nombre distinto al que
-  // acaba de devolver RENIEC — no bloquea la venta, solo avisa (podría ser un
-  // DNI mal tecleado que coincide con el de otra persona ya registrada).
   const [clienteNombreNoCoincide, setClienteNombreNoCoincide] = useState(false);
 
-  // undefined = todavía cargando, null = no tiene turno abierto, objeto = turno activo.
-  // Esto es solo una guía de UX (deshabilitar el botón, mostrar el aviso antes de
-  // intentar vender); la validación real e infranqueable vive en el backend
-  // (venta.controller.js), así que aunque este estado quede desactualizado la
-  // venta jamás se procesa sin turno.
-  const [turnoActivo, setTurnoActivo] = useState(undefined);
+  // Máquina de 4 estados para el turno activo (DEC-CAJ-02):
+  // 'cargando' | 'error_consulta' | 'sin_turno' | 'abierto'
+  const [estadoTurno, setEstadoTurno] = useState(esSoloLectura ? 'abierto' : 'cargando');
+  const [turnoActivo, setTurnoActivo] = useState(null);
+  const [errorTurno, setErrorTurno] = useState('');
 
-  const cargarProductos = () => {
+  const cargarProductos = useCallback(() => {
+    setCargandoProductos(true);
+    setErrorProductos('');
     api.get('/productos/activos').then(({ data }) => {
       setProductos(Array.isArray(data) ? data : []);
     }).catch((err) => {
-      setError(err.response?.data?.mensaje || 'Error al cargar productos');
+      const msg = err.response?.data?.mensaje || 'Error al cargar productos';
+      setErrorProductos(msg);
+      if (!esSoloLectura) setError(msg);
+    }).finally(() => {
+      setCargandoProductos(false);
     });
-  };
+  }, [esSoloLectura]);
 
-  const cargarTurno = () => {
+  const cargarTurno = useCallback(() => {
     if (esSoloLectura) return;
+    setEstadoTurno('cargando');
+    setErrorTurno('');
     api.get('/caja/activo').then(({ data }) => {
-      setTurnoActivo(data);
-    }).catch(() => {
-      // Si falla la consulta no bloqueamos la UI por esto solo: el backend
-      // igual va a rechazar la venta si de verdad no hay turno abierto.
+      if (data && data.estado === 'Abierto') {
+        setTurnoActivo(data);
+        setEstadoTurno('abierto');
+      } else {
+        setTurnoActivo(null);
+        setEstadoTurno('sin_turno');
+      }
+    }).catch((err) => {
+      // DEC-CAJ-02: preservar carrito, NO asumir "sin turno", mostrar error + Reintentar.
       setTurnoActivo(null);
+      setErrorTurno(
+        err.response?.data?.mensaje ||
+          'No se pudo verificar si tienes un turno de caja abierto. Tu carrito se mantiene intacto.'
+      );
+      setEstadoTurno('error_consulta');
     });
-  };
+  }, [esSoloLectura]);
 
-  useEffect(() => { cargarProductos(); }, [stockVersion]);
-  useEffect(() => { cargarTurno(); }, [esSoloLectura]);
+  useEffect(() => { cargarProductos(); }, [stockVersion, cargarProductos]);
+  useEffect(() => { cargarTurno(); }, [cargarTurno]);
 
-  // Reinicia la clave de idempotencia cada vez que cambia la intención de cobro
-  // (carrito, pago o datos de comprobante); en reintentos de red sin cambios se
-  // conserva el mismo UUID para evitar duplicar la venta (CHG-07).
+  // Si la configuración deshabilita Factura, regresar a Boleta automáticamente.
+  useEffect(() => {
+    if (!emiteFactura && tipoComprobante === 'Factura') {
+      setTipoComprobante('Boleta');
+    }
+  }, [emiteFactura, tipoComprobante]);
+
+  // DEC-VEN-01: invalidar automáticamente la confirmación Yape si cambian los
+  // ítems o cantidades del carrito, para evitar cobrar un monto distinto al confirmado.
+  const firmaCarrito = useMemo(
+    () => carrito.map((i) => `${i.id}:${i.cantidad}`).join('|'),
+    [carrito]
+  );
+  const firmaAnteriorRef = useRef(firmaCarrito);
+  useEffect(() => {
+    if (firmaAnteriorRef.current !== firmaCarrito) {
+      firmaAnteriorRef.current = firmaCarrito;
+      if (yapeConfirmado) {
+        setYapeConfirmado(false);
+        setAvisoYapeInvalidado(true);
+        setPasoYape(carrito.length > 0 ? 'mostrando' : 'inicio');
+      } else if (carrito.length === 0) {
+        setPasoYape('inicio');
+        setAvisoYapeInvalidado(false);
+      }
+    }
+  }, [firmaCarrito, yapeConfirmado, carrito.length]);
+
+  // Reinicia la clave de idempotencia ante cualquier cambio de intención de cobro.
   useEffect(() => {
     idempotencyKeyRef.current = null;
-  }, [carrito, metodoPago, montoRecibido, tipoComprobante, clienteDni, clienteRuc, nroAutorizacion]);
+  }, [
+    carrito,
+    metodoPago,
+    montoRecibido,
+    tipoComprobante,
+    identificacionSolicitada,
+    clienteTipoDoc,
+    clienteDoc,
+    clienteApellidos,
+    clienteNombres,
+    clienteRuc,
+    nroAutorizacion,
+  ]);
 
-  // Cancela consultas DNI/RUC en vuelo al desmontar la pantalla.
   useEffect(() => () => {
     dniAbortRef.current?.abort();
     rucAbortRef.current?.abort();
@@ -260,15 +530,13 @@ export default function VentasPage() {
     setBuscandoRuc(false);
   };
 
-  // Mantiene buscarRef siempre actualizado para usarlo desde el scanner sin closures stale
   useEffect(() => { buscarRef.current = buscarPorCodigo; });
 
-  // Devuelve el foco al campo de barras cuando el usuario hace clic fuera de un input
   useEffect(() => {
     if (esSoloLectura) return;
     const handler = (e) => {
       const tag = e.target.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'LABEL') return;
       setTimeout(() => {
         const active = document.activeElement;
         const activeTag = active?.tagName;
@@ -280,6 +548,8 @@ export default function VentasPage() {
     document.addEventListener('click', handler);
     return () => document.removeEventListener('click', handler);
   }, [esSoloLectura]);
+
+  const stockVendible = (p) => p?.stock_vigente ?? p?.stock ?? 0;
 
   const buscarPorCodigo = async (codigoParam = null) => {
     const codigo = (codigoParam !== null ? codigoParam : codigoBarras).trim();
@@ -338,7 +608,8 @@ export default function VentasPage() {
       filtrados = filtrados.filter(
         (p) =>
           p.nombre?.toLowerCase().includes(q) ||
-          p.marca?.toLowerCase().includes(q)
+          p.marca?.toLowerCase().includes(q) ||
+          p.codigo_barras?.toLowerCase().includes(q)
       );
     }
     if (categoriaFiltro) {
@@ -354,17 +625,7 @@ export default function VentasPage() {
   const inicio = (paginaSegura - 1) * ITEMS_PER_PAGE;
   const productosPagina = productosFiltrados.slice(inicio, inicio + ITEMS_PER_PAGE);
 
-  // Stock realmente vendible: excluye lotes ya vencidos (stock_vigente lo
-  // calcula el backend; si no viniera por algún motivo, usar stock a secas
-  // como respaldo en vez de bloquear todo).
-  const stockVendible = (p) => p?.stock_vigente ?? p?.stock ?? 0;
-
-  // ─── Caché del carrito en localStorage ─────────────────────────────────────
-  // Si se recarga la página a medio armar una venta (F5, cierre accidental de
-  // pestaña, caída de red), el carrito no debería perderse. Se guarda por
-  // usuario (distintos cajeros en el mismo equipo no comparten carrito) y se
-  // reconcilia contra el stock real apenas cargan los productos, por si algo
-  // cambió mientras la pestaña estuvo cerrada.
+  // Caché del carrito en localStorage
   const carritoStorageKey = usuario ? `pos_carrito_${usuario.id}` : null;
   const carritoRestaurado = useRef(false);
   const carritoReconciliado = useRef(false);
@@ -376,7 +637,7 @@ export default function VentasPage() {
       const guardado = JSON.parse(localStorage.getItem(carritoStorageKey) || '[]');
       if (Array.isArray(guardado) && guardado.length > 0) setCarrito(guardado);
     } catch {
-      // localStorage corrupto o inaccesible: se ignora, el carrito arranca vacío
+      // localStorage corrupto o inaccesible
     }
   }, [carritoStorageKey, esSoloLectura]);
 
@@ -402,9 +663,6 @@ export default function VentasPage() {
     localStorage.setItem(carritoStorageKey, JSON.stringify(carrito));
   }, [carrito, carritoStorageKey, esSoloLectura]);
 
-  // Agrega 1 unidad del producto (click rápido en la tarjeta o escaneo de
-  // código de barras). Si el producto ya está en el carrito, solo incrementa
-  // la cantidad de esa fila. Nunca agrega productos sin stock vigente (H-VEN-06).
   const agregarAlCarrito = (producto) => {
     const max = stockVendible(producto);
     if (max <= 0) {
@@ -450,8 +708,6 @@ export default function VentasPage() {
     setCarrito((prev) => prev.filter((item) => item.id !== id));
   };
 
-  // Totales y vuelto en centavos enteros exactos (H-VEN-20):
-  // 3 × 1.10 = 330 centavos; 3.29 = 329 < 330 (rechazado); 3.30 = 330 (vuelto 0.00).
   const totalCentavos = carrito.reduce(
     (sum, item) => sum + aCentavos(item.precio) * item.cantidad,
     0
@@ -463,9 +719,6 @@ export default function VentasPage() {
   const vueltoCentavos = diffCentavos > 0 ? diffCentavos : 0;
   const faltanteCentavos = tieneMontoRecibido && diffCentavos < 0 ? Math.abs(diffCentavos) : 0;
 
-  // Efectivo disponible ahora mismo en el turno (apertura + movimientos en
-  // efectivo) — solo una guía de UX, igual que turnoActivo: el backend
-  // vuelve a validarlo con el turno bloqueado antes de aceptar la venta.
   const efectivoDisponibleTurno = () => {
     if (!turnoActivo?.movimientos) return null;
     return calcularMontosCaja(turnoActivo.movimientos).efectivo;
@@ -479,24 +732,43 @@ export default function VentasPage() {
     efectivoDisponibleCentavos != null &&
     efectivoDisponibleCentavos < vueltoCentavos;
 
+  // Reglas Art. 8.3.10 R.S. 007-99/SUNAT (DEC-VEN-02)
+  const supera700 = tipoComprobante === 'Boleta' && totalCentavos > UMBRAL_ART_8_3_10_CENTAVOS;
+  const requiereIdentificacionBoleta =
+    tipoComprobante === 'Boleta' && (supera700 || identificacionSolicitada);
+
+  const docBoletaValido = () => {
+    const docLimpio = clienteDoc.trim();
+    if (clienteTipoDoc === 'DNI') return REGEX_DNI.test(docLimpio);
+    return REGEX_CE_PASAPORTE.test(docLimpio);
+  };
+
   const datosClienteValidos = () => {
-    if (tipoComprobante === 'BoletaSimple') return true;
-    if (tipoComprobante === 'BoletaDNI') return /^\d{8}$/.test(clienteDni) && dniValidado;
+    if (tipoComprobante === 'Boleta') {
+      if (!requiereIdentificacionBoleta) return true;
+      return (
+        ['DNI', 'CE', 'Pasaporte'].includes(clienteTipoDoc) &&
+        docBoletaValido() &&
+        Boolean(clienteApellidos.trim()) &&
+        Boolean(clienteNombres.trim())
+      );
+    }
     if (tipoComprobante === 'Factura') {
-      return /^\d{11}$/.test(clienteRuc) && rucValidado;
+      return emiteFactura && /^\d{11}$/.test(clienteRuc) && rucValidado;
     }
     return false;
   };
 
-  // null = ya se confirmó que no hay turno abierto (undefined = aún cargando, no bloquea)
-  const sinTurno = !esSoloLectura && turnoActivo === null;
+  const turnoConfirmadoAbierto = !esSoloLectura && estadoTurno === 'abierto';
 
   const puedeVender =
-    !sinTurno &&
+    turnoConfirmadoAbierto &&
+    !configBloqueada &&
+    !configCargando &&
     carrito.length > 0 &&
     (metodoPago !== 'Efectivo' || (tieneMontoRecibido && recibidoCentavos >= totalCentavos)) &&
     !vueltoInsuficiente &&
-    (metodoPago !== 'Yape' || yapeVerificado) &&
+    (metodoPago !== 'Yape' || (yapeConfirmado && /^\d{6}$/.test(nroAutorizacion))) &&
     datosClienteValidos();
 
   const resetear = () => {
@@ -506,19 +778,22 @@ export default function VentasPage() {
     setCarrito([]);
     if (carritoStorageKey) localStorage.removeItem(carritoStorageKey);
     setMontoRecibido('');
-    setYapeVerificado(false);
+    setYapeConfirmado(false);
+    setAvisoYapeInvalidado(false);
     setVentaExitosa(null);
     setBusqueda('');
     setCategoriaFiltro('');
     setPaginaActual(1);
     setCodigoBarras('');
-    setTipoComprobante('BoletaSimple');
-    setClienteDni('');
+    setTipoComprobante('Boleta');
+    setIdentificacionSolicitada(false);
+    setClienteTipoDoc('DNI');
+    setClienteDoc('');
+    setClienteApellidos('');
+    setClienteNombres('');
     setClienteRuc('');
     setClienteRazonSocial('');
     setClienteDireccion('');
-    setNombreDni('');
-    setDniValidado(false);
     setRucValidado(false);
     setRucInfo(null);
     setClienteNombreNoCoincide(false);
@@ -532,13 +807,12 @@ export default function VentasPage() {
   };
 
   const buscarDni = async () => {
-    if (clienteDni.length !== 8) return;
-    if (dniValidado) return;
-    if (clienteDni === dniNoEncontrado) {
-      setError('No se encontró información para ese DNI');
+    if (clienteTipoDoc !== 'DNI' || clienteDoc.length !== 8) return;
+    if (clienteDoc === dniNoEncontrado) {
+      setError('No se encontró información para ese DNI en RENIEC. Puedes ingresar apellidos y nombres manualmente.');
       return;
     }
-    const dniConsultado = clienteDni;
+    const dniConsultado = clienteDoc;
     dniAbortRef.current?.abort();
     const controller = new AbortController();
     dniAbortRef.current = controller;
@@ -550,13 +824,24 @@ export default function VentasPage() {
     try {
       const { data } = await api.get(`/consulta/dni/${dniConsultado}`, { signal: controller.signal });
       if (reqSeq !== dniReqSeqRef.current) return;
-      setNombreDni(data.nombre_completo);
-      setDniValidado(true);
+
+      const apellidosReniec = [data.apellido_paterno, data.apellido_materno].filter(Boolean).join(' ').trim();
+      const nombresReniec = (data.nombres || '').trim();
+      if (apellidosReniec) setClienteApellidos(apellidosReniec);
+      if (nombresReniec) setClienteNombres(nombresReniec);
+
+      const nombreCompletoReniec =
+        data.nombre_completo || `${nombresReniec} ${apellidosReniec}`.trim();
+
       try {
         const { data: cliente } = await api.get(`/clientes/dni/${dniConsultado}`, { signal: controller.signal });
         if (reqSeq !== dniReqSeqRef.current) return;
         setClienteNombreNoCoincide(
-          cliente.existe && cliente.nombre.trim().toLowerCase() !== data.nombre_completo.trim().toLowerCase()
+          Boolean(
+            cliente?.existe &&
+              nombreCompletoReniec &&
+              cliente.nombre?.trim().toLowerCase() !== nombreCompletoReniec.trim().toLowerCase()
+          )
         );
       } catch (errCliente) {
         if (reqSeq !== dniReqSeqRef.current) return;
@@ -566,15 +851,14 @@ export default function VentasPage() {
     } catch (err) {
       if (reqSeq !== dniReqSeqRef.current) return;
       if (err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError' || err?.name === 'AbortError') return;
-      setNombreDni('');
       const status = err.response?.status;
       if (status === 404) {
-        setError(err.response?.data?.mensaje || 'No se encontró información para ese DNI');
+        setError(err.response?.data?.mensaje || 'No se encontró información para ese DNI en RENIEC. Puedes completar los campos manualmente.');
         setDniNoEncontrado(dniConsultado);
       } else if (status === 400) {
         setError(err.response?.data?.mensaje || 'El DNI ingresado no es válido');
       } else {
-        setError(err.response?.data?.mensaje || 'El servicio de consulta RENIEC no está disponible en este momento. Intenta nuevamente.');
+        setError(err.response?.data?.mensaje || 'El servicio de consulta RENIEC no está disponible. Puedes ingresar apellidos y nombres manualmente.');
       }
     } finally {
       if (reqSeq === dniReqSeqRef.current) {
@@ -647,8 +931,22 @@ export default function VentasPage() {
     try {
       setError('');
 
-      if (sinTurno) {
-        setError('No puedes realizar ventas porque no tienes un turno de caja abierto. Abre un turno para continuar.');
+      if (configBloqueada || configCargando) {
+        setError('No se puede emitir comprobantes mientras la configuración del negocio no esté disponible.');
+        return;
+      }
+
+      if (estadoTurno !== 'abierto') {
+        setError(
+          estadoTurno === 'error_consulta'
+            ? 'No se ha confirmado tu turno de caja activo. Reintenta la verificación antes de cobrar.'
+            : 'No puedes realizar ventas porque no tienes un turno de caja abierto. Abre un turno para continuar.'
+        );
+        return;
+      }
+
+      if (tipoComprobante === 'Factura' && !emiteFactura) {
+        setError('La configuración tributaria actual no habilita la emisión de Facturas.');
         return;
       }
 
@@ -658,26 +956,28 @@ export default function VentasPage() {
       }
 
       if (vueltoInsuficiente) {
-        setError(`Monto en caja insuficiente para dar el vuelto. Efectivo disponible: S/. ${efectivoDisponible.toFixed(2)}. Registra un ingreso en Caja antes de continuar.`);
+        setError(`Monto en caja insuficiente para dar el vuelto. Efectivo disponible: S/ ${efectivoDisponible.toFixed(2)}. Registra un ingreso en Caja antes de continuar.`);
         return;
       }
 
       if (!datosClienteValidos()) {
-        if (tipoComprobante === 'BoletaDNI') {
-          if (!/^\d{8}$/.test(clienteDni)) {
-            setError('El DNI debe tener exactamente 8 dígitos');
-          } else if (!dniValidado) {
-            setError('Debes verificar el DNI con RENIEC antes de continuar');
-          } else {
-            setError('No se pudo registrar el cliente con ese DNI. Vuelve a consultar el DNI antes de continuar.');
+        if (tipoComprobante === 'Boleta' && requiereIdentificacionBoleta) {
+          if (!docBoletaValido()) {
+            setError(
+              clienteTipoDoc === 'DNI'
+                ? 'El DNI del adquirente debe tener exactamente 8 dígitos numéricos.'
+                : `El número de ${clienteTipoDoc} debe tener entre 6 y 15 caracteres alfanuméricos o guiones.`
+            );
+          } else if (!clienteApellidos.trim()) {
+            setError('Los apellidos del adquirente son obligatorios (Art. 8.3.10 R.S. N.° 007-99/SUNAT).');
+          } else if (!clienteNombres.trim()) {
+            setError('Los nombres del adquirente son obligatorios (Art. 8.3.10 R.S. N.° 007-99/SUNAT).');
           }
         } else if (tipoComprobante === 'Factura') {
           if (!/^\d{11}$/.test(clienteRuc)) {
             setError('El RUC debe tener exactamente 11 dígitos');
           } else if (!rucValidado) {
             setError('Debes verificar el RUC con SUNAT antes de continuar');
-          } else {
-            setError('No se pudo validar el RUC con SUNAT. Vuelve a consultarlo antes de continuar.');
           }
         }
         return;
@@ -702,19 +1002,36 @@ export default function VentasPage() {
         }
         const idempotencyKey = idempotencyKeyRef.current;
 
+        const docLimpio = clienteDoc.trim();
+        const apellidosLimpios = clienteApellidos.trim();
+        const nombresLimpios = clienteNombres.trim();
+        const nombreCompuesto = `${nombresLimpios} ${apellidosLimpios}`.trim();
+
         const body = {
           metodo_pago: metodoPago,
           monto_recibido: metodoPago === 'Efectivo' ? desdeCentavos(recibidoCentavos) : null,
-          yape_verificado: metodoPago === 'Yape' ? yapeVerificado : false,
           referencia_pago: metodoPago === 'Yape' ? (nroAutorizacion || null) : null,
           items: carrito.map((item) => ({
             producto_id: item.id,
             cantidad: item.cantidad,
           })),
           tipo_comprobante: tipoComprobante === 'Factura' ? 'Factura' : 'Boleta',
-          cliente_dni: tipoComprobante === 'BoletaDNI' ? clienteDni : null,
-          cliente_nombre: tipoComprobante === 'BoletaDNI' ? nombreDni : null,
-          cliente_ruc: tipoComprobante === 'Factura' ? clienteRuc : null,
+          ...(tipoComprobante === 'Boleta' && requiereIdentificacionBoleta
+            ? {
+                identificacion_solicitada: identificacionSolicitada,
+                cliente_tipo_doc: clienteTipoDoc,
+                cliente_doc: docLimpio,
+                cliente_dni: clienteTipoDoc === 'DNI' ? docLimpio : null,
+                cliente_apellidos: apellidosLimpios,
+                cliente_nombres: nombresLimpios,
+                cliente_nombre: nombreCompuesto,
+              }
+            : {}),
+          ...(tipoComprobante === 'Factura'
+            ? {
+                cliente_ruc: clienteRuc,
+              }
+            : {}),
         };
 
         const { data } = await api.post('/ventas', body, {
@@ -759,19 +1076,82 @@ export default function VentasPage() {
     resetear();
   };
 
+  // DEC-USU-01: Vista limpia de solo consulta para Gerente (sin carrito ni caja)
+  if (esSoloLectura) {
+    return (
+      <VistaConsultaGerente
+        productos={productos}
+        cargandoProductos={cargandoProductos}
+        errorProductos={errorProductos}
+        onReintentarProductos={cargarProductos}
+        busqueda={busqueda}
+        setBusqueda={setBusqueda}
+        categoriaFiltro={categoriaFiltro}
+        setCategoriaFiltro={setCategoriaFiltro}
+        categorias={categorias}
+        productosFiltrados={productosFiltrados}
+        productosPagina={productosPagina}
+        paginaSegura={paginaSegura}
+        totalPaginas={totalPaginas}
+        setPaginaActual={setPaginaActual}
+        stockVendible={stockVendible}
+      />
+    );
+  }
+
   return (
     <div className="flex h-full gap-4">
       <div className="flex-1 space-y-4">
         <div className="flex items-center justify-between">
           <h1 className="text-2xl font-bold text-gray-800">Punto de Venta</h1>
-          {esSoloLectura && (
-            <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-medium text-amber-700">
-              Modo consulta
-            </span>
-          )}
         </div>
 
-        {sinTurno && (
+        {/* DEC-CFG-01: Bloqueo de emisión si falla la carga de configuración */}
+        {configBloqueada && (
+          <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+            <AlertTriangle className="h-5 w-5 shrink-0 text-red-500" />
+            <p className="flex-1">
+              {configError || 'No se pudo cargar la configuración del negocio. La emisión de comprobantes está bloqueada hasta recuperarla.'}
+            </p>
+            {recargarConfig && (
+              <button
+                type="button"
+                onClick={recargarConfig}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Reintentar
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* DEC-CAJ-02: Máquina de 4 estados para /api/caja/activo */}
+        {estadoTurno === 'cargando' && (
+          <div className="flex items-center gap-2 rounded-2xl border border-indigo-100 bg-indigo-50 px-4 py-2.5 text-xs text-indigo-700">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            <span>Verificando turno de caja activo...</span>
+          </div>
+        )}
+
+        {estadoTurno === 'error_consulta' && (
+          <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            <AlertTriangle className="h-5 w-5 shrink-0 text-amber-600" />
+            <p className="flex-1">
+              {errorTurno || 'No se pudo verificar el estado de tu turno de caja. Tu carrito se conserva intacto.'}
+            </p>
+            <button
+              type="button"
+              onClick={cargarTurno}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-amber-700"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Reintentar verificación
+            </button>
+          </div>
+        )}
+
+        {estadoTurno === 'sin_turno' && (
           <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
             <AlertTriangle className="h-5 w-5 shrink-0 text-amber-500" />
             <p className="flex-1">
@@ -786,38 +1166,34 @@ export default function VentasPage() {
           </div>
         )}
 
-        {!esSoloLectura && (
-          <>
-            <div className="relative">
-              <ScanLine className={`absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 transition-colors ${barcodeFocused ? 'text-green-500' : 'text-gray-400'}`} />
-              <input
-                ref={inputCodigoRef}
-                type="text"
-                value={codigoBarras}
-                onChange={(e) => setCodigoBarras(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && buscarPorCodigo()}
-                onFocus={() => setBarcodeFocused(true)}
-                onBlur={() => setBarcodeFocused(false)}
-                placeholder={barcodeFocused ? 'Escanea o escribe el código...' : 'Haz clic aquí para escanear un producto'}
-                autoFocus
-                className={`w-full rounded-2xl border-2 bg-white px-4 py-3 pl-10 pr-36 text-base shadow-sm focus:outline-none focus:ring-2 transition-colors ${
-                  barcodeFocused
-                    ? 'border-green-400 focus:ring-green-100'
-                    : 'border-indigo-200 focus:border-indigo-400 focus:ring-indigo-100'
-                }`}
-              />
-              {barcodeFocused && !buscandoCodigo && (
-                <span className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1.5 text-xs text-green-600 pointer-events-none">
-                  <span className="h-2 w-2 rounded-full bg-green-500 animate-pulse" />
-                  Listo para escanear
-                </span>
-              )}
-              {buscandoCodigo && (
-                <Loader2 className="absolute right-3 top-1/2 h-5 w-5 -translate-y-1/2 animate-spin text-indigo-500" />
-              )}
-            </div>
-          </>
-        )}
+        <div className="relative">
+          <ScanLine className={`absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 transition-colors ${barcodeFocused ? 'text-green-500' : 'text-gray-400'}`} />
+          <input
+            ref={inputCodigoRef}
+            type="text"
+            value={codigoBarras}
+            onChange={(e) => setCodigoBarras(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && buscarPorCodigo()}
+            onFocus={() => setBarcodeFocused(true)}
+            onBlur={() => setBarcodeFocused(false)}
+            placeholder={barcodeFocused ? 'Escanea o escribe el código...' : 'Haz clic aquí para escanear un producto'}
+            autoFocus
+            className={`w-full rounded-2xl border-2 bg-white px-4 py-3 pl-10 pr-36 text-base shadow-sm focus:outline-none focus:ring-2 transition-colors ${
+              barcodeFocused
+                ? 'border-green-400 focus:ring-green-100'
+                : 'border-indigo-200 focus:border-indigo-400 focus:ring-indigo-100'
+            }`}
+          />
+          {barcodeFocused && !buscandoCodigo && (
+            <span className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1.5 text-xs text-green-600 pointer-events-none">
+              <span className="h-2 w-2 rounded-full bg-green-500 animate-pulse" />
+              Listo para escanear
+            </span>
+          )}
+          {buscandoCodigo && (
+            <Loader2 className="absolute right-3 top-1/2 h-5 w-5 -translate-y-1/2 animate-spin text-indigo-500" />
+          )}
+        </div>
 
         <div className="overflow-x-auto rounded-2xl border border-gray-100 bg-white shadow-sm">
           <table className="w-full text-left text-sm">
@@ -846,11 +1222,12 @@ export default function VentasPage() {
                       <span className="ml-1 text-gray-400">{item.marca}</span>
                     </td>
                     <td className="px-4 py-3 text-gray-600">
-                      S/. {Number(item.precio).toFixed(2)}
+                      S/ {Number(item.precio).toFixed(2)}
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-1">
                         <button
+                          type="button"
                           onClick={() => cambiarCantidad(item.id, item.cantidad - 1)}
                           className="rounded-lg p-1 text-gray-500 hover:bg-gray-100"
                         >
@@ -867,6 +1244,7 @@ export default function VentasPage() {
                           className="w-12 rounded border border-gray-200 py-1 text-center text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                         />
                         <button
+                          type="button"
                           onClick={() => cambiarCantidad(item.id, item.cantidad + 1)}
                           className="rounded-lg p-1 text-gray-500 hover:bg-gray-100"
                         >
@@ -875,10 +1253,11 @@ export default function VentasPage() {
                       </div>
                     </td>
                     <td className="px-4 py-3 font-medium text-gray-800">
-                      S/. {desdeCentavos(aCentavos(item.precio) * item.cantidad).toFixed(2)}
+                      S/ {desdeCentavos(aCentavos(item.precio) * item.cantidad).toFixed(2)}
                     </td>
                     <td className="px-4 py-3">
                       <button
+                        type="button"
                         onClick={() => eliminarDelCarrito(item.id)}
                         className="rounded-lg p-1.5 text-red-500 transition-colors hover:bg-red-50"
                       >
@@ -894,11 +1273,12 @@ export default function VentasPage() {
 
         {carrito.length > 0 && (
           <div className="text-right text-xl font-bold text-gray-800">
-            Total: S/. {total.toFixed(2)}
+            Total: S/ {total.toFixed(2)}
           </div>
         )}
 
         <button
+          type="button"
           onClick={() => setMostrarLista(!mostrarLista)}
           className="flex items-center gap-2 text-sm text-gray-500 hover:text-gray-700 transition-colors"
         >
@@ -954,20 +1334,18 @@ export default function VentasPage() {
                           ? 'border-gray-100 bg-gray-50 opacity-50'
                           : vencidoParcial
                             ? 'border-amber-200 bg-amber-50'
-                            : esSoloLectura
-                              ? 'border-gray-200 bg-white'
-                              : enCarrito
-                                ? 'border-indigo-300 bg-indigo-50 shadow-sm'
-                                : 'border-gray-200 bg-white hover:border-indigo-200 hover:shadow-sm'
-                      } ${!esSoloLectura && !sinStock ? 'cursor-pointer transition-all' : ''}`}
-                      onClick={() => !esSoloLectura && !sinStock && agregarAlCarrito(p)}
+                            : enCarrito
+                              ? 'border-indigo-300 bg-indigo-50 shadow-sm'
+                              : 'border-gray-200 bg-white hover:border-indigo-200 hover:shadow-sm'
+                      } ${!sinStock ? 'cursor-pointer transition-all' : ''}`}
+                      onClick={() => !sinStock && agregarAlCarrito(p)}
                       title={vencidoTotal ? 'Todo el stock de este producto está vencido' : vencidoParcial ? `Solo ${disponible} unidad(es) vigente(s); el resto está vencido` : undefined}
                     >
                       <span className="font-medium text-gray-800 leading-tight">{p.nombre}</span>
                       <span className="mt-0.5 text-gray-400 text-xs">{p.marca}</span>
                       <div className="mt-2 flex w-full items-center justify-between">
                         <span className="font-semibold text-indigo-600">
-                          S/. {Number(p.precio).toFixed(2)}
+                          S/ {Number(p.precio).toFixed(2)}
                         </span>
                         {vencidoTotal ? (
                           <span className="text-xs text-red-500 font-medium">Vencido</span>
@@ -993,6 +1371,7 @@ export default function VentasPage() {
             {totalPaginas > 1 && (
               <div className="flex items-center justify-center gap-2">
                 <button
+                  type="button"
                   onClick={() => setPaginaActual((p) => Math.max(1, p - 1))}
                   disabled={paginaSegura <= 1}
                   className="flex items-center gap-1 rounded-lg border border-gray-200 px-3 py-1.5 text-sm text-gray-600 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
@@ -1002,6 +1381,7 @@ export default function VentasPage() {
                 </button>
                 {Array.from({ length: totalPaginas }, (_, i) => i + 1).map((pag) => (
                   <button
+                    type="button"
                     key={pag}
                     onClick={() => setPaginaActual(pag)}
                     className={`h-8 w-8 rounded-lg text-sm font-medium transition-colors ${
@@ -1014,6 +1394,7 @@ export default function VentasPage() {
                   </button>
                 ))}
                 <button
+                  type="button"
                   onClick={() => setPaginaActual((p) => Math.min(totalPaginas, p + 1))}
                   disabled={paginaSegura >= totalPaginas}
                   className="flex items-center gap-1 rounded-lg border border-gray-200 px-3 py-1.5 text-sm text-gray-600 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
@@ -1027,337 +1408,450 @@ export default function VentasPage() {
         )}
       </div>
 
-      {esSoloLectura ? (
-        <div className="w-80">
-          <div className="sticky top-4 rounded-2xl border border-gray-100 bg-amber-50 p-5 shadow-sm">
-            <div className="flex flex-col items-center gap-3 py-8 text-center">
-              <span className="text-3xl">🔍</span>
-              <p className="text-sm font-medium text-amber-800">Modo consulta</p>
-              <p className="text-xs text-amber-600">
-                Puedes navegar los productos, pero no realizar ventas.
-              </p>
+      {/* Panel de Resumen y Cobro */}
+      <div className="w-80">
+        <div className="sticky top-4 space-y-3">
+          <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
+            <h3 className="mb-3 font-semibold text-gray-700">Resumen de Venta</h3>
+            <hr className="border-gray-100" />
+
+            <div className="mt-3 space-y-2 text-sm">
+              <div className="flex items-center justify-between">
+                <span className="text-gray-500">Subtotal</span>
+                <span className="text-gray-800">S/ {total.toFixed(2)}</span>
+              </div>
+              <div className="flex items-center justify-between text-lg font-bold text-gray-800">
+                <span>Total</span>
+                <span>S/ {total.toFixed(2)}</span>
+              </div>
             </div>
-          </div>
-        </div>
-      ) : (
-        <div className="w-80">
-          <div className="sticky top-4 space-y-3">
-            <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
-              <h3 className="mb-3 font-semibold text-gray-700">Resumen de Venta</h3>
-              <hr className="border-gray-100" />
 
-              <div className="mt-3 space-y-2 text-sm">
-                <div className="flex items-center justify-between">
-                  <span className="text-gray-500">Subtotal</span>
-                  <span className="text-gray-800">S/. {total.toFixed(2)}</span>
-                </div>
-                <div className="flex items-center justify-between text-lg font-bold text-gray-800">
-                  <span>Total</span>
-                  <span>S/. {total.toFixed(2)}</span>
-                </div>
+            <hr className="my-3 border-gray-100" />
+
+            <div className="mb-3">
+              <label className="mb-1 block text-sm font-medium text-gray-700">Tipo de comprobante</label>
+              <select
+                value={tipoComprobante}
+                onChange={(e) => {
+                  cancelarConsultaDni();
+                  cancelarConsultaRuc();
+                  setTipoComprobante(e.target.value);
+                  setError('');
+                }}
+                className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+              >
+                <option value="Boleta">Boleta Interna</option>
+                <option value="Factura" disabled={!emiteFactura}>
+                  {emiteFactura ? 'Factura Interna' : 'Factura (no habilitada por régimen tributario)'}
+                </option>
+              </select>
+              {!emiteFactura && (
+                <p className="mt-1 text-xs text-amber-700">
+                  La configuración tributaria actual no habilita la emisión de Facturas.
+                </p>
+              )}
+            </div>
+
+            {/* DEC-VEN-02: Art. 8.3.10 R.S. 007-99/SUNAT para Boleta */}
+            {tipoComprobante === 'Boleta' && (
+              <div className="mb-3 space-y-2.5">
+                <label className="flex items-start gap-2 text-xs text-gray-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={supera700 || identificacionSolicitada}
+                    disabled={supera700}
+                    onChange={(e) => {
+                      setIdentificacionSolicitada(e.target.checked);
+                      if (!e.target.checked) {
+                        cancelarConsultaDni();
+                        setClienteDoc('');
+                        setClienteApellidos('');
+                        setClienteNombres('');
+                        setClienteNombreNoCoincide(false);
+                      }
+                    }}
+                    className="mt-0.5 h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-400"
+                  />
+                  <span>El comprador solicita identificación (Art. 8.3.10)</span>
+                </label>
+
+                {supera700 && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                    Importe mayor a <strong>S/ 700.00</strong>: identificación obligatoria del adquirente (Art. 8.3.10 R.S. N.° 007-99/SUNAT).
+                  </div>
+                )}
+
+                {requiereIdentificacionBoleta && (
+                  <div className="space-y-2 rounded-xl border border-indigo-100 bg-indigo-50/40 p-3">
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-gray-700">
+                        Tipo de documento <span className="text-red-500">*</span>
+                      </label>
+                      <select
+                        value={clienteTipoDoc}
+                        onChange={(e) => {
+                          cancelarConsultaDni();
+                          setClienteTipoDoc(e.target.value);
+                          setClienteDoc('');
+                          setClienteNombreNoCoincide(false);
+                        }}
+                        className="w-full rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                      >
+                        <option value="DNI">DNI (8 dígitos)</option>
+                        <option value="CE">Carnet de Extranjería (CE)</option>
+                        <option value="Pasaporte">Pasaporte</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-gray-700">
+                        Número de {clienteTipoDoc} <span className="text-red-500">*</span>
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={clienteDoc}
+                          onChange={(e) => {
+                            cancelarConsultaDni();
+                            const val =
+                              clienteTipoDoc === 'DNI'
+                                ? e.target.value.replace(/\D/g, '').slice(0, 8)
+                                : e.target.value.replace(/[^A-Za-z0-9-]/g, '').slice(0, 15);
+                            setClienteDoc(val);
+                            setClienteNombreNoCoincide(false);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && clienteTipoDoc === 'DNI') buscarDni();
+                          }}
+                          placeholder={clienteTipoDoc === 'DNI' ? '12345678' : 'Ej. 001234567'}
+                          maxLength={clienteTipoDoc === 'DNI' ? 8 : 15}
+                          className="flex-1 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                        />
+                        {clienteTipoDoc === 'DNI' && (
+                          <button
+                            type="button"
+                            onClick={buscarDni}
+                            disabled={clienteDoc.length !== 8 || buscandoDni || clienteDoc === dniNoEncontrado}
+                            title="Consultar RENIEC (opcional, editable)"
+                            className="rounded-lg bg-indigo-500 px-3 py-1.5 text-white transition-colors hover:bg-indigo-600 disabled:opacity-50"
+                          >
+                            {buscandoDni ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+                          </button>
+                        )}
+                      </div>
+                      {clienteDoc.length > 0 && !docBoletaValido() && (
+                        <p className="mt-1 text-xs text-red-500">
+                          {clienteTipoDoc === 'DNI'
+                            ? 'El DNI debe tener 8 dígitos numéricos'
+                            : 'Debe tener entre 6 y 15 caracteres alfanuméricos o guiones'}
+                        </p>
+                      )}
+                      {clienteNombreNoCoincide && (
+                        <p className="mt-1 text-xs text-amber-600">
+                          ⚠ Este DNI ya estaba registrado con otro nombre. Verifica que sea la persona correcta.
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-gray-700">
+                        Apellidos <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={clienteApellidos}
+                        onChange={(e) => setClienteApellidos(e.target.value)}
+                        maxLength={150}
+                        placeholder="Apellidos del adquirente"
+                        className="w-full rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-gray-700">
+                        Nombres <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={clienteNombres}
+                        onChange={(e) => setClienteNombres(e.target.value)}
+                        maxLength={150}
+                        placeholder="Nombres del adquirente"
+                        className="w-full rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
+            )}
 
-              <hr className="my-3 border-gray-100" />
-
-              <div className="mb-3">
-                <label className="mb-1 block text-sm font-medium text-gray-700">Tipo de comprobante</label>
-                <select
-                  value={tipoComprobante}
-                  onChange={(e) => {
-                    cancelarConsultaDni();
-                    cancelarConsultaRuc();
-                    setTipoComprobante(e.target.value);
-                    setError('');
-                  }}
-                  className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
-                >
-                  <option value="BoletaSimple">Boleta Simple</option>
-                  <option value="BoletaDNI">Boleta con DNI</option>
-                  <option value="Factura">Factura</option>
-                </select>
-              </div>
-
-              {tipoComprobante === 'BoletaDNI' && (
-                <div className="mb-3">
-                  <label className="mb-1 block text-sm font-medium text-gray-700">DNI <span className="text-red-500">*</span></label>
+            {tipoComprobante === 'Factura' && (
+              <div className="mb-3 space-y-2">
+                <div>
+                  <label className="mb-1 block text-sm font-medium text-gray-700">RUC <span className="text-red-500">*</span></label>
                   <div className="flex gap-2">
                     <input
                       type="text"
-                      value={clienteDni}
+                      value={clienteRuc}
                       onChange={(e) => {
-                        cancelarConsultaDni();
-                        setClienteDni(e.target.value.replace(/\D/g, '').slice(0, 8));
-                        setNombreDni('');
-                        setDniValidado(false);
-                        setClienteNombreNoCoincide(false);
+                        cancelarConsultaRuc();
+                        const val = e.target.value.replace(/\D/g, '').slice(0, 11);
+                        setClienteRuc(val);
+                        setRucValidado(false);
+                        setRucInfo(null);
+                        setClienteRazonSocial('');
+                        setClienteDireccion('');
                       }}
-                      onKeyDown={(e) => e.key === 'Enter' && buscarDni()}
-                      placeholder="12345678"
-                      maxLength={8}
+                      onKeyDown={(e) => e.key === 'Enter' && buscarRuc()}
+                      placeholder="20123456789"
+                      maxLength={11}
                       className="flex-1 rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                     />
                     <button
                       type="button"
-                      onClick={buscarDni}
-                      disabled={clienteDni.length !== 8 || buscandoDni || dniValidado || clienteDni === dniNoEncontrado}
-                      title="Consultar RENIEC"
+                      onClick={() => buscarRuc()}
+                      disabled={clienteRuc.length !== 11 || buscandoRuc || rucValidado || clienteRuc === rucNoEncontrado}
+                      title="Consultar SUNAT"
                       className="rounded-lg bg-indigo-500 px-3 py-2 text-white transition-colors hover:bg-indigo-600 disabled:opacity-50"
                     >
-                      {buscandoDni ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+                      {buscandoRuc ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
                     </button>
                   </div>
-                  {clienteDni.length > 0 && clienteDni.length < 8 && (
-                    <p className="mt-1 text-xs text-red-500">El DNI debe tener 8 dígitos</p>
+                  {clienteRuc.length > 0 && clienteRuc.length < 11 && (
+                    <p className="mt-1 text-xs text-red-500">El RUC debe tener 11 dígitos</p>
                   )}
-                  {nombreDni && (
-                    <p className="mt-1 text-xs font-medium text-emerald-600">{nombreDni}</p>
-                  )}
-                  {clienteNombreNoCoincide && (
-                    <p className="mt-1 text-xs text-amber-600">
-                      ⚠ Este DNI ya estaba registrado con otro nombre. Verifica que sea la persona correcta.
+                  {rucValidado && rucInfo && (
+                    <p className="mt-1 text-xs font-medium text-emerald-600">
+                      ✓ {rucInfo.razon_social} — {rucInfo.estado} / {rucInfo.condicion}
                     </p>
                   )}
                 </div>
-              )}
+                <div>
+                  <label className="mb-1 block text-sm font-medium text-gray-700">Razón Social <span className="text-red-500">*</span></label>
+                  <input
+                    type="text"
+                    value={clienteRazonSocial}
+                    disabled
+                    placeholder="Se completa al verificar el RUC con SUNAT"
+                    className="w-full rounded-lg border border-gray-200 bg-gray-50 px-4 py-2 text-sm text-gray-500"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-sm font-medium text-gray-700">Dirección <span className="text-red-500">*</span></label>
+                  <input
+                    type="text"
+                    value={clienteDireccion}
+                    disabled
+                    placeholder="Se completa al verificar el RUC con SUNAT"
+                    className="w-full rounded-lg border border-gray-200 bg-gray-50 px-4 py-2 text-sm text-gray-500"
+                  />
+                </div>
+              </div>
+            )}
 
-              {tipoComprobante === 'Factura' && (
-                <div className="mb-3 space-y-2">
-                  <div>
-                    <label className="mb-1 block text-sm font-medium text-gray-700">RUC <span className="text-red-500">*</span></label>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={clienteRuc}
-                        onChange={(e) => {
-                          cancelarConsultaRuc();
-                          const val = e.target.value.replace(/\D/g, '').slice(0, 11);
-                          setClienteRuc(val);
-                          setRucValidado(false);
-                          setRucInfo(null);
-                          setClienteRazonSocial('');
-                          setClienteDireccion('');
-                        }}
-                        onKeyDown={(e) => e.key === 'Enter' && buscarRuc()}
-                        placeholder="20123456789"
-                        maxLength={11}
-                        className="flex-1 rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
-                      />
+            <select
+              value={metodoPago}
+              onChange={(e) => {
+                setMetodoPago(e.target.value);
+                setYapeConfirmado(false);
+                setAvisoYapeInvalidado(false);
+                setPasoYape('inicio');
+                setNroAutorizacion('');
+              }}
+              className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+            >
+              <option value="Efectivo">Efectivo</option>
+              <option value="Yape">Yape</option>
+            </select>
+
+            {metodoPago === 'Yape' && (
+              <div className="mt-3 space-y-3">
+                {avisoYapeInvalidado && !yapeConfirmado && (
+                  <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>El carrito cambió: vuelve a confirmar el monto S/ {total.toFixed(2)} y el N° de autorización en IziPay.</span>
+                  </div>
+                )}
+                {yapeConfirmado ? (
+                  <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-3 text-sm text-amber-900">
+                    <Clock className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+                    <div>
+                      <p className="text-xs font-semibold">
+                        Referencia Yape/IziPay declarada — pendiente de conciliación
+                      </p>
+                      <p className="mt-0.5 text-xs text-amber-800">
+                        Monto: S/ {total.toFixed(2)}
+                        {nroAutorizacion && ` · Ref. ${nroAutorizacion}`}
+                      </p>
                       <button
                         type="button"
-                        onClick={() => buscarRuc()}
-                        disabled={clienteRuc.length !== 11 || buscandoRuc || rucValidado || clienteRuc === rucNoEncontrado}
-                        title="Consultar SUNAT"
-                        className="rounded-lg bg-indigo-500 px-3 py-2 text-white transition-colors hover:bg-indigo-600 disabled:opacity-50"
+                        onClick={() => { setYapeConfirmado(false); setPasoYape('mostrando'); }}
+                        className="mt-1 text-xs font-medium text-indigo-600 underline hover:text-indigo-700"
                       >
-                        {buscandoRuc ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+                        Editar referencia
                       </button>
                     </div>
-                    {clienteRuc.length > 0 && clienteRuc.length < 11 && (
-                      <p className="mt-1 text-xs text-red-500">El RUC debe tener 11 dígitos</p>
-                    )}
-                    {rucValidado && rucInfo && (
-                      <p className="mt-1 text-xs font-medium text-emerald-600">
-                        ✓ {rucInfo.razon_social} — {rucInfo.estado} / {rucInfo.condicion}
-                      </p>
-                    )}
                   </div>
-                  <div>
-                    <label className="mb-1 block text-sm font-medium text-gray-700">Razón Social <span className="text-red-500">*</span></label>
-                    <input
-                      type="text"
-                      value={clienteRazonSocial}
-                      disabled
-                      placeholder="Se completa al verificar el RUC con SUNAT"
-                      className="w-full rounded-lg border border-gray-200 bg-gray-50 px-4 py-2 text-sm text-gray-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-sm font-medium text-gray-700">Dirección <span className="text-red-500">*</span></label>
-                    <input
-                      type="text"
-                      value={clienteDireccion}
-                      disabled
-                      placeholder="Se completa al verificar el RUC con SUNAT"
-                      className="w-full rounded-lg border border-gray-200 bg-gray-50 px-4 py-2 text-sm text-gray-500"
-                    />
-                  </div>
-                </div>
-              )}
-
-              <select
-                value={metodoPago}
-                onChange={(e) => { setMetodoPago(e.target.value); setYapeVerificado(false); setPasoYape('inicio'); setNroAutorizacion(''); }}
-                className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
-              >
-                <option value="Efectivo">Efectivo</option>
-                <option value="Yape">Yape</option>
-              </select>
-
-              {metodoPago === 'Yape' && (
-                <div className="mt-3 space-y-3">
-                  {yapeVerificado ? (
-                    <div className="flex items-center gap-2 rounded-lg bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
-                      <CheckCircle className="h-5 w-5 shrink-0 text-emerald-500" />
-                      <div>
-                        <p className="font-medium">Pago Yape/Plin confirmado — S/. {total.toFixed(2)}</p>
-                        {nroAutorizacion && (
-                          <p className="text-xs text-emerald-600">N° de autorización: {nroAutorizacion}</p>
-                        )}
-                      </div>
+                ) : pasoYape === 'inicio' ? (
+                  <div className="space-y-3 rounded-xl border-2 border-dashed border-violet-200 bg-violet-50 p-4">
+                    <div className="flex items-center gap-2 text-violet-700">
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-violet-600 text-[11px] font-bold text-white">1</span>
+                      <span className="text-sm font-semibold">Generar cobro en IziPay</span>
                     </div>
-                  ) : pasoYape === 'inicio' ? (
-                    <div className="space-y-3 rounded-xl border-2 border-dashed border-violet-200 bg-violet-50 p-4">
-                      <div className="flex items-center gap-2 text-violet-700">
-                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-violet-600 text-[11px] font-bold text-white">1</span>
-                        <span className="text-sm font-semibold">Generar cobro en IziPay</span>
-                      </div>
-                      <p className="text-sm text-gray-600">
-                        Abre la app <strong>IziPay</strong> en el POS, ingresa el monto exacto y genera el QR de cobro.
-                      </p>
-                      <div className="rounded-lg bg-white px-4 py-3 text-center">
-                        <p className="text-xs text-gray-500">Monto a ingresar en IziPay</p>
-                        <p className="text-2xl font-bold text-violet-700">S/. {total.toFixed(2)}</p>
-                      </div>
-                      <button
-                        onClick={() => setPasoYape('mostrando')}
-                        className="flex w-full items-center justify-center gap-2 rounded-lg bg-violet-600 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-violet-700"
-                      >
-                        <QrCode className="h-4 w-4" />
-                        Ya generé el cobro en IziPay
-                      </button>
+                    <p className="text-sm text-gray-600">
+                      Abre la app <strong>IziPay</strong> en el POS, ingresa el monto exacto y genera el QR de cobro.
+                    </p>
+                    <div className="rounded-lg bg-white px-4 py-3 text-center">
+                      <p className="text-xs text-gray-500">Monto a ingresar en IziPay</p>
+                      <p className="text-2xl font-bold text-violet-700">S/ {total.toFixed(2)}</p>
                     </div>
-                  ) : (
-                    <div className="space-y-3 rounded-xl border-2 border-dashed border-violet-200 bg-violet-50 p-4">
-                      <div className="flex items-center gap-2 text-violet-700">
-                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-violet-600 text-[11px] font-bold text-white">2</span>
-                        <span className="text-sm font-semibold">Cliente escanea y paga</span>
-                      </div>
-                      <p className="text-sm text-gray-600">
-                        Muestra la pantalla de IziPay al cliente para que escanee con Yape o Plin y pague <strong>S/. {total.toFixed(2)}</strong>. Verifica en la app que el pago se haya completado antes de confirmar.
-                      </p>
-                      <div>
-                        <label className="mb-1 block text-xs text-gray-500">
-                          N° de autorización <span className="text-red-500">*</span>
-                        </label>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          value={nroAutorizacion}
-                          onChange={(e) => setNroAutorizacion(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                          placeholder="Ej. 123456"
-                          maxLength={6}
-                          className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-violet-400"
-                        />
-                        {nroAutorizacion.length > 0 && nroAutorizacion.length < 6 && (
-                          <p className="mt-1 text-xs text-red-500">El N° de autorización debe tener 6 dígitos</p>
-                        )}
-                        <p className="mt-1 text-xs text-gray-400">
-                          Cópialo de la pantalla de confirmación de IziPay: es lo único que permite ubicar este pago si hay que reclamarlo o conciliarlo después.
-                        </p>
-                        <div className="mt-2 flex items-start gap-1.5 rounded-lg bg-amber-50 px-2.5 py-2 text-xs text-amber-700">
-                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                          <span>
-                            No inventes ni copies el número de otra venta: debe ser exactamente el que muestra IziPay
-                            para este pago. Un número incorrecto rompe la trazabilidad y no se podrá ubicar ni
-                            verificar esta operación después.
-                          </span>
-                        </div>
-                      </div>
-                      <button
-                        onClick={() => setYapeVerificado(true)}
-                        disabled={!/^\d{6}$/.test(nroAutorizacion)}
-                        className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        <CheckCircle className="h-4 w-4" />
-                        Pago confirmado en IziPay
-                      </button>
-                      <button
-                        onClick={() => setPasoYape('inicio')}
-                        className="flex w-full items-center justify-center gap-2 rounded-lg border border-gray-300 py-2 text-sm text-gray-600 transition-colors hover:bg-gray-50"
-                      >
-                        <X className="h-4 w-4" />
-                        Volver
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {metodoPago === 'Efectivo' && (
-                <div className="mt-3 space-y-2">
-                  <div className="relative">
-                    <Banknote className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      value={montoRecibido}
-                      onChange={(e) => setMontoRecibido(sanitizarMonto(e.target.value))}
-                      onKeyDown={(e) => {
-                        if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
-                      }}
-                      onPaste={(e) => handlePasteMonto(e, montoRecibido, setMontoRecibido)}
-                      placeholder="Monto recibido"
-                      className="w-full rounded-lg border border-gray-200 px-4 py-2 pl-10 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
-                    />
+                    <button
+                      type="button"
+                      onClick={() => setPasoYape('mostrando')}
+                      className="flex w-full items-center justify-center gap-2 rounded-lg bg-violet-600 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-violet-700"
+                    >
+                      <QrCode className="h-4 w-4" />
+                      Ya generé el cobro en IziPay
+                    </button>
                   </div>
-                  <div className="flex items-center justify-between text-sm">
-                    {faltanteCentavos > 0 ? (
-                      <>
-                        <span className="font-medium text-red-500">Faltan</span>
-                        <span className="font-bold text-red-500">S/. {desdeCentavos(faltanteCentavos).toFixed(2)}</span>
-                      </>
-                    ) : (
-                      <>
-                        <span className="text-gray-500">Vuelto</span>
-                        <span className="font-medium text-green-600">S/. {desdeCentavos(vueltoCentavos).toFixed(2)}</span>
-                      </>
-                    )}
-                  </div>
-                  {vueltoInsuficiente && (
-                    <div className="flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-600">
-                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                      Monto en caja insuficiente para el vuelto. Disponible: S/. {efectivoDisponible.toFixed(2)}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {error && (
-                <div className="mt-3 rounded-lg bg-red-50 px-4 py-2 text-sm text-red-600">
-                  {error}
-                </div>
-              )}
-
-              <button
-                onClick={realizarVenta}
-                disabled={!puedeVender || loading}
-                className="mt-4 flex w-full items-center justify-center gap-2 rounded-lg bg-[#6366f1] py-3 font-semibold text-white transition-colors hover:bg-indigo-600 disabled:cursor-not-allowed disabled:opacity-70"
-              >
-                {loading ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Procesando...
-                  </>
                 ) : (
-                  'Realizar Venta'
+                  <div className="space-y-3 rounded-xl border-2 border-dashed border-violet-200 bg-violet-50 p-4">
+                    <div className="flex items-center gap-2 text-violet-700">
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-violet-600 text-[11px] font-bold text-white">2</span>
+                      <span className="text-sm font-semibold">Registrar referencia declarada</span>
+                    </div>
+                    <p className="text-sm text-gray-600">
+                      Muestra la pantalla de IziPay al cliente para que pague <strong>S/ {total.toFixed(2)}</strong>. La operación quedará pendiente de conciliación por un supervisor.
+                    </p>
+                    <div>
+                      <label className="mb-1 block text-xs text-gray-500">
+                        N° de autorización (6 dígitos) <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={nroAutorizacion}
+                        onChange={(e) => setNroAutorizacion(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="Ej. 004125"
+                        maxLength={6}
+                        className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-violet-400"
+                      />
+                      {nroAutorizacion.length > 0 && nroAutorizacion.length < 6 && (
+                        <p className="mt-1 text-xs text-red-500">El N° de autorización debe tener 6 dígitos</p>
+                      )}
+                      <div className="mt-2 flex items-start gap-1.5 rounded-lg bg-amber-50 px-2.5 py-2 text-xs text-amber-700">
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          Conserva exactamente los 6 dígitos (incluidos ceros iniciales) que muestra IziPay. Un supervisor conciliará este abono en Historial de Ventas.
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setYapeConfirmado(true);
+                        setAvisoYapeInvalidado(false);
+                      }}
+                      disabled={!/^\d{6}$/.test(nroAutorizacion)}
+                      className="flex w-full items-center justify-center gap-2 rounded-lg bg-violet-600 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <CheckCircle className="h-4 w-4" />
+                      Declarar referencia Yape/IziPay
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPasoYape('inicio')}
+                      className="flex w-full items-center justify-center gap-2 rounded-lg border border-gray-300 py-2 text-sm text-gray-600 transition-colors hover:bg-gray-50"
+                    >
+                      <X className="h-4 w-4" />
+                      Volver
+                    </button>
+                  </div>
                 )}
-              </button>
+              </div>
+            )}
 
-              <button
-                onClick={resetear}
-                className="mt-2 w-full rounded-lg border border-gray-200 py-2 text-sm text-gray-600 transition-colors hover:bg-gray-50"
-              >
-                Vaciar carrito
-              </button>
-            </div>
+            {metodoPago === 'Efectivo' && (
+              <div className="mt-3 space-y-2">
+                <div className="relative">
+                  <Banknote className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={montoRecibido}
+                    onChange={(e) => setMontoRecibido(sanitizarMonto(e.target.value))}
+                    onKeyDown={(e) => {
+                      if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
+                    }}
+                    onPaste={(e) => handlePasteMonto(e, montoRecibido, setMontoRecibido)}
+                    placeholder="Monto recibido (S/)"
+                    className="w-full rounded-lg border border-gray-200 px-4 py-2 pl-10 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                  />
+                </div>
+                <div className="flex items-center justify-between text-sm">
+                  {faltanteCentavos > 0 ? (
+                    <>
+                      <span className="font-medium text-red-500">Faltan</span>
+                      <span className="font-bold text-red-500">S/ {desdeCentavos(faltanteCentavos).toFixed(2)}</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="text-gray-500">Vuelto</span>
+                      <span className="font-medium text-green-600">S/ {desdeCentavos(vueltoCentavos).toFixed(2)}</span>
+                    </>
+                  )}
+                </div>
+                {vueltoInsuficiente && (
+                  <div className="flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-600">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    Monto en caja insuficiente para el vuelto. Disponible: S/ {efectivoDisponible.toFixed(2)}
+                  </div>
+                )}
+              </div>
+            )}
 
+            {error && (
+              <div className="mt-3 rounded-lg bg-red-50 px-4 py-2 text-sm text-red-600">
+                {error}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={realizarVenta}
+              disabled={!puedeVender || loading}
+              className="mt-4 flex w-full items-center justify-center gap-2 rounded-lg bg-[#6366f1] py-3 font-semibold text-white transition-colors hover:bg-indigo-600 disabled:cursor-not-allowed disabled:opacity-70"
+            >
+              {loading ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Procesando...
+                </>
+              ) : (
+                'Realizar Venta'
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={resetear}
+              className="mt-2 w-full rounded-lg border border-gray-200 py-2 text-sm text-gray-600 transition-colors hover:bg-gray-50"
+            >
+              Vaciar carrito
+            </button>
           </div>
         </div>
-      )}
-      {modalComprobante && ventaExitosa && (
-        <ModalComprobante venta={ventaExitosa} empresa={empresa} pdfError={pdfError} onCerrar={cerrarComprobante} onDescargarPDF={descargarPDF} />
-      )}
+      </div>
 
+      {modalComprobante && ventaExitosa && (
+        <ModalComprobante
+          venta={ventaExitosa}
+          empresa={empresa}
+          pdfError={pdfError}
+          onCerrar={cerrarComprobante}
+          onDescargarPDF={descargarPDF}
+        />
+      )}
     </div>
   );
 }

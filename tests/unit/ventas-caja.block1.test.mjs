@@ -175,7 +175,7 @@ describe('[Bloque 1][H-VEN-20][H-VEN-24] client/src/utils/format.js — centavos
     expect(setValue).toHaveBeenCalledWith('6.99');
   });
 
-  it('propsMonto bloquea e/E/+/- y conserva compatibilidad de formatMoneda (DEC-MSG-01 pendiente)', () => {
+  it('propsMonto bloquea e/E/+/- y formatMoneda usa símbolo oficial S/ (DEC-MSG-01)', () => {
     const setValue = vi.fn();
     const props = propsMonto('10.00', setValue);
 
@@ -187,7 +187,7 @@ describe('[Bloque 1][H-VEN-20][H-VEN-24] client/src/utils/format.js — centavos
     props.onKeyDown({ key: '5', preventDefault: preventDigit });
     expect(preventDigit).not.toHaveBeenCalled();
 
-    // Símbolo S./ se conserva sin cambios hasta aprobación de DEC-MSG-01
-    expect(formatMoneda(3.3)).toBe('S./ 3.30');
+    // Símbolo oficial BCRP/Ley 30381 S/ sin punto (DEC-MSG-01 aprobado en Bloque 3)
+    expect(formatMoneda(3.3)).toBe('S/ 3.30');
   });
 });

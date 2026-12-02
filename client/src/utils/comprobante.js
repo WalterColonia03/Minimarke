@@ -1,7 +1,4 @@
-import html2pdf from 'html2pdf.js';
-import QRCode from 'qrcode';
-
-// ─── Utilidades de escape / formato ────────────────────────────────────────
+// ─── Utilidades de escape / formato (DEC-DOC-01, DEC-MSG-01) ───────────────
 
 function esc(valor) {
   return String(valor ?? '').replace(/[&<>"']/g, (c) => ({
@@ -11,6 +8,75 @@ function esc(valor) {
 
 function money(valor) {
   return `S/ ${Number(valor || 0).toFixed(2)}`;
+}
+
+// ─── Fecha oficial en zona horaria America/Lima (UTC-5) ────────────────────
+
+export function formatearFechaLimaQR(fecha) {
+  const d = fecha instanceof Date ? fecha : new Date(fecha || Date.now());
+  if (Number.isNaN(d.getTime())) {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' }).format(new Date());
+  }
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' }).format(d);
+}
+
+export function formatearFechaLimaVisible(fecha) {
+  const d = fecha instanceof Date ? fecha : new Date(fecha || Date.now());
+  if (Number.isNaN(d.getTime())) return '—';
+  return new Intl.DateTimeFormat('es-PE', {
+    timeZone: 'America/Lima',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  }).format(d);
+}
+
+// ─── Resolución prioritaria de snapshots inmutables (DEC-DOC-01) ───────────
+
+export function resolverEmisorComprobante(venta, empresa, igvRateFallback = 0.18) {
+  const nombre = venta?.emisor_nombre_snapshot ?? empresa?.nombre ?? empresa?.nombre_empresa ?? '';
+  const ruc = venta?.emisor_ruc_snapshot ?? empresa?.ruc ?? '';
+  const direccion = venta?.emisor_direccion_snapshot ?? empresa?.direccion ?? '';
+  const telefono = venta?.emisor_telefono_snapshot ?? empresa?.telefono ?? '';
+  const serieBoleta = empresa?.serieBoleta ?? empresa?.serie_boleta ?? 'B001';
+  const serieFactura = empresa?.serieFactura ?? empresa?.serie_factura ?? 'F001';
+
+  let igvRate;
+  if (venta?.igv_porcentaje_snapshot != null && Number.isFinite(Number(venta.igv_porcentaje_snapshot))) {
+    igvRate = Number(venta.igv_porcentaje_snapshot) / 100;
+  } else if (typeof igvRateFallback === 'number' && Number.isFinite(igvRateFallback)) {
+    igvRate = igvRateFallback;
+  } else if (empresa?.igv != null && Number.isFinite(Number(empresa.igv))) {
+    igvRate = Number(empresa.igv) > 1 ? Number(empresa.igv) / 100 : Number(empresa.igv);
+  } else {
+    igvRate = 0.18;
+  }
+
+  return {
+    nombre: String(nombre || '').trim(),
+    ruc: String(ruc || '').trim(),
+    direccion: String(direccion || '').trim(),
+    telefono: String(telefono || '').trim(),
+    serieBoleta,
+    serieFactura,
+    igvRate,
+    igvPorcentaje: Math.round(igvRate * 100),
+  };
+}
+
+export function resolverProductoDetalle(detalle) {
+  const nombre =
+    detalle?.producto_nombre_snapshot ||
+    detalle?.producto?.nombre ||
+    detalle?.nombre ||
+    'Producto';
+  const marca =
+    detalle?.producto_marca_snapshot ??
+    detalle?.producto?.marca ??
+    detalle?.marca ??
+    '';
+  const codigo = detalle?.producto?.codigo_barras || detalle?.codigo_barras || '';
+  return { nombre, marca, codigo };
 }
 
 // ─── Monto en letras (Soles) ────────────────────────────────────────────────
@@ -46,53 +112,56 @@ export function esFacturaVenta(venta) {
   return venta?.tipo_comprobante === 'Factura';
 }
 
-// Prefiere el correlativo real asignado al crear la venta (serie propia +
-// contador atómico por tipo de comprobante, ver venta.controller.js). Ventas
-// de antes de este cambio no tienen `numero_comprobante` — para esas se cae
-// al id de la venta como antes, solo como respaldo de compatibilidad.
 export function construirNumeroComprobante(venta, empresa) {
+  const serieBoleta = empresa?.serieBoleta ?? empresa?.serie_boleta ?? 'B001';
+  const serieFactura = empresa?.serieFactura ?? empresa?.serie_factura ?? 'F001';
   if (venta?.numero_comprobante != null) {
-    const serie = venta.serie_comprobante || (esFacturaVenta(venta) ? (empresa?.serieFactura || 'F001') : (empresa?.serieBoleta || 'B001'));
+    const serie = venta.serie_comprobante || (esFacturaVenta(venta) ? serieFactura : serieBoleta);
     return `${serie}-${String(venta.numero_comprobante).padStart(8, '0')}`;
   }
-  const serie = esFacturaVenta(venta) ? (empresa?.serieFactura || 'F001') : (empresa?.serieBoleta || 'B001');
+  const serie = esFacturaVenta(venta) ? serieFactura : serieBoleta;
   return `${serie}-${String(venta?.id ?? 0).padStart(8, '0')}`;
 }
 
 // ─── Desglose de montos (operación gravada/inafecta + IGV) ────────────────
-// Los precios del sistema ya incluyen IGV (venta al público), por lo que el
-// IGV y el valor de venta se extraen del total en vez de sumarse aparte.
 
 export function calcularDesglose(venta, igvRate) {
   const detalles = venta?.detalles || venta?.items || [];
   const filas = detalles.map((d) => {
     const cantidad = Number(d.cantidad ?? 0);
     const precioUnitario = Number(d.precio_unitario ?? d.precio ?? 0);
+    const prod = resolverProductoDetalle(d);
     return {
-      nombre: d.producto?.nombre || d.nombre || 'Producto',
-      marca: d.producto?.marca || d.marca || '',
-      codigo: d.producto?.codigo_barras || '',
+      nombre: prod.nombre,
+      marca: prod.marca,
+      codigo: prod.codigo,
       cantidad,
       precioUnitario,
       subtotal: Number(d.subtotal ?? cantidad * precioUnitario),
     };
   });
 
+  const tasaEfectiva =
+    venta?.igv_porcentaje_snapshot != null && Number.isFinite(Number(venta.igv_porcentaje_snapshot))
+      ? Number(venta.igv_porcentaje_snapshot) / 100
+      : Number(igvRate ?? 0.18);
+
   const total = Number(venta?.monto_total ?? venta?.total ?? filas.reduce((s, f) => s + f.subtotal, 0));
-  const tieneIgv = igvRate > 0;
-  const gravada = tieneIgv ? total / (1 + igvRate) : 0;
+  const tieneIgv = tasaEfectiva > 0;
+  const gravada = tieneIgv ? total / (1 + tasaEfectiva) : 0;
   const igv = tieneIgv ? total - gravada : 0;
   const inafecta = tieneIgv ? 0 : total;
 
-  return { filas, total, gravada, igv, inafecta, tieneIgv };
+  return { filas, total, gravada, igv, inafecta, tieneIgv, igvRate: tasaEfectiva };
 }
 
 // ─── Validación previa a la generación del comprobante ─────────────────────
 
 export function validarComprobante(venta, empresa) {
-  if (!empresa?.nombre?.trim()) return 'Configura el nombre de la empresa en "Datos del Negocio" antes de generar comprobantes.';
-  if (!/^\d{11}$/.test(empresa?.ruc || '')) return 'Configura un RUC de empresa válido (11 dígitos) antes de generar comprobantes.';
-  if (!empresa?.direccion?.trim()) return 'Configura la dirección de la empresa antes de generar comprobantes.';
+  const emisor = resolverEmisorComprobante(venta, empresa);
+  if (!emisor.nombre) return 'Configura el nombre de la empresa en "Datos del Negocio" antes de generar comprobantes.';
+  if (!/^\d{11}$/.test(emisor.ruc)) return 'Configura un RUC de empresa válido (11 dígitos) antes de generar comprobantes.';
+  if (!emisor.direccion) return 'Configura la dirección de la empresa antes de generar comprobantes.';
   if (!venta?.id) return 'La venta no tiene un identificador válido.';
 
   const detalles = venta.detalles || venta.items || [];
@@ -102,73 +171,72 @@ export function validarComprobante(venta, empresa) {
   if (esFacturaVenta(venta)) {
     if (!/^\d{11}$/.test(venta.cliente_ruc || '')) return 'La factura requiere un RUC de cliente válido (11 dígitos).';
     if (!venta.cliente_razon_social?.trim()) return 'La factura requiere la razón social del cliente.';
-  } else if (venta.cliente_dni && !/^\d{8}$/.test(venta.cliente_dni)) {
-    return 'El DNI del cliente no es válido.';
+  } else {
+    const docCliente = venta.cliente_doc || venta.cliente_dni || '';
+    const tipoDoc = venta.cliente_tipo_doc || (docCliente ? 'DNI' : '');
+    if (docCliente) {
+      if (tipoDoc === 'DNI' && !/^\d{8}$/.test(docCliente)) {
+        return 'El DNI del adquirente no es válido.';
+      }
+      if ((tipoDoc === 'CE' || tipoDoc === 'Pasaporte') && !/^[A-Za-z0-9-]{6,15}$/.test(docCliente)) {
+        return `El número de ${tipoDoc} del adquirente no es válido.`;
+      }
+    }
   }
   return null;
 }
 
-// ─── QR + resumen (hash representativo del documento) ─────────────────────
+// ─── QR de referencia interna (zona horaria America/Lima) ──────────────────
 
-function tipoDocSunat(venta) {
+function tipoDocComprobante(venta) {
   return esFacturaVenta(venta) ? '01' : '03';
 }
 
-function tipoDocCliente(venta) {
-  if (venta.cliente_ruc) return '6';
-  if (venta.cliente_dni) return '1';
+function codigoTipoDocCliente(venta) {
+  if (venta?.cliente_ruc || venta?.cliente_tipo_doc === 'RUC') return '6';
+  if (venta?.cliente_tipo_doc === 'CE') return '4';
+  if (venta?.cliente_tipo_doc === 'Pasaporte') return '7';
+  if (venta?.cliente_tipo_doc === 'DNI' || venta?.cliente_doc || venta?.cliente_dni) return '1';
   return '0';
 }
 
 function nroDocCliente(venta) {
-  return venta.cliente_ruc || venta.cliente_dni || '-';
+  return venta?.cliente_ruc || venta?.cliente_doc || venta?.cliente_dni || '-';
 }
 
-function construirContenidoQR({ venta, empresa, numero, desglose, fecha }) {
-  const [serie, correlativo] = numero.split('-');
+export function construirContenidoQR({ venta, empresa, numero, desglose, fecha }) {
+  const emisor = resolverEmisorComprobante(venta, empresa);
+  const [serie, correlativo] = String(numero || 'B001-00000000').split('-');
   return [
-    empresa.ruc,
-    tipoDocSunat(venta),
+    emisor.ruc,
+    tipoDocComprobante(venta),
     serie,
     correlativo,
     desglose.igv.toFixed(2),
     desglose.total.toFixed(2),
-    fecha.toISOString().slice(0, 10),
-    tipoDocCliente(venta),
+    formatearFechaLimaQR(fecha),
+    codigoTipoDocCliente(venta),
     nroDocCliente(venta),
   ].join('|');
 }
 
-// Hash determinístico (no criptográfico) usado solo como "resumen" visual del
-// documento — evita depender de crypto.subtle, que requiere contexto seguro
-// (HTTPS) y no está disponible en despliegues por LAN sobre HTTP simple.
-function generarResumen(contenido) {
-  let h1 = 0xdeadbeef ^ contenido.length;
-  let h2 = 0x41c6ce57 ^ contenido.length;
-  for (let i = 0; i < contenido.length; i++) {
-    const ch = contenido.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  const combinado = 4294967296 * (2097151 & h2) + (h1 >>> 0);
-  const hex = combinado.toString(16).toUpperCase().padStart(14, '0');
-  return hex.match(/.{1,4}/g).join('-');
-}
-
-// ─── Generación del PDF ─────────────────────────────────────────────────────
+// ─── Generación del PDF (Comprobante interno de venta) ─────────────────────
 
 export async function generarComprobantePDF(venta, empresa, igvRate) {
   const error = validarComprobante(venta, empresa);
   if (error) throw new Error(error);
 
+  const [{ default: html2pdf }, { default: QRCode }] = await Promise.all([
+    import('html2pdf.js'),
+    import('qrcode'),
+  ]);
+
+  const emisor = resolverEmisorComprobante(venta, empresa, igvRate);
   const esFactura = esFacturaVenta(venta);
-  const numero = construirNumeroComprobante(venta, empresa);
-  const desglose = calcularDesglose(venta, igvRate);
+  const numero = construirNumeroComprobante(venta, emisor);
+  const desglose = calcularDesglose(venta, emisor.igvRate);
   const fecha = new Date(venta.createdAt || Date.now());
-  const contenidoQR = construirContenidoQR({ venta, empresa, numero, desglose, fecha });
-  const resumen = generarResumen(contenidoQR);
+  const contenidoQR = construirContenidoQR({ venta, empresa: emisor, numero, desglose, fecha });
 
   const qrDataUrl = await QRCode.toDataURL(contenidoQR, {
     errorCorrectionLevel: 'M',
@@ -177,11 +245,17 @@ export async function generarComprobantePDF(venta, empresa, igvRate) {
     color: { dark: '#111827', light: '#ffffff' },
   });
 
-  const tipoDocLabel = esFactura ? 'RUC' : (venta.cliente_dni ? 'DNI' : 'Documento');
-  const nroDoc = esFactura ? venta.cliente_ruc : (venta.cliente_dni || '—');
+  const docBoleta = venta.cliente_doc || venta.cliente_dni || '';
+  const tipoDocLabel = esFactura
+    ? 'RUC'
+    : (venta.cliente_tipo_doc || (docBoleta ? 'DNI' : 'Documento'));
+  const nroDoc = esFactura ? venta.cliente_ruc : (docBoleta || '—');
+
+  const tieneApellidosNombres = Boolean(venta.cliente_apellidos || venta.cliente_nombres);
+  const nombreCompuestoBoleta = [venta.cliente_nombres, venta.cliente_apellidos].filter(Boolean).join(' ').trim();
   const nombreCliente = esFactura
     ? venta.cliente_razon_social
-    : (venta.cliente?.nombre || venta.cliente_razon_social || 'Cliente varios');
+    : (nombreCompuestoBoleta || venta.cliente?.nombre || venta.cliente_razon_social || 'Cliente varios');
   const direccionCliente = esFactura ? venta.cliente_direccion : '';
 
   const filasHTML = desglose.filas.map((f, i) => `
@@ -200,20 +274,23 @@ export async function generarComprobantePDF(venta, empresa, igvRate) {
 
       <table style="width:100%;border-collapse:collapse;margin-bottom:12px;">
         <tr>
-          <td style="width:58%;vertical-align:top;">
-            <div style="font-size:17px;font-weight:700;">${esc(empresa.nombre)}</div>
+          <td style="width:56%;vertical-align:top;">
+            <div style="font-size:17px;font-weight:700;">${esc(emisor.nombre)}</div>
             <div style="margin-top:4px;font-size:10px;color:#6b7280;line-height:1.6;">
-              ${esc(empresa.direccion)}<br>
-              ${empresa.telefono ? `Tel: ${esc(empresa.telefono)}<br>` : ''}
-              RUC ${esc(empresa.ruc)}
+              ${esc(emisor.direccion)}<br>
+              ${emisor.telefono ? `Tel: ${esc(emisor.telefono)}<br>` : ''}
+              RUC ${esc(emisor.ruc)}
             </div>
           </td>
-          <td style="width:42%;vertical-align:top;">
-            <div style="float:right;width:220px;border:1.5px solid #6366f1;border-radius:10px;padding:10px 14px;text-align:center;background:#eef2ff;">
-              <div style="font-size:10px;font-weight:700;color:#4338ca;letter-spacing:.5px;">
-                ${esFactura ? 'FACTURA ELECTRÓNICA' : 'BOLETA DE VENTA ELECTRÓNICA'}
+          <td style="width:44%;vertical-align:top;">
+            <div style="float:right;width:240px;border:1.5px solid #6366f1;border-radius:10px;padding:10px 14px;text-align:center;background:#eef2ff;">
+              <div style="font-size:9px;font-weight:700;color:#4338ca;letter-spacing:.5px;">
+                COMPROBANTE INTERNO DE VENTA
               </div>
-              <div style="margin-top:6px;font-size:15px;font-weight:700;color:#4338ca;">${numero}</div>
+              <div style="margin-top:3px;font-size:11px;font-weight:600;color:#4f46e5;">
+                ${esFactura ? 'Factura Interna' : 'Boleta Interna'}
+              </div>
+              <div style="margin-top:5px;font-size:15px;font-weight:700;color:#4338ca;">${esc(numero)}</div>
             </div>
           </td>
         </tr>
@@ -223,19 +300,26 @@ export async function generarComprobantePDF(venta, empresa, igvRate) {
 
       <div style="border:1px solid #e5e7eb;border-radius:10px;padding:10px 14px;margin-bottom:12px;background:#f9fafb;">
         <div style="font-size:9px;font-weight:700;color:#6366f1;letter-spacing:.5px;margin-bottom:6px;">
-          ${esFactura ? 'CLIENTE' : 'ADQUIRIENTE'}
+          ${esFactura ? 'CLIENTE' : 'ADQUIRENTE'}
         </div>
         <table style="width:100%;border-collapse:collapse;font-size:10px;">
           <tr>
-            <td style="width:16%;padding:2px 0;color:#6b7280;">${tipoDocLabel}:</td>
-            <td style="width:34%;padding:2px 0;font-weight:600;">${esc(nroDoc)}</td>
-            <td style="width:16%;padding:2px 0;color:#6b7280;">Fecha emisión:</td>
-            <td style="width:34%;padding:2px 0;font-weight:600;">${fecha.toLocaleDateString('es-PE')}</td>
+            <td style="width:18%;padding:2px 0;color:#6b7280;">${esc(tipoDocLabel)}:</td>
+            <td style="width:32%;padding:2px 0;font-weight:600;">${esc(nroDoc)}</td>
+            <td style="width:18%;padding:2px 0;color:#6b7280;">Fecha emisión:</td>
+            <td style="width:32%;padding:2px 0;font-weight:600;">${formatearFechaLimaVisible(fecha)}</td>
           </tr>
+          ${!esFactura && tieneApellidosNombres ? `
+          <tr>
+            <td style="padding:2px 0;color:#6b7280;">Apellidos:</td>
+            <td style="padding:2px 0;font-weight:600;">${esc(venta.cliente_apellidos || '—')}</td>
+            <td style="padding:2px 0;color:#6b7280;">Nombres:</td>
+            <td style="padding:2px 0;font-weight:600;">${esc(venta.cliente_nombres || '—')}</td>
+          </tr>` : `
           <tr>
             <td style="padding:2px 0;color:#6b7280;">${esFactura ? 'Razón social' : 'Nombre'}:</td>
             <td style="padding:2px 0;font-weight:600;" colspan="3">${esc(nombreCliente)}</td>
-          </tr>
+          </tr>`}
           ${direccionCliente ? `
           <tr>
             <td style="padding:2px 0;color:#6b7280;">Dirección:</td>
@@ -243,9 +327,9 @@ export async function generarComprobantePDF(venta, empresa, igvRate) {
           </tr>` : ''}
           <tr>
             <td style="padding:2px 0;color:#6b7280;">Moneda:</td>
-            <td style="padding:2px 0;font-weight:600;">Soles (PEN)</td>
+            <td style="padding:2px 0;font-weight:600;">Soles (S/)</td>
             <td style="padding:2px 0;color:#6b7280;">IGV:</td>
-            <td style="padding:2px 0;font-weight:600;">${(igvRate * 100).toFixed(0)}%</td>
+            <td style="padding:2px 0;font-weight:600;">${emisor.igvPorcentaje}%</td>
           </tr>
         </table>
       </div>
@@ -278,7 +362,7 @@ export async function generarComprobantePDF(venta, empresa, igvRate) {
                 <td style="padding:4px 8px;text-align:right;font-weight:600;width:90px;">${money(desglose.tieneIgv ? desglose.gravada : desglose.inafecta)}</td>
               </tr>
               <tr>
-                <td style="padding:4px 8px;color:#6b7280;text-align:right;">IGV (${(igvRate * 100).toFixed(0)}%)</td>
+                <td style="padding:4px 8px;color:#6b7280;text-align:right;">IGV (${emisor.igvPorcentaje}%)</td>
                 <td style="padding:4px 8px;text-align:right;font-weight:600;">${money(desglose.igv)}</td>
               </tr>
               <tr style="background:#eef2ff;">
@@ -297,9 +381,9 @@ export async function generarComprobantePDF(venta, empresa, igvRate) {
               <img src="${qrDataUrl}" style="width:64px;height:64px;" />
             </td>
             <td style="vertical-align:top;padding-left:10px;font-size:8px;color:#6b7280;line-height:1.6;">
-              Representación impresa del comprobante de pago electrónico. Consérvela para efectos tributarios.<br>
-              Resumen: <span style="font-family:'Courier New',monospace;color:#374151;">${resumen}</span><br>
-              Emisor: ${esc(empresa.nombre)} — RUC ${esc(empresa.ruc)}
+              <strong style="color:#374151;">Comprobante interno de venta — Sin validez tributaria SUNAT</strong><br>
+              Documento de control interno del minimarket (no reemplaza un Comprobante de Pago Electrónico XML UBL 2.1 con CDR SUNAT).<br>
+              Emisor: ${esc(emisor.nombre)} — RUC ${esc(emisor.ruc)}
             </td>
           </tr>
         </table>
@@ -309,7 +393,7 @@ export async function generarComprobantePDF(venta, empresa, igvRate) {
 
   const opt = {
     margin: 8,
-    filename: `${esFactura ? 'factura' : 'boleta'}_${numero}.pdf`,
+    filename: `${esFactura ? 'factura_interna' : 'boleta_interna'}_${numero}.pdf`,
     image: { type: 'jpeg', quality: 0.98 },
     html2canvas: { scale: 2 },
     jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },

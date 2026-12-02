@@ -773,7 +773,7 @@ export default function InventarioPage() {
                 </div>
                 <div>
                   <label className="mb-1 block text-sm font-medium text-gray-700">
-                    Costo unitario <span className="text-xs font-normal text-gray-400">(opcional)</span>
+                    Costo unitario (S/) <span className="text-xs font-normal text-gray-400">(opcional)</span>
                   </label>
                   <input
                     {...propsMonto(costoUnitario, setCostoUnitario)}
@@ -987,7 +987,7 @@ export default function InventarioPage() {
                             <div className="flex items-center gap-1.5">
                               <span>
                                 {e.costo_unitario != null
-                                  ? `S/. ${parseFloat(e.costo_unitario).toFixed(2)}`
+                                  ? `S/ ${parseFloat(e.costo_unitario).toFixed(2)}`
                                   : <span className="text-gray-300">—</span>}
                               </span>
                               {puedeEditarCosto && (
@@ -1403,7 +1403,7 @@ export default function InventarioPage() {
                     </div>
                     <div>
                       <label className="mb-1 block text-sm font-medium text-gray-700">
-                        Costo unitario <span className="text-xs font-normal text-gray-400">(opcional)</span>
+                        Costo unitario (S/) <span className="text-xs font-normal text-gray-400">(opcional)</span>
                       </label>
                       <input
                         {...propsMonto(costoUnitarioAjuste, setCostoUnitarioAjuste)}

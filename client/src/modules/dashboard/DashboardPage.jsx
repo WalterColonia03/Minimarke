@@ -11,7 +11,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useStockSync } from '../../context/StockSyncContext';
 import api from '../../utils/axios';
 import Breadcrumb from '../../components/Breadcrumb';
-import { formatMoneda, formatFecha, formatFechaHora, fechaLocalISO } from '../../utils/format';
+import { formatFecha, formatFechaHora, fechaLocalISO } from '../../utils/format';
 
 // Tope de años hacia atrás para el filtro de fechas: bloquea valores
 // absurdos tecleados a mano (ej. 13/4/1978) sin depender de que el
@@ -25,22 +25,39 @@ const AÑOS_HISTORIAL_MAXIMO = 10;
 const HORAS_ALERTA_TURNO_ABIERTO = 16;
 const horasAbierto = (turno) => (Date.now() - new Date(turno.fecha_apertura).getTime()) / 3_600_000;
 
+// Símbolo oficial peruano S/ (Ley N.° 30381 / DEC-MSG-01).
+const formatSoles = (valor) => {
+  const num = Number(valor ?? 0);
+  return `S/ ${(Number.isFinite(num) ? num : 0).toFixed(2)}`;
+};
+
+// H-DAS-20: asegura que KPIs y conteos enteros nunca muestren ".00".
+const formatEntero = (valor) => {
+  const num = Number(valor);
+  return Number.isFinite(num) ? Math.round(num) : 0;
+};
+
 // DEC-DAS-02: stock vendible (vigente) vs stock físico vencido pendiente de baja.
 const obtenerStockVigente = (p) => {
   if (p?.stock_vigente !== undefined && p?.stock_vigente !== null) {
-    return Number(p.stock_vigente);
+    return formatEntero(p.stock_vigente);
   }
-  return Number(p?.stock ?? 0);
+  return formatEntero(p?.stock);
 };
 
 const obtenerStockVencido = (p) => {
   if (p?.stock_vencido !== undefined && p?.stock_vencido !== null) {
-    return Number(p.stock_vencido);
+    return formatEntero(p.stock_vencido);
   }
-  return Math.max(0, Number(p?.stock ?? 0) - obtenerStockVigente(p));
+  return Math.max(0, formatEntero(p?.stock) - obtenerStockVigente(p));
 };
 
 function KpiCard({ titulo, valor, icono: Icono, color, prefijo, badge, onClick }) {
+  const esMoneda = Boolean(prefijo);
+  const valorFormateado = esMoneda
+    ? (Number.isFinite(Number(valor)) ? Number(valor).toFixed(2) : '0.00')
+    : formatEntero(valor);
+
   return (
     <button
       type="button"
@@ -53,7 +70,7 @@ function KpiCard({ titulo, valor, icono: Icono, color, prefijo, badge, onClick }
           <p className="text-sm text-gray-500">{titulo}</p>
           <p className="mt-1 text-3xl font-bold text-gray-800">
             {prefijo && <span className="text-lg">{prefijo} </span>}
-            {prefijo ? Number(valor ?? 0).toFixed(2) : (valor ?? 0)}
+            {valorFormateado}
           </p>
           {badge && (
             <span className="mt-1.5 inline-block rounded-full bg-orange-100 px-2.5 py-0.5 text-xs font-medium text-orange-800">
@@ -79,10 +96,16 @@ function KpiCard({ titulo, valor, icono: Icono, color, prefijo, badge, onClick }
 }
 
 // ─── Modal de detalle genérico ────────────────────────────────────────────────
-// Mismo patrón visual que ya usan los modales de Productos/Solicitudes
-// (overlay + panel rounded-2xl bg-white shadow-xl), reutilizado para las 6
-// tarjetas del dashboard en vez de crear un modal distinto por cada una.
-function ModalDetalle({ abierto, onCerrar, titulo, icono: Icono, color, cargando, error, children }) {
+function ModalDetalle({ abierto, onCerrar, onReintentar, titulo, icono: Icono, color, cargando, error, children }) {
+  useEffect(() => {
+    if (!abierto) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onCerrar();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [abierto, onCerrar]);
+
   if (!abierto) return null;
   return (
     <div
@@ -103,7 +126,7 @@ function ModalDetalle({ abierto, onCerrar, titulo, icono: Icono, color, cargando
             </div>
             <h2 className="text-lg font-bold text-gray-800">{titulo}</h2>
           </div>
-          <button onClick={onCerrar} className="text-gray-400 hover:text-gray-600">
+          <button type="button" onClick={onCerrar} className="text-gray-400 hover:text-gray-600">
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -113,7 +136,18 @@ function ModalDetalle({ abierto, onCerrar, titulo, icono: Icono, color, cargando
               <Loader2 className="h-6 w-6 animate-spin text-[#6366f1]" />
             </div>
           ) : error ? (
-            <div className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">{error}</div>
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">
+              <span>{error}</span>
+              {onReintentar && (
+                <button
+                  type="button"
+                  onClick={onReintentar}
+                  className="rounded-lg border border-red-200 bg-white px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
+                >
+                  Reintentar
+                </button>
+              )}
+            </div>
           ) : (
             children
           )}
@@ -125,9 +159,13 @@ function ModalDetalle({ abierto, onCerrar, titulo, icono: Icono, color, cargando
 
 // ─── Contenidos de cada detalle ───────────────────────────────────────────────
 
-function TablaVentas({ ventas, notaSuperior }) {
+function TablaVentas({ ventas, notaSuperior, textoVacio }) {
   if (!ventas || ventas.length === 0) {
-    return <div className="py-10 text-center text-sm text-gray-400">No hay ventas registradas este mes.</div>;
+    return (
+      <div className="py-10 text-center text-sm text-gray-400">
+        {textoVacio || 'No hay ventas registradas en el período seleccionado.'}
+      </div>
+    );
   }
   return (
     <div>
@@ -151,7 +189,7 @@ function TablaVentas({ ventas, notaSuperior }) {
                   {v.cliente?.nombre || v.usuario?.nombre || '—'}
                 </td>
                 <td className="px-3 py-2 text-gray-500">{v.metodo_pago}</td>
-                <td className="px-3 py-2 font-medium text-gray-800">{formatMoneda(v.monto_total)}</td>
+                <td className="px-3 py-2 font-medium text-gray-800">{formatSoles(v.monto_total)}</td>
                 <td className="px-3 py-2">
                   <span
                     className={`inline-block rounded-full px-2 py-0.5 text-xs font-medium ${
@@ -170,11 +208,15 @@ function TablaVentas({ ventas, notaSuperior }) {
   );
 }
 
-function TablaIngresosPorMetodo({ datos }) {
+function TablaIngresosPorMetodo({ datos, textoVacio }) {
   if (!datos || datos.length === 0) {
-    return <div className="py-10 text-center text-sm text-gray-400">No hay ingresos registrados este mes.</div>;
+    return (
+      <div className="py-10 text-center text-sm text-gray-400">
+        {textoVacio || 'No hay ingresos registrados en el período seleccionado.'}
+      </div>
+    );
   }
-  const total = datos.reduce((s, d) => s + d.monto_total, 0);
+  const total = datos.reduce((s, d) => s + Number(d.monto_total || 0), 0);
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-left text-sm">
@@ -188,17 +230,29 @@ function TablaIngresosPorMetodo({ datos }) {
         <tbody>
           {datos.map((d) => (
             <tr key={d.metodo_pago} className="border-t border-gray-50">
-              <td className="px-3 py-2 text-gray-700">{d.metodo_pago}</td>
-              <td className="px-3 py-2 text-gray-500">{d.total_ventas}</td>
-              <td className="px-3 py-2 font-medium text-gray-800">{formatMoneda(d.monto_total)}</td>
+              <td className="px-3 py-2 text-gray-700">
+                <div>{d.metodo_pago}</div>
+                {d.metodo_pago === 'Yape' && (d.yape_conciliado !== undefined || d.yape_pendiente !== undefined) && (
+                  <div className="mt-1 flex flex-wrap gap-1.5 text-[11px]">
+                    <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-medium text-emerald-700">
+                      Conciliado: {formatSoles(d.yape_conciliado)}
+                    </span>
+                    <span className="rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-800">
+                      Pendiente: {formatSoles(d.yape_pendiente)}
+                    </span>
+                  </div>
+                )}
+              </td>
+              <td className="px-3 py-2 text-gray-500">{formatEntero(d.total_ventas)}</td>
+              <td className="px-3 py-2 font-medium text-gray-800">{formatSoles(d.monto_total)}</td>
             </tr>
           ))}
         </tbody>
         <tfoot>
           <tr className="border-t border-gray-200 font-semibold text-gray-800">
             <td className="px-3 py-2">Total</td>
-            <td className="px-3 py-2">{datos.reduce((s, d) => s + d.total_ventas, 0)}</td>
-            <td className="px-3 py-2">{formatMoneda(total)}</td>
+            <td className="px-3 py-2">{datos.reduce((s, d) => s + formatEntero(d.total_ventas), 0)}</td>
+            <td className="px-3 py-2">{formatSoles(total)}</td>
           </tr>
         </tfoot>
       </table>
@@ -259,7 +313,7 @@ function TablaProductos({ productos, soloSinStock }) {
                     )}
                   </div>
                 </td>
-                <td className="px-3 py-2 text-gray-700">{formatMoneda(p.precio)}</td>
+                <td className="px-3 py-2 text-gray-700">{formatSoles(p.precio)}</td>
               </tr>
             );
           })}
@@ -291,7 +345,7 @@ function TablaSolicitudes({ solicitudes }) {
               <td className="px-3 py-2 text-gray-700">
                 {s.producto?.nombre} <span className="text-gray-400">{s.producto?.marca}</span>
               </td>
-              <td className="px-3 py-2 text-gray-500">{s.cantidad} und(s)</td>
+              <td className="px-3 py-2 text-gray-500">{formatEntero(s.cantidad)} und(s)</td>
               <td className="px-3 py-2 text-gray-500">{s.proveedor?.nombre || '—'}</td>
               <td className="px-3 py-2 text-gray-500">{s.solicitante?.nombre}</td>
               <td className="px-3 py-2 text-gray-400">{formatFecha(s.createdAt)}</td>
@@ -313,17 +367,16 @@ function CustomTooltip({ active, payload, label }) {
     <div className="rounded-lg border border-gray-200 bg-white px-4 py-3 shadow-md">
       <p className="text-sm font-medium text-gray-600">{dia}</p>
       <p className="text-sm font-bold text-[#6366f1]">
-        S/. {Number(payload[0].value).toFixed(2)}
+        {formatSoles(payload[0].value)}
       </p>
     </div>
   );
 }
 
-// Título/ícono/color de cada modal de detalle, en el mismo orden que las
-// tarjetas — para no repetir esta info en cada sitio donde se renderiza.
+// Título/ícono/color base de cada modal de detalle.
 const MODAL_CONFIG = {
-  ventas:      { titulo: 'Detalle de Ventas del Mes', icono: ShoppingCart, color: '#6366f1' },
-  ingresos:    { titulo: 'Ingresos del Mes por Método de Pago', icono: DollarSign, color: '#10b981' },
+  ventas:      { titulo: 'Detalle de Ventas', icono: ShoppingCart, color: '#6366f1' },
+  ingresos:    { titulo: 'Ingresos por Método de Pago', icono: DollarSign, color: '#10b981' },
   ticket:      { titulo: 'Ticket Promedio', icono: TrendingUp, color: '#f59e0b' },
   productos:   { titulo: 'Productos Activos', icono: Package, color: '#3b82f6' },
   sinStock:    { titulo: 'Productos Sin Stock', icono: AlertTriangle, color: '#ef4444' },
@@ -335,10 +388,6 @@ function formatFechaEje(dia) {
   return `${String(date.getDate()).padStart(2, '0')}/${String(date.getMonth() + 1).padStart(2, '0')}`;
 }
 
-// Rango por defecto: mes en curso — coincide con lo que ya prometían los
-// títulos de las tarjetas ("Total Ventas del Mes", "Ingresos del Mes"), que
-// antes se llenaban con datos de *todo* el historial porque el fetch no
-// mandaba ningún filtro de fecha al backend.
 function primerDiaDelMes() {
   const hoy = new Date();
   return fechaLocalISO(new Date(hoy.getFullYear(), hoy.getMonth(), 1));
@@ -352,17 +401,14 @@ export default function DashboardPage() {
   const [inventario, setInventario] = useState(null);
   const [ventasPorDia, setVentasPorDia] = useState([]);
   const [stockCritico, setStockCritico] = useState([]);
+  const [stockCriticoCargado, setStockCriticoCargado] = useState(false);
+  const [stockCriticoError, setStockCriticoError] = useState('');
   const [productosTop, setProductosTop] = useState([]);
   const [turnosAbiertos, setTurnosAbiertos] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
 
-  // Filtro de fecha del dashboard: por defecto el mes en curso. Los inputs
-  // (fechaInicioInput/fechaHastaInput) son el borrador que edita el usuario;
-  // fechaInicio/fechaHasta son el rango efectivamente aplicado (el que se
-  // manda al backend) — se separan para que escribir en los inputs no
-  // dispare un refetch en cada tecla, solo al presionar "Aplicar".
   const [fechaInicio, setFechaInicio] = useState(primerDiaDelMes());
   const [fechaHasta, setFechaHasta] = useState(fechaLocalISO(new Date()));
   const [fechaInicioInput, setFechaInicioInput] = useState(fechaInicio);
@@ -374,16 +420,23 @@ export default function DashboardPage() {
     return fechaLocalISO(new Date(hoy.getFullYear() - AÑOS_HISTORIAL_MAXIMO, hoy.getMonth(), hoy.getDate()));
   })();
 
-  // Detalle por tarjeta: se carga bajo demanda al abrir cada modal (no en la
-  // carga inicial del dashboard) y se cachea en estado para no re-pedirlo
-  // cada vez que se reabre la misma tarjeta en la misma visita.
-  const [modalActivo, setModalActivo] = useState(null); // 'ventas' | 'ingresos' | 'ticket' | 'productos' | 'sinStock' | 'solicitudes' | null
+  // Detalle por tarjeta: cacheado bajo demanda e invalidado en Actualizar, focus, stockVersion y cambio de rango (H-DAS-21).
+  const [modalActivo, setModalActivo] = useState(null);
   const [detalleCargando, setDetalleCargando] = useState(false);
   const [detalleError, setDetalleError] = useState('');
   const [ventasDelMes, setVentasDelMes] = useState(null);
   const [ventasPorMetodo, setVentasPorMetodo] = useState(null);
   const [productosActivosDetalle, setProductosActivosDetalle] = useState(null);
   const [solicitudesPendientesDetalle, setSolicitudesPendientesDetalle] = useState(null);
+  const [cacheVersion, setCacheVersion] = useState(0);
+
+  const limpiarCachesModales = useCallback(() => {
+    setVentasDelMes(null);
+    setVentasPorMetodo(null);
+    setProductosActivosDetalle(null);
+    setSolicitudesPendientesDetalle(null);
+    setCacheVersion((v) => v + 1);
+  }, []);
 
   const fetchData = useCallback(async (esRefresco = false) => {
     if (fechaInicio && fechaHasta && fechaInicio > fechaHasta) {
@@ -401,9 +454,11 @@ export default function DashboardPage() {
     }
     if (esRefresco) setRefreshing(true);
     setError('');
+    setStockCriticoError('');
+
     try {
       const rango = { fecha_inicio: fechaInicio, fecha_hasta: fechaHasta };
-      const [resVentas, resInventario, resPorDia, resStock, resTop, resTurnos] = await Promise.all([
+      const [resVentas, resInventario, resPorDia, resStock, resTop, resTurnos] = await Promise.allSettled([
         api.get('/reportes/ventas/resumen', { params: rango }),
         api.get('/reportes/inventario/resumen'),
         api.get('/reportes/ventas/por-dia', { params: rango }),
@@ -411,41 +466,64 @@ export default function DashboardPage() {
         api.get('/reportes/ventas/productos-top', { params: { ...rango, limite: 5 } }),
         api.get('/caja/historial', { params: { estado: 'Abierto' } }),
       ]);
-      setKpis(resVentas.data);
-      setInventario(resInventario.data);
-      setVentasPorDia(Array.isArray(resPorDia.data) ? resPorDia.data : []);
-      setStockCritico(Array.isArray(resStock.data) ? resStock.data : []);
-      setProductosTop(Array.isArray(resTop.data) ? resTop.data : []);
-      setTurnosAbiertos(Array.isArray(resTurnos.data) ? resTurnos.data : []);
+
+      // Si fallan los indicadores principales de ventas/inventario, mostrar estado de error global honesto.
+      const falloCore = [resVentas, resInventario, resPorDia, resTop].find((r) => r.status === 'rejected');
+      if (falloCore) {
+        setError(falloCore.reason?.response?.data?.mensaje || 'Error al cargar dashboard');
+      } else {
+        setKpis(resVentas.value.data);
+        setInventario(resInventario.value.data);
+        setVentasPorDia(Array.isArray(resPorDia.value.data) ? resPorDia.value.data : []);
+        setProductosTop(Array.isArray(resTop.value.data) ? resTop.value.data : []);
+      }
+
+      // Stock crítico (CHG-12): nunca mostrar "Todo el stock está en orden" si su consulta falló.
+      if (resStock.status === 'fulfilled') {
+        setStockCritico(Array.isArray(resStock.value.data) ? resStock.value.data : []);
+        setStockCriticoCargado(true);
+        setStockCriticoError('');
+      } else {
+        setStockCritico([]);
+        setStockCriticoCargado(false);
+        setStockCriticoError(
+          resStock.reason?.response?.data?.mensaje || 'No se pudo cargar el stock crítico'
+        );
+      }
+
+      if (resTurnos.status === 'fulfilled') {
+        setTurnosAbiertos(Array.isArray(resTurnos.value.data) ? resTurnos.value.data : []);
+      } else {
+        setTurnosAbiertos([]);
+      }
     } catch (err) {
       setError(err.response?.data?.mensaje || 'Error al cargar dashboard');
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [fechaInicio, fechaHasta]);
+  }, [fechaInicio, fechaHasta, fechaMinima, fechaHoy]);
 
+  // H-DAS-21: invalidar los 4 cachés de modales al cambiar stockVersion o rango.
   useEffect(() => {
-    setProductosActivosDetalle(null);
-    setSolicitudesPendientesDetalle(null);
+    limpiarCachesModales();
     fetchData();
-  }, [fetchData, stockVersion]);
+  }, [fetchData, stockVersion, limpiarCachesModales]);
 
+  // H-DAS-21: invalidar los 4 cachés de modales al volver el foco a la pestaña.
   useEffect(() => {
-    const refetchOnFocus = () => { fetchData(true); };
+    const refetchOnFocus = () => {
+      limpiarCachesModales();
+      fetchData(true);
+    };
     window.addEventListener('focus', refetchOnFocus);
     return () => window.removeEventListener('focus', refetchOnFocus);
-  }, [fetchData]);
+  }, [fetchData, limpiarCachesModales]);
 
-  // Al aplicar un nuevo rango de fechas, los detalles de las tarjetas
-  // (ventas del mes, ingresos por método, etc.) quedan de un rango viejo —
-  // se limpia la caché para que el próximo modal que se abra pida de nuevo
-  // con el rango correcto en vez de mostrar datos de otro período.
   const aplicarFiltroFecha = () => {
     setFechaInicio(fechaInicioInput);
     setFechaHasta(fechaHastaInput);
-    setVentasDelMes(null);
-    setVentasPorMetodo(null);
+    limpiarCachesModales();
   };
 
   const limpiarFiltroFecha = () => {
@@ -455,60 +533,56 @@ export default function DashboardPage() {
     setFechaHastaInput(hasta);
     setFechaInicio(inicio);
     setFechaHasta(hasta);
-    setVentasDelMes(null);
-    setVentasPorMetodo(null);
+    limpiarCachesModales();
   };
 
-  // Carga el detalle de la tarjeta recién abierta, una sola vez (se cachea
-  // en estado y no se vuelve a pedir si se cierra y se reabre la misma).
+  const cargarDetalleActivo = useCallback(async (tipoModal, { forzar = false } = {}) => {
+    if (!tipoModal) return;
+    setDetalleCargando(true);
+    setDetalleError('');
+    try {
+      if ((tipoModal === 'ventas' || tipoModal === 'ticket') && (forzar || !ventasDelMes)) {
+        const { data } = await api.get('/ventas', {
+          params: { fecha_inicio: fechaInicio, fecha_hasta: fechaHasta, estado: 'Completada', limite: 100 },
+        });
+        setVentasDelMes(Array.isArray(data.data) ? data.data : []);
+      } else if (tipoModal === 'ingresos' && (forzar || !ventasPorMetodo)) {
+        const { data } = await api.get('/reportes/ventas/por-metodo-pago', {
+          params: { fecha_inicio: fechaInicio, fecha_hasta: fechaHasta },
+        });
+        setVentasPorMetodo(Array.isArray(data) ? data : []);
+      } else if ((tipoModal === 'productos' || tipoModal === 'sinStock') && (forzar || !productosActivosDetalle)) {
+        const { data } = await api.get('/productos/activos');
+        setProductosActivosDetalle(Array.isArray(data) ? data : []);
+      } else if (tipoModal === 'solicitudes' && (forzar || !solicitudesPendientesDetalle)) {
+        const { data } = await api.get('/inventario/solicitudes', { params: { estado: 'Pendiente' } });
+        setSolicitudesPendientesDetalle(Array.isArray(data) ? data : []);
+      }
+    } catch (err) {
+      setDetalleError(err.response?.data?.mensaje || 'Error al cargar el detalle');
+    } finally {
+      setDetalleCargando(false);
+    }
+  }, [
+    fechaInicio,
+    fechaHasta,
+    ventasDelMes,
+    ventasPorMetodo,
+    productosActivosDetalle,
+    solicitudesPendientesDetalle,
+  ]);
+
   useEffect(() => {
     if (!modalActivo) return;
-    const cargarDetalle = async () => {
-      setDetalleCargando(true);
-      setDetalleError('');
-      try {
-        if ((modalActivo === 'ventas' || modalActivo === 'ticket') && !ventasDelMes) {
-          // estado=Completada: el KPI de la tarjeta (kpis.total_ventas) viene
-          // de resumenVentas(), que solo cuenta 'Completada' — sin este
-          // filtro, este detalle traía además las Anuladas y el "mostrando
-          // las primeras X de Y" (comparado contra kpis.total_ventas) quedaba
-          // desalineado.
-          const { data } = await api.get('/ventas', {
-            params: { fecha_inicio: fechaInicio, fecha_hasta: fechaHasta, estado: 'Completada', limite: 100 },
-          });
-          setVentasDelMes(Array.isArray(data.data) ? data.data : []);
-        } else if (modalActivo === 'ingresos' && !ventasPorMetodo) {
-          const { data } = await api.get('/reportes/ventas/por-metodo-pago', {
-            params: { fecha_inicio: fechaInicio, fecha_hasta: fechaHasta },
-          });
-          setVentasPorMetodo(Array.isArray(data) ? data : []);
-        } else if ((modalActivo === 'productos' || modalActivo === 'sinStock') && !productosActivosDetalle) {
-          const { data } = await api.get('/productos/activos');
-          setProductosActivosDetalle(Array.isArray(data) ? data : []);
-        } else if (modalActivo === 'solicitudes' && !solicitudesPendientesDetalle) {
-          const { data } = await api.get('/inventario/solicitudes', { params: { estado: 'Pendiente' } });
-          setSolicitudesPendientesDetalle(Array.isArray(data) ? data : []);
-        }
-      } catch (err) {
-        setDetalleError(err.response?.data?.mensaje || 'Error al cargar el detalle');
-      } finally {
-        setDetalleCargando(false);
-      }
-    };
-    cargarDetalle();
-    // Deliberadamente solo depende de modalActivo: los demás son cachés que
-    // se consultan (no se listan como dependencia) para pedir cada detalle
-    // una única vez por visita a la página.
+    cargarDetalleActivo(modalActivo);
+    // Se dispara al abrir un modal o tras invalidar cachés (`cacheVersion`).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [modalActivo]);
+  }, [modalActivo, cacheVersion]);
 
-  const cerrarModal = () => setModalActivo(null);
+  const cerrarModal = useCallback(() => setModalActivo(null), []);
 
-  // Navega a Productos con el filtro de estado de stock ya aplicado (y,
-  // opcionalmente, el nombre del producto precargado en la búsqueda). Usa
-  // query params — ProductosPage los lee una sola vez al montar y limpia la
-  // URL después, así que no interfiere si el usuario ya tenía otros filtros
-  // puestos en una visita anterior.
+  // Navega a Productos con el filtro de estado de stock ya aplicado (DEC-DAS-01:
+  // ahora también accesible en modo solo lectura para Gerente).
   const irAProductos = (alerta, buscar) => {
     const params = new URLSearchParams();
     if (alerta) params.set('alerta', alerta);
@@ -533,15 +607,17 @@ export default function DashboardPage() {
     year: 'numeric', month: 'long', day: 'numeric',
   });
 
-  const topVendido = productosTop.length > 0 ? Math.max(...productosTop.map((p) => p.total_vendido)) : 1;
+  const topVendido = productosTop.length > 0 ? Math.max(...productosTop.map((p) => formatEntero(p.total_vendido))) : 1;
 
-  // Las tarjetas dicen "del Mes" solo mientras el rango aplicado sea, de
-  // hecho, el mes en curso — con un rango distinto seria una etiqueta falsa.
+  // Etiqueta dinámica compartida entre KPIs y modales (H-DAS-21).
   const esRangoMesActual = fechaInicio === primerDiaDelMes() && fechaHasta === fechaLocalISO(new Date());
   const etiquetaPeriodo = esRangoMesActual ? 'del Mes' : 'del Período';
+  const frasePeriodo = esRangoMesActual
+    ? 'este mes'
+    : `del ${formatFecha(fechaInicio)} al ${formatFecha(fechaHasta)}`;
+  const totalVentasPeriodo = formatEntero(kpis?.total_ventas);
+  const esGerente = usuario?.rol === 'Gerente';
 
-  // Turnos "Abierto" que probablemente el cajero se olvidó de cerrar —
-  // se pueden cerrar forzosamente desde Historial de Caja.
   const turnosOlvidados = turnosAbiertos.filter((t) => horasAbierto(t) > HORAS_ALERTA_TURNO_ABIERTO);
 
   return (
@@ -556,11 +632,9 @@ export default function DashboardPage() {
           </p>
         </div>
         <button
+          type="button"
           onClick={() => {
-            setVentasDelMes(null);
-            setVentasPorMetodo(null);
-            setProductosActivosDetalle(null);
-            setSolicitudesPendientesDetalle(null);
+            limpiarCachesModales();
             fetchData(true);
           }}
           disabled={refreshing}
@@ -582,6 +656,7 @@ export default function DashboardPage() {
             )}
           </p>
           <button
+            type="button"
             onClick={() => navigate('/caja/historial?estado=Abierto')}
             className="shrink-0 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-amber-600"
           >
@@ -590,9 +665,7 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* Filtro de fecha: afecta ventas/ingresos/ticket promedio/top productos.
-          Inventario (productos activos, sin stock, stock crítico) es un
-          estado actual, no algo que tenga sentido acotar por fecha. */}
+      {/* Filtro de fecha */}
       <div className="flex flex-wrap items-end gap-3 rounded-xl border border-gray-100 bg-white p-4 shadow-sm">
         <div>
           <label className="mb-1 block text-xs font-medium text-gray-500">Desde</label>
@@ -617,12 +690,14 @@ export default function DashboardPage() {
           />
         </div>
         <button
+          type="button"
           onClick={aplicarFiltroFecha}
           className="rounded-lg bg-[#6366f1] px-4 py-1.5 text-sm font-medium text-white hover:bg-indigo-600"
         >
           Aplicar
         </button>
         <button
+          type="button"
           onClick={limpiarFiltroFecha}
           className="rounded-lg border border-gray-200 px-4 py-1.5 text-sm text-gray-500 transition-colors hover:bg-gray-100"
         >
@@ -634,11 +709,23 @@ export default function DashboardPage() {
       </div>
 
       {error && (
-        <div className="rounded-lg bg-red-50 px-6 py-4 text-sm text-red-600">{error}</div>
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-700">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />
+            <span>{error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => { limpiarCachesModales(); fetchData(true); }}
+            disabled={refreshing}
+            className="rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-50"
+          >
+            Reintentar
+          </button>
+        </div>
       )}
 
-      {/* Mientras haya un error de filtro, no se muestran KPIs/gráficos con
-          datos viejos/de otro período. */}
+      {/* Mientras haya un error de filtro/carga principal, no se muestran KPIs con datos obsoletos. */}
       {!error && (
       <>
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
@@ -654,7 +741,7 @@ export default function DashboardPage() {
           valor={kpis?.monto_total}
           icono={DollarSign}
           color="#10b981"
-          prefijo="S./"
+          prefijo="S/"
           onClick={() => setModalActivo('ingresos')}
         />
         <KpiCard
@@ -662,7 +749,7 @@ export default function DashboardPage() {
           valor={kpis?.promedio_venta}
           icono={TrendingUp}
           color="#f59e0b"
-          prefijo="S./"
+          prefijo="S/"
           onClick={() => setModalActivo('ticket')}
         />
         <KpiCard
@@ -676,8 +763,8 @@ export default function DashboardPage() {
           titulo="Sin Stock"
           valor={inventario?.sin_stock ?? inventario?.productos_sin_stock}
           badge={
-            (inventario?.unidades_vencidas ?? 0) > 0
-              ? `${inventario.unidades_vencidas} ${inventario.unidades_vencidas === 1 ? 'vencida' : 'vencidas'} en almacén`
+            formatEntero(inventario?.unidades_vencidas) > 0
+              ? `${formatEntero(inventario.unidades_vencidas)} ${formatEntero(inventario.unidades_vencidas) === 1 ? 'vencida' : 'vencidas'} en almacén`
               : null
           }
           icono={AlertTriangle}
@@ -716,7 +803,7 @@ export default function DashboardPage() {
                 tick={{ fontSize: 12, fill: '#9ca3af' }}
                 axisLine={false}
                 tickLine={false}
-                tickFormatter={(v) => `S/${v}`}
+                tickFormatter={(v) => `S/ ${v}`}
               />
               <Tooltip content={<CustomTooltip />} />
               <Area
@@ -730,7 +817,7 @@ export default function DashboardPage() {
           </ResponsiveContainer>
         ) : (
           <div className="flex h-60 items-center justify-center text-sm text-gray-400">
-            No hay ventas registradas aún
+            No hay ventas registradas en el período seleccionado
           </div>
         )}
       </div>
@@ -741,20 +828,20 @@ export default function DashboardPage() {
           {productosTop.length > 0 ? (
             <ul className="space-y-4">
               {productosTop.map((p, i) => (
-                <li key={i}>
+                <li key={p.producto_id ?? i}>
                   <div className="mb-1 flex items-center justify-between">
                     <span className="text-sm font-medium text-gray-700">
                       {p.nombre} <span className="font-normal text-gray-400">{p.marca}</span>
                     </span>
                     <span className="rounded-full bg-[#6366f1] px-2 py-0.5 text-xs font-medium text-white">
-                      {p.total_vendido} und.
+                      {formatEntero(p.total_vendido)} und.
                     </span>
                   </div>
                   <div className="h-1.5 w-full rounded-full bg-gray-100">
                     <div
                       className="h-1.5 rounded-full"
                       style={{
-                        width: `${(p.total_vendido / topVendido) * 100}%`,
+                        width: `${(formatEntero(p.total_vendido) / (topVendido || 1)) * 100}%`,
                         backgroundColor: '#6366f1',
                         opacity: 0.4,
                       }}
@@ -765,7 +852,7 @@ export default function DashboardPage() {
             </ul>
           ) : (
             <div className="flex h-40 items-center justify-center text-sm text-gray-400">
-              No hay ventas registradas
+              No hay ventas registradas en el período seleccionado
             </div>
           )}
         </div>
@@ -773,8 +860,9 @@ export default function DashboardPage() {
         <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
           <div className="mb-4 flex items-center justify-between">
             <h2 className="font-semibold text-gray-700">Stock crítico</h2>
-            {stockCritico.length > 0 && (
+            {!stockCriticoError && stockCritico.length > 0 && (
               <button
+                type="button"
                 onClick={() => irAProductos('critico')}
                 className="flex items-center gap-0.5 text-xs font-medium text-[#6366f1] hover:underline"
               >
@@ -782,7 +870,24 @@ export default function DashboardPage() {
               </button>
             )}
           </div>
-          {stockCritico.length > 0 ? (
+          {stockCriticoError ? (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+            >
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />
+                <span>{stockCriticoError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => fetchData(true)}
+                className="rounded-lg border border-red-200 bg-white px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
+              >
+                Reintentar
+              </button>
+            </div>
+          ) : stockCritico.length > 0 ? (
             <ul className="space-y-1">
               {stockCritico.slice(0, 5).map((p, i) => {
                 const vigente = obtenerStockVigente(p);
@@ -790,6 +895,7 @@ export default function DashboardPage() {
                 return (
                   <li key={p.id ?? i}>
                     <button
+                      type="button"
                       onClick={() => irAProductos(vigente === 0 ? 'agotado' : 'stockBajo', p.nombre)}
                       className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left transition-colors hover:bg-gray-50"
                       title={`Ver "${p.nombre}" en Productos`}
@@ -816,9 +922,13 @@ export default function DashboardPage() {
                 );
               })}
             </ul>
-          ) : (
+          ) : stockCriticoCargado ? (
             <div className="flex h-40 items-center justify-center gap-2 text-sm text-green-600">
               <span className="text-lg">✓</span> Todo el stock está en orden
+            </div>
+          ) : (
+            <div className="flex h-40 items-center justify-center">
+              <Loader2 className="h-5 w-5 animate-spin text-[#6366f1]" />
             </div>
           )}
         </div>
@@ -830,9 +940,11 @@ export default function DashboardPage() {
         <ModalDetalle
           abierto
           onCerrar={cerrarModal}
+          onReintentar={() => cargarDetalleActivo(modalActivo, { forzar: true })}
           titulo={
             modalActivo === 'ventas' ? `Detalle de Ventas ${etiquetaPeriodo}`
             : modalActivo === 'ingresos' ? `Ingresos ${etiquetaPeriodo} por Método de Pago`
+            : modalActivo === 'ticket' ? `Ticket Promedio ${etiquetaPeriodo}`
             : MODAL_CONFIG[modalActivo].titulo
           }
           icono={MODAL_CONFIG[modalActivo].icono}
@@ -843,11 +955,12 @@ export default function DashboardPage() {
           {modalActivo === 'ventas' && (
             <TablaVentas
               ventas={ventasDelMes}
+              textoVacio={`No hay ventas registradas ${frasePeriodo}.`}
               notaSuperior={
                 <p className="mb-3 text-sm text-gray-500">
-                  {kpis?.total_ventas ?? 0} venta{kpis?.total_ventas === 1 ? '' : 's'} completada{kpis?.total_ventas === 1 ? '' : 's'} este mes.
-                  {ventasDelMes && kpis?.total_ventas > ventasDelMes.length && (
-                    <> Mostrando las primeras {ventasDelMes.length}.</>
+                  {totalVentasPeriodo} venta{totalVentasPeriodo === 1 ? '' : 's'} completada{totalVentasPeriodo === 1 ? '' : 's'} {frasePeriodo}.
+                  {ventasDelMes && totalVentasPeriodo > ventasDelMes.length && (
+                    <> Mostrando las últimas {ventasDelMes.length} de {totalVentasPeriodo} (límite de muestra: 100).</>
                   )}
                 </p>
               }
@@ -855,28 +968,40 @@ export default function DashboardPage() {
           )}
           {modalActivo === 'ticket' && (
             <TablaVentas
-              ventas={ventasDelMes ? [...ventasDelMes].sort((a, b) => b.monto_total - a.monto_total) : null}
+              ventas={ventasDelMes ? [...ventasDelMes].sort((a, b) => Number(b.monto_total) - Number(a.monto_total)) : null}
+              textoVacio={`No hay ventas registradas ${frasePeriodo}.`}
               notaSuperior={
-                <p className="mb-3 text-sm text-gray-500">
-                  Promedio: <strong className="text-gray-700">{formatMoneda(kpis?.promedio_venta ?? 0)}</strong> sobre {kpis?.total_ventas ?? 0} venta(s) — ordenadas de mayor a menor monto.
-                  {ventasDelMes && kpis?.total_ventas > ventasDelMes.length && (
-                    <> Mostrando las primeras {ventasDelMes.length}.</>
-                  )}
-                </p>
+                <div className="mb-3 space-y-1 text-sm text-gray-500">
+                  <p>
+                    Promedio {etiquetaPeriodo.toLowerCase()} ({frasePeriodo}):{' '}
+                    <strong className="text-gray-700">{formatSoles(kpis?.promedio_venta ?? 0)}</strong> sobre {totalVentasPeriodo} venta(s) completada(s).
+                  </p>
+                  <p className="text-xs text-gray-400">
+                    {ventasDelMes && totalVentasPeriodo > ventasDelMes.length
+                      ? `El listado ordena de mayor a menor una muestra máxima de 100 ventas recientes (mostrando ${ventasDelMes.length} de ${totalVentasPeriodo}); el ticket promedio del KPI considera todas las ventas del período.`
+                      : 'Ordenadas de mayor a menor monto (muestra de hasta 100 ventas recientes del período).'}
+                  </p>
+                </div>
               }
             />
           )}
-          {modalActivo === 'ingresos' && <TablaIngresosPorMetodo datos={ventasPorMetodo} />}
+          {modalActivo === 'ingresos' && (
+            <TablaIngresosPorMetodo
+              datos={ventasPorMetodo}
+              textoVacio={`No hay ingresos registrados ${frasePeriodo}.`}
+            />
+          )}
           {modalActivo === 'productos' && <TablaProductos productos={productosActivosDetalle || []} />}
           {modalActivo === 'sinStock' && (
             <>
               <TablaProductos productos={productosActivosDetalle || []} soloSinStock />
               {(productosActivosDetalle || []).some((p) => obtenerStockVigente(p) === 0) && (
                 <button
+                  type="button"
                   onClick={() => { cerrarModal(); irAProductos('agotado'); }}
                   className="mt-4 flex items-center gap-0.5 text-sm font-medium text-[#6366f1] hover:underline"
                 >
-                  Ver y gestionar en Productos <ChevronRight className="h-3.5 w-3.5" />
+                  {esGerente ? 'Ver en Productos' : 'Ver y gestionar en Productos'} <ChevronRight className="h-3.5 w-3.5" />
                 </button>
               )}
             </>

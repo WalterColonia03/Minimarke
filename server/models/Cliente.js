@@ -12,12 +12,28 @@ const Cliente = sequelize.define('Cliente', {
     allowNull: false,
   },
   dni: {
-    type: DataTypes.STRING(8),
+    type: DataTypes.STRING(20),
     unique: true,
     allowNull: true,
+  },
+  tipo_documento: {
+    type: DataTypes.STRING(20),
+    allowNull: false,
+    defaultValue: 'DNI',
     validate: {
-      is: { args: /^\d{8}$/, msg: 'El DNI debe tener 8 dígitos numéricos' },
+      isIn: {
+        args: [['DNI', 'RUC', 'CE', 'Pasaporte']],
+        msg: 'El tipo de documento debe ser DNI, RUC, CE o Pasaporte',
+      },
     },
+  },
+  apellidos: {
+    type: DataTypes.STRING(150),
+    allowNull: true,
+  },
+  nombres: {
+    type: DataTypes.STRING(150),
+    allowNull: true,
   },
   email: {
     type: DataTypes.STRING,

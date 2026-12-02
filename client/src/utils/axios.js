@@ -72,6 +72,13 @@ export const manejarErrorRespuesta = (
       storage?.removeItem('token');
       storage?.removeItem('usuario');
 
+      if (win?.location) {
+        // Marca la recarga saliente antes de disparar SESSION_EXPIRED_EVENT para que
+        // un montaje transitorio de LoginPage en el documento viejo no borre
+        // `auth_logout_mensaje` antes de que `location.replace('/login')` complete.
+        win.__minimarketRedirecting401 = true;
+      }
+
       if (win && typeof win.dispatchEvent === 'function') {
         try {
           const evento =

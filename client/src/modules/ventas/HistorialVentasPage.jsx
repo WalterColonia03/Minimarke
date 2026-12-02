@@ -1,7 +1,9 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Search, X, ChevronLeft, ChevronRight, Eye, FileText, CheckCircle, XCircle, Banknote, Smartphone, Loader2, Ban } from 'lucide-react';
+import {
+  Search, X, ChevronLeft, ChevronRight, Eye, FileText, CheckCircle, XCircle,
+  Banknote, Smartphone, Loader2, Ban, ShieldCheck, ArrowRightLeft,
+} from 'lucide-react';
 import api from '../../utils/axios';
-import Breadcrumb from '../../components/Breadcrumb';
 import Toast from '../../components/Toast';
 import useToast from '../../hooks/useToast';
 import { useAuth } from '../../context/AuthContext';
@@ -10,16 +12,97 @@ import { useStockSync } from '../../context/StockSyncContext';
 import { useConfiguracion } from '../../hooks/useConfiguracion';
 import { generarComprobantePDF, construirNumeroComprobante } from '../../utils/comprobante';
 
-// Mismo catálogo que MOTIVOS_PERDIDA_DEVOLUCION en venta.controller.js (y
-// MOTIVOS_BAJA en inventario.controller.js) — sin config compartida
-// cliente/servidor en este proyecto.
 const MOTIVOS_PERDIDA = ['Vencido', 'Dañado', 'Robo o faltante', 'Consumo interno', 'Error de registro', 'Otro'];
+
+const OPCIONES_DEVOLUCION_YAPE = [
+  {
+    value: 'Efectivo',
+    label: 'Devolución en Efectivo (baja gaveta)',
+    descripcion: 'Se entrega efectivo físico de la gaveta al cliente. El abono queda devuelto y no puede reutilizarse.',
+  },
+  {
+    value: 'Extorno_Yape',
+    label: 'Extorno digital Yape/IziPay (conserva gaveta)',
+    descripcion: 'Se revierte digitalmente en Yape/IziPay sin sacar efectivo de la gaveta. El abono queda devuelto y no puede reutilizarse.',
+  },
+  {
+    value: 'Reutilizar_Abono',
+    label: 'Corregir venta sin devolución (abono sigue vigente)',
+    descripcion: 'Se anula esta venta errónea sin devolver dinero; la referencia queda vigente para vincularse a la venta de reemplazo.',
+  },
+];
+
+function BadgesAbonoYape({ venta }) {
+  const badges = [];
+
+  if (venta.venta_reemplazada_id || venta.ventaReemplazada) {
+    const idOrig = venta.ventaReemplazada?.id ?? venta.venta_reemplazada_id;
+    badges.push(
+      <span
+        key="reemplaza"
+        className="inline-flex items-center gap-1 rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-medium text-indigo-700"
+      >
+        <ArrowRightLeft className="h-3 w-3" />
+        Reemplaza a Venta #{idOrig}
+      </span>
+    );
+  }
+
+  if (venta.estado === 'Anulada' && venta.metodo_pago === 'Yape') {
+    if (venta.estado_abono_yape === 'devuelto' && venta.metodo_devolucion === 'Efectivo') {
+      badges.push(
+        <span key="dev-efec" className="inline-flex items-center rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-medium text-rose-700">
+          Abono devuelto · Efectivo
+        </span>
+      );
+    } else if (venta.estado_abono_yape === 'devuelto' && venta.metodo_devolucion === 'Extorno_Yape') {
+      badges.push(
+        <span key="dev-yape" className="inline-flex items-center rounded-full bg-orange-100 px-2 py-0.5 text-[11px] font-medium text-orange-700">
+          Abono devuelto · Extorno Yape
+        </span>
+      );
+    } else if (venta.estado_abono_yape === 'vigente') {
+      badges.push(
+        <span key="vigente" className="inline-flex items-center rounded-full bg-sky-100 px-2 py-0.5 text-[11px] font-medium text-sky-700">
+          Abono vigente (reutilizable)
+        </span>
+      );
+    } else if (venta.estado_abono_yape === 'reutilizado') {
+      const idReemp = venta.ventaReemplazo?.id;
+      badges.push(
+        <span key="reutilizado" className="inline-flex items-center gap-1 rounded-full bg-purple-100 px-2 py-0.5 text-[11px] font-medium text-purple-700">
+          <ArrowRightLeft className="h-3 w-3" />
+          {idReemp ? `Reemplazado por Venta #${idReemp}` : 'Abono reutilizado'}
+        </span>
+      );
+    }
+  }
+
+  if (badges.length === 0) return null;
+  return <div className="mt-1 flex flex-wrap justify-center gap-1">{badges}</div>;
+}
 
 export default function HistorialVentasPage() {
   const { usuario } = useAuth();
   const { notificarCambioStock } = useStockSync();
-  const { empresa, igv } = useConfiguracion();
+
+  const cfgHook = useConfiguracion();
+  const usaNuevoHookCfg = Boolean(cfgHook && Object.prototype.hasOwnProperty.call(cfgHook, 'config'));
+  const configData = usaNuevoHookCfg ? cfgHook.config : null;
+  const empresa = configData
+    ? {
+        nombre: configData.nombre_empresa,
+        ruc: configData.ruc,
+        direccion: configData.direccion,
+        telefono: configData.telefono,
+        serieBoleta: configData.serie_boleta || 'B001',
+        serieFactura: configData.serie_factura || 'F001',
+      }
+    : (usaNuevoHookCfg ? null : cfgHook?.empresa || null);
+  const igv = configData?.igv != null ? Number(configData.igv) / 100 : (cfgHook?.igv ?? 0.18);
+
   const puedeAnular = rolSatisface(usuario?.rol, ['Administrador', 'Gerente']);
+  const puedeConciliarYape = rolSatisface(usuario?.rol, ['Administrador', 'Gerente']);
   const { toast, mostrarExito, mostrarError, cerrar } = useToast();
 
   const [ventas, setVentas] = useState([]);
@@ -33,16 +116,17 @@ export default function HistorialVentasPage() {
   const [paginaActual, setPaginaActual] = useState(1);
   const [detalleVenta, setDetalleVenta] = useState(null);
   const [descargandoComprobante, setDescargandoComprobante] = useState(false);
+  const [conciliandoId, setConciliandoId] = useState(null);
   const [ventaAAnular, setVentaAAnular] = useState(null);
   const [motivoAnular, setMotivoAnular] = useState('');
+  const [metodoDevolucionYape, setMetodoDevolucionYape] = useState('');
   const [anulando, setAnulando] = useState(false);
   const anulandoRef = useRef(false);
-  // Por cada línea de la venta: si vuelve a stock vendible o no (y, si no,
-  // con qué motivo) — clave = id de la línea (DetalleVenta).
   const [decisionesRepo, setDecisionesRepo] = useState({});
 
   const abrirModalAnular = (venta) => {
     setVentaAAnular(venta);
+    setMetodoDevolucionYape('');
     const iniciales = {};
     for (const detalle of venta.detalles || []) {
       iniciales[detalle.id] = { reponer: true, motivo: '', detalle: '' };
@@ -53,6 +137,7 @@ export default function HistorialVentasPage() {
   const cerrarModalAnular = () => {
     setVentaAAnular(null);
     setMotivoAnular('');
+    setMetodoDevolucionYape('');
     setDecisionesRepo({});
   };
 
@@ -110,6 +195,23 @@ export default function HistorialVentasPage() {
     }
   };
 
+  const conciliarYape = async (venta) => {
+    if (conciliandoId) return;
+    setConciliandoId(venta.id);
+    try {
+      const { data } = await api.patch(`/ventas/${venta.id}/verificar-yape`);
+      setVentas((prev) => prev.map((item) => (item.id === data.id ? data : item)));
+      if (detalleVenta?.id === data.id) {
+        setDetalleVenta(data);
+      }
+      mostrarExito(`Pago Yape de la venta #${String(data.id).padStart(6, '0')} conciliado correctamente.`);
+    } catch (err) {
+      mostrarError(err.response?.data?.mensaje || 'No se pudo conciliar el pago Yape');
+    } finally {
+      setConciliandoId(null);
+    }
+  };
+
   const descargarComprobante = async () => {
     if (!detalleVenta) return;
     setDescargandoComprobante(true);
@@ -128,10 +230,14 @@ export default function HistorialVentasPage() {
       mostrarError('Debes indicar un motivo de anulación');
       return;
     }
+    if (ventaAAnular.metodo_pago === 'Yape' && !metodoDevolucionYape) {
+      mostrarError('Debes seleccionar cómo se gestionará el abono Yape');
+      return;
+    }
     for (const detalle of ventaAAnular.detalles || []) {
       const decision = decisionesRepo[detalle.id];
       if (!decision.reponer && !decision.motivo) {
-        mostrarError(`Indica el motivo por el que "${detalle.producto?.nombre}" no vuelve a stock`);
+        mostrarError(`Indica el motivo por el que "${detalle.producto_nombre_snapshot || detalle.producto?.nombre}" no vuelve a stock`);
         return;
       }
     }
@@ -150,6 +256,7 @@ export default function HistorialVentasPage() {
       await api.patch(`/ventas/${ventaAAnular.id}/anular`, {
         motivo: motivoAnular.trim(),
         detalles: detallesPayload,
+        metodo_devolucion: ventaAAnular.metodo_pago === 'Yape' ? metodoDevolucionYape : 'Efectivo',
       });
       mostrarExito(`Venta #${String(ventaAAnular.id).padStart(6, '0')} anulada`);
       cerrarModalAnular();
@@ -259,7 +366,7 @@ export default function HistorialVentasPage() {
                     <th className="px-4 py-3 text-left font-semibold text-gray-600">Cajero</th>
                     <th className="px-4 py-3 text-left font-semibold text-gray-600">Método</th>
                     <th className="px-4 py-3 text-right font-semibold text-gray-600">Monto</th>
-                    <th className="px-4 py-3 text-center font-semibold text-gray-600">Yape Verif.</th>
+                    <th className="px-4 py-3 text-center font-semibold text-gray-600">Conciliación Yape</th>
                     <th className="px-4 py-3 text-center font-semibold text-gray-600">Estado</th>
                     <th className="px-4 py-3 text-center font-semibold text-gray-600">Acción</th>
                   </tr>
@@ -267,7 +374,12 @@ export default function HistorialVentasPage() {
                 <tbody>
                   {ventas.map((v) => (
                     <tr key={v.id} className="border-b border-gray-50 transition-colors hover:bg-gray-50">
-                      <td className="px-4 py-3 font-medium text-gray-800">#{String(v.id).padStart(6, '0')}</td>
+                      <td className="px-4 py-3 font-medium text-gray-800">
+                        <div>#{String(v.id).padStart(6, '0')}</div>
+                        {v.referencia_pago && (
+                          <div className="text-[11px] font-mono text-gray-400">Ref. {v.referencia_pago}</div>
+                        )}
+                      </td>
                       <td className="px-4 py-3 text-gray-600">
                         <div>{new Date(v.createdAt).toLocaleDateString('es-PE')}</div>
                         <div className="text-xs text-gray-400">{new Date(v.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</div>
@@ -283,20 +395,33 @@ export default function HistorialVentasPage() {
                           {v.metodo_pago}
                         </span>
                       </td>
-                      <td className={`px-4 py-3 text-right font-medium ${v.estado === 'Anulada' ? 'text-gray-400 line-through' : 'text-gray-800'}`}>S/. {Number(v.monto_total).toFixed(2)}</td>
+                      <td className={`px-4 py-3 text-right font-medium ${v.estado === 'Anulada' ? 'text-gray-400 line-through' : 'text-gray-800'}`}>
+                        S/ {Number(v.monto_total).toFixed(2)}
+                      </td>
                       <td className="px-4 py-3 text-center">
                         {v.metodo_pago === 'Yape' ? (
-                          v.yape_verificado ? (
-                            <span className="inline-flex items-center gap-1 text-xs text-emerald-600" title={v.yape_verificado_en ? `Verificado: ${new Date(v.yape_verificado_en).toLocaleString('es-PE')}` : ''}>
-                              <CheckCircle className="h-3.5 w-3.5" />
-                              Sí
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 text-xs text-amber-600">
-                              <XCircle className="h-3.5 w-3.5" />
-                              Pendiente
-                            </span>
-                          )
+                          <div className="flex flex-col items-center">
+                            {v.yape_verificado ? (
+                              <span
+                                className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-medium text-emerald-700"
+                                title={
+                                  [
+                                    v.verificadorYape?.nombre ? `Por ${v.verificadorYape.nombre}` : '',
+                                    v.yape_verificado_en ? new Date(v.yape_verificado_en).toLocaleString('es-PE') : '',
+                                  ].filter(Boolean).join(' · ')
+                                }
+                              >
+                                <CheckCircle className="h-3.5 w-3.5" />
+                                Conciliado
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800">
+                                <XCircle className="h-3.5 w-3.5" />
+                                Pendiente de verificar
+                              </span>
+                            )}
+                            <BadgesAbonoYape venta={v} />
+                          </div>
                         ) : (
                           <span className="text-xs text-gray-400">—</span>
                         )}
@@ -317,18 +442,28 @@ export default function HistorialVentasPage() {
                         )}
                       </td>
                       <td className="px-4 py-3 text-center">
-                        <div className="flex items-center justify-center gap-1">
+                        <div className="flex flex-wrap items-center justify-center gap-1">
                           <button
                             onClick={() => verDetalle(v.id)}
-                            className="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium text-indigo-600 transition-colors hover:bg-indigo-50"
+                            className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-indigo-600 transition-colors hover:bg-indigo-50"
                           >
                             <Eye className="h-3.5 w-3.5" />
                             Detalle
                           </button>
+                          {puedeConciliarYape && v.metodo_pago === 'Yape' && v.estado === 'Completada' && !v.yape_verificado && (
+                            <button
+                              onClick={() => conciliarYape(v)}
+                              disabled={conciliandoId === v.id}
+                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-emerald-700 disabled:opacity-50"
+                            >
+                              {conciliandoId === v.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
+                              Conciliar Yape
+                            </button>
+                          )}
                           {puedeAnular && v.estado !== 'Anulada' && (
                             <button
                               onClick={() => abrirModalAnular(v)}
-                              className="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium text-red-600 transition-colors hover:bg-red-50"
+                              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-red-600 transition-colors hover:bg-red-50"
                             >
                               <Ban className="h-3.5 w-3.5" />
                               Anular
@@ -373,13 +508,13 @@ export default function HistorialVentasPage() {
 
       {/* Modal detalle */}
       {detalleVenta && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={() => setDetalleVenta(null)}>
-          <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => setDetalleVenta(null)}>
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
             <div className="mb-4 flex items-center justify-between">
               <div>
                 <h2 className="text-lg font-bold text-gray-800">Venta #{String(detalleVenta.id).padStart(6, '0')}</h2>
                 <p className="text-xs text-gray-400">
-                  {detalleVenta.tipo_comprobante === 'Factura' ? 'Factura' : 'Boleta'} {construirNumeroComprobante(detalleVenta, empresa)}
+                  {detalleVenta.tipo_comprobante === 'Factura' ? 'Factura Interna' : 'Boleta Interna'} {construirNumeroComprobante(detalleVenta, empresa)}
                 </p>
               </div>
               <button onClick={() => setDetalleVenta(null)} className="rounded-lg p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600">
@@ -396,12 +531,54 @@ export default function HistorialVentasPage() {
                     Por {detalleVenta.anulado_por?.nombre || '-'}
                     {detalleVenta.anulado_en ? ` el ${new Date(detalleVenta.anulado_en).toLocaleString('es-PE')}` : ''}
                   </p>
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    <BadgesAbonoYape venta={detalleVenta} />
+                  </div>
                 </div>
               )}
+
+              {(detalleVenta.venta_reemplazada_id || detalleVenta.ventaReemplazada) && detalleVenta.estado !== 'Anulada' && (
+                <div className="rounded-lg bg-indigo-50 p-3 text-xs text-indigo-800">
+                  <ArrowRightLeft className="mr-1 inline h-3.5 w-3.5" />
+                  Esta venta reutilizó el abono vigente de la{' '}
+                  <strong>Venta #{detalleVenta.ventaReemplazada?.id ?? detalleVenta.venta_reemplazada_id}</strong>.
+                </div>
+              )}
+
+              {(detalleVenta.emisor_nombre_snapshot || empresa?.nombre) && (
+                <div className="rounded-lg border border-indigo-100 bg-indigo-50/40 p-3 text-xs text-gray-700">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-indigo-700">
+                    Emisor histórico del comprobante
+                  </p>
+                  <p className="mt-1 font-semibold text-gray-800">
+                    {detalleVenta.emisor_nombre_snapshot || empresa?.nombre}
+                  </p>
+                  <div className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 text-gray-600">
+                    {(detalleVenta.emisor_ruc_snapshot || empresa?.ruc) && (
+                      <span>RUC: {detalleVenta.emisor_ruc_snapshot || empresa?.ruc}</span>
+                    )}
+                    <span>
+                      IGV:{' '}
+                      {detalleVenta.igv_porcentaje_snapshot != null
+                        ? `${detalleVenta.igv_porcentaje_snapshot}%`
+                        : `${Math.round(igv * 100)}%`}
+                    </span>
+                  </div>
+                  {(detalleVenta.emisor_direccion_snapshot || empresa?.direccion) && (
+                    <p className="mt-0.5 text-gray-500">
+                      {detalleVenta.emisor_direccion_snapshot || empresa?.direccion}
+                    </p>
+                  )}
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-3 rounded-lg bg-gray-50 p-3">
                 <div>
                   <span className="text-xs text-gray-500">Fecha</span>
-                  <p className="font-medium">{new Date(detalleVenta.createdAt).toLocaleDateString('es-PE')} {new Date(detalleVenta.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</p>
+                  <p className="font-medium">
+                    {new Date(detalleVenta.createdAt).toLocaleDateString('es-PE')}{' '}
+                    {new Date(detalleVenta.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}
+                  </p>
                 </div>
                 <div>
                   <span className="text-xs text-gray-500">Cajero</span>
@@ -413,47 +590,73 @@ export default function HistorialVentasPage() {
                 </div>
                 <div>
                   <span className="text-xs text-gray-500">Monto total</span>
-                  <p className="font-bold text-gray-800">S/. {Number(detalleVenta.monto_total).toFixed(2)}</p>
+                  <p className="font-bold text-gray-800">S/ {Number(detalleVenta.monto_total).toFixed(2)}</p>
                 </div>
+
+                {/* Datos de adquirente / cliente */}
+                {(detalleVenta.cliente_ruc || detalleVenta.cliente_doc || detalleVenta.cliente_dni) && (
+                  <div className="col-span-2 border-t border-gray-200 pt-2">
+                    <span className="text-xs text-gray-500">
+                      {detalleVenta.tipo_comprobante === 'Factura' ? 'Cliente (Factura)' : 'Adquirente (Art. 8.3.10)'}
+                    </span>
+                    <p className="font-medium">
+                      {detalleVenta.cliente_tipo_doc || (detalleVenta.cliente_ruc ? 'RUC' : 'DNI')}:{' '}
+                      {detalleVenta.cliente_ruc || detalleVenta.cliente_doc || detalleVenta.cliente_dni}
+                    </p>
+                    {detalleVenta.cliente_razon_social && (
+                      <p className="text-xs text-gray-600">{detalleVenta.cliente_razon_social}</p>
+                    )}
+                    {(detalleVenta.cliente_nombres || detalleVenta.cliente_apellidos) && (
+                      <p className="text-xs text-gray-600">
+                        {[detalleVenta.cliente_nombres, detalleVenta.cliente_apellidos].filter(Boolean).join(' ')}
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 {detalleVenta.metodo_pago === 'Yape' && (
                   <>
                     <div>
                       <span className="text-xs text-gray-500">Monto Yape</span>
-                      <p className="font-medium">S/. {Number(detalleVenta.monto_yape || detalleVenta.monto_total).toFixed(2)}</p>
+                      <p className="font-medium">S/ {Number(detalleVenta.monto_yape || detalleVenta.monto_total).toFixed(2)}</p>
                     </div>
                     <div>
-                      <span className="text-xs text-gray-500">Verificado</span>
+                      <span className="text-xs text-gray-500">Conciliación</span>
                       <p className="flex items-center gap-1 font-medium">
                         {detalleVenta.yape_verificado ? (
-                          <><CheckCircle className="h-3.5 w-3.5 text-emerald-500" /> Sí</>
+                          <><CheckCircle className="h-3.5 w-3.5 text-emerald-500" /> Conciliado</>
                         ) : (
-                          <><XCircle className="h-3.5 w-3.5 text-amber-500" /> Pendiente</>
+                          <><XCircle className="h-3.5 w-3.5 text-amber-500" /> Pendiente de verificar</>
                         )}
                       </p>
                     </div>
-                    {detalleVenta.yape_verificado_en && (
+                    {detalleVenta.yape_verificado && (detalleVenta.verificadorYape || detalleVenta.yape_verificado_en) && (
                       <div className="col-span-2">
-                        <span className="text-xs text-gray-500">Verificado el</span>
-                        <p className="font-medium">{new Date(detalleVenta.yape_verificado_en).toLocaleString('es-PE')}</p>
+                        <span className="text-xs text-gray-500">Conciliado por</span>
+                        <p className="font-medium">
+                          {detalleVenta.verificadorYape?.nombre || 'Supervisor'}
+                          {detalleVenta.yape_verificado_en ? ` · ${new Date(detalleVenta.yape_verificado_en).toLocaleString('es-PE')}` : ''}
+                        </p>
                       </div>
                     )}
                     {detalleVenta.referencia_pago && (
                       <div className="col-span-2">
                         <span className="text-xs text-gray-500">N° de autorización IziPay</span>
-                        <p className="font-medium">{detalleVenta.referencia_pago}</p>
+                        <p className="font-mono font-medium">{detalleVenta.referencia_pago}</p>
                       </div>
                     )}
                   </>
                 )}
+
                 {detalleVenta.metodo_pago === 'Efectivo' && (
                   <>
                     <div>
                       <span className="text-xs text-gray-500">Recibido</span>
-                      <p className="font-medium">S/. {Number(detalleVenta.monto_recibido || 0).toFixed(2)}</p>
+                      <p className="font-medium">S/ {Number(detalleVenta.monto_recibido || 0).toFixed(2)}</p>
                     </div>
                     <div>
                       <span className="text-xs text-gray-500">Vuelto</span>
-                      <p className="font-medium">S/. {Number(detalleVenta.vuelto || 0).toFixed(2)}</p>
+                      <p className="font-medium">S/ {Number(detalleVenta.vuelto || 0).toFixed(2)}</p>
                     </div>
                   </>
                 )}
@@ -464,30 +667,51 @@ export default function HistorialVentasPage() {
                 {(detalleVenta.detalles || []).map((d, i) => (
                   <div key={i} className="flex items-center justify-between py-2">
                     <div>
-                      <p className="font-medium text-gray-700">{d.producto?.nombre || 'Producto'}</p>
-                      <p className="text-xs text-gray-400">{d.producto?.marca || ''} x{d.cantidad}</p>
+                      <p className="font-medium text-gray-700">
+                        {d.producto_nombre_snapshot || d.producto?.nombre || 'Producto'}
+                      </p>
+                      <p className="text-xs text-gray-400">
+                        {d.producto_marca_snapshot || d.producto?.marca || ''} x{d.cantidad}
+                      </p>
                     </div>
-                    <span className="font-medium text-gray-800">S/. {Number(d.subtotal).toFixed(2)}</span>
+                    <span className="font-medium text-gray-800">S/ {Number(d.subtotal).toFixed(2)}</span>
                   </div>
                 ))}
               </div>
 
-              {detalleVenta.estado !== 'Anulada' && (
-                <button
-                  onClick={descargarComprobante}
-                  disabled={descargandoComprobante}
-                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-600 disabled:opacity-60"
-                >
-                  {descargandoComprobante ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
-                  {detalleVenta.tipo_comprobante === 'Factura' ? 'Descargar Factura PDF' : 'Descargar Boleta PDF'}
-                </button>
-              )}
+              <p className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-center text-xs font-medium text-gray-600">
+                Comprobante interno de venta — Sin validez tributaria SUNAT
+              </p>
+
+              <div className="flex flex-col gap-2">
+                {puedeConciliarYape && detalleVenta.metodo_pago === 'Yape' && detalleVenta.estado === 'Completada' && !detalleVenta.yape_verificado && (
+                  <button
+                    onClick={() => conciliarYape(detalleVenta)}
+                    disabled={conciliandoId === detalleVenta.id}
+                    className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60"
+                  >
+                    {conciliandoId === detalleVenta.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
+                    Conciliar Yape
+                  </button>
+                )}
+
+                {detalleVenta.estado !== 'Anulada' && (
+                  <button
+                    onClick={descargarComprobante}
+                    disabled={descargandoComprobante}
+                    className="flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 py-2 text-sm font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-60"
+                  >
+                    {descargandoComprobante ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
+                    {detalleVenta.tipo_comprobante === 'Factura' ? 'Descargar Factura Interna PDF' : 'Descargar Boleta Interna PDF'}
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* Modal anular venta / devolución */}
+      {/* Modal anular venta / devolución (DEC-VEN-03) */}
       {ventaAAnular && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
@@ -498,11 +722,45 @@ export default function HistorialVentasPage() {
               Anular venta #{String(ventaAAnular.id).padStart(6, '0')}
             </h2>
             <p className="mb-4 text-sm text-gray-500">
-              Se ajustará el monto en la caja del turno abierto. Para cada producto, indica si vuelve a stock
-              vendible o no. Esta acción no se puede deshacer.
+              Monto: <strong>S/ {Number(ventaAAnular.monto_total).toFixed(2)}</strong> ({ventaAAnular.metodo_pago}).
+              Se ajustará el turno abierto. Esta acción no se puede deshacer.
             </p>
 
-            <label className="mb-1 block text-xs font-medium text-gray-500">Motivo de anulación</label>
+            {/* Selector explícito de 3 opciones para ventas Yape (DEC-VEN-03) */}
+            {ventaAAnular.metodo_pago === 'Yape' && (
+              <div className="mb-4 space-y-2">
+                <label className="block text-xs font-semibold uppercase tracking-wide text-gray-600">
+                  Gestión del abono Yape/IziPay <span className="text-red-500">*</span>
+                </label>
+                {OPCIONES_DEVOLUCION_YAPE.map((op) => (
+                  <label
+                    key={op.value}
+                    className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 transition-colors ${
+                      metodoDevolucionYape === op.value
+                        ? 'border-indigo-500 bg-indigo-50/60'
+                        : 'border-gray-200 hover:bg-gray-50'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="metodo_devolucion_yape"
+                      value={op.value}
+                      checked={metodoDevolucionYape === op.value}
+                      onChange={(e) => setMetodoDevolucionYape(e.target.value)}
+                      className="mt-0.5 h-4 w-4 text-indigo-600 focus:ring-indigo-400"
+                    />
+                    <div>
+                      <p className="text-sm font-medium text-gray-800">{op.label}</p>
+                      <p className="text-xs text-gray-500">{op.descripcion}</p>
+                    </div>
+                  </label>
+                ))}
+              </div>
+            )}
+
+            <label className="mb-1 block text-xs font-medium text-gray-500">
+              Motivo de anulación <span className="text-red-500">*</span>
+            </label>
             <textarea
               value={motivoAnular}
               onChange={(e) => setMotivoAnular(e.target.value)}
@@ -520,7 +778,8 @@ export default function HistorialVentasPage() {
                   <div key={detalle.id} className="rounded-lg border border-gray-200 p-3">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm text-gray-700">
-                        {detalle.producto?.nombre} <span className="text-gray-400">x{detalle.cantidad}</span>
+                        {detalle.producto_nombre_snapshot || detalle.producto?.nombre}{' '}
+                        <span className="text-gray-400">x{detalle.cantidad}</span>
                       </span>
                       <label className="flex shrink-0 items-center gap-1.5 text-xs text-gray-600">
                         <input

@@ -1,9 +1,12 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import {
-  DollarSign, Clock, TrendingUp, TrendingDown, Plus, X, CheckCircle, AlertCircle, Loader
+  DollarSign, Clock, Plus, X, CheckCircle, AlertCircle, Loader, RefreshCw, ArrowDownCircle, ArrowUpCircle,
 } from 'lucide-react';
 import api from '../../utils/axios';
-import { propsMonto } from '../../utils/format';
+import { useAuth } from '../../context/AuthContext';
+import { useConfiguracion } from '../../hooks/useConfiguracion';
+import { rolSatisface } from '../../utils/roles';
+import { propsMonto, aCentavos, desdeCentavos } from '../../utils/format';
 import { calcularMontosCaja } from '../../utils/caja';
 
 const fmt = (n) =>
@@ -18,24 +21,39 @@ const TIPO_COLOR = {
 };
 
 const ES_NEGATIVO = (tipo) => tipo === 'Egreso' || tipo === 'Anulacion';
-
-// Debe coincidir con MONTO_MINIMO_APERTURA_CAJA en
-// server/controllers/caja.controller.js (no hay config compartida
-// cliente/servidor en este proyecto) — esto solo evita el viaje de red
-// para el caso obvio; el backend es quien realmente lo exige.
-const MONTO_MINIMO_APERTURA_CAJA = 500;
+const MONTO_MAXIMO_MOVIMIENTO = 5000;
 
 export default function CajaPage() {
-  const [turno, setTurno]         = useState(undefined); // undefined = cargando, null = sin turno
-  const [cargando, setCargando]   = useState(true);
-  const [error, setError]         = useState('');
+  const { usuario } = useAuth();
+  const cfgHook = useConfiguracion();
+  const configData = cfgHook && Object.prototype.hasOwnProperty.call(cfgHook, 'config') ? cfgHook.config : null;
+  const montoMinimoApertura =
+    configData?.monto_minimo_apertura != null && Number.isFinite(Number(configData.monto_minimo_apertura))
+      ? Number(configData.monto_minimo_apertura)
+      : 100;
+
+  const puedeRegistrarEgreso = rolSatisface(usuario?.rol, ['Administrador']);
+
+  // Máquina de 4 estados (DEC-CAJ-02): 'cargando' | 'error_consulta' | 'sin_turno' | 'abierto'
+  const [estadoTurno, setEstadoTurno] = useState('cargando');
+  const [turno, setTurno]             = useState(null);
+  const [turnoCerrado, setTurnoCerrado] = useState(null);
+  const [errorConsulta, setErrorConsulta] = useState('');
+  const [error, setError]             = useState('');
+  const [exito, setExito]             = useState('');
 
   // Modales
-  const [modalAbrir, setModalAbrir]   = useState(false);
-  const [modalCerrar, setModalCerrar] = useState(false);
+  const [modalAbrir, setModalAbrir]           = useState(false);
+  const [modalCerrar, setModalCerrar]         = useState(false);
+  const [modalMovimiento, setModalMovimiento] = useState(false);
 
   // Formulario apertura
   const [montoApertura, setMontoApertura] = useState('');
+
+  // Formulario movimiento manual (Ingreso / Egreso)
+  const [tipoMovimiento, setTipoMovimiento] = useState('Ingreso');
+  const [montoMovimiento, setMontoMovimiento] = useState('');
+  const [descripcionMovimiento, setDescripcionMovimiento] = useState('');
 
   // Formulario cierre
   const [contadoEfectivo, setContadoEfectivo] = useState('');
@@ -45,35 +63,54 @@ export default function CajaPage() {
   const [enviando, setEnviando] = useState(false);
   const enviandoAbrirRef = useRef(false);
   const enviandoCerrarRef = useRef(false);
+  const enviandoMovRef = useRef(false);
 
   const cargarTurno = useCallback(async () => {
+    setEstadoTurno('cargando');
+    setErrorConsulta('');
     try {
       const { data } = await api.get('/caja/activo');
-      setTurno(data);
-    } catch {
-      setError('No se pudo cargar el turno activo.');
-    } finally {
-      setCargando(false);
+      if (data && data.estado === 'Abierto') {
+        setTurno(data);
+        setTurnoCerrado(null);
+        setEstadoTurno('abierto');
+      } else {
+        setTurno(null);
+        setEstadoTurno('sin_turno');
+      }
+    } catch (err) {
+      setTurno(null);
+      setErrorConsulta(
+        err.response?.data?.mensaje ||
+          'No se pudo verificar el estado de tu turno de caja. Reintenta para continuar.'
+      );
+      setEstadoTurno('error_consulta');
     }
   }, []);
 
   useEffect(() => { cargarTurno(); }, [cargarTurno]);
 
-  // ─── Abrir turno ────────────────────────────────────────────────────────────
+  // ─── Abrir turno (DEC-CAJ-01) ───────────────────────────────────────────────
   const handleAbrir = async (e) => {
     e.preventDefault();
     if (enviandoAbrirRef.current) return;
     setError('');
-    const monto = parseFloat(montoApertura);
-    if (!Number.isFinite(monto) || monto < MONTO_MINIMO_APERTURA_CAJA) {
-      setError(`El monto mínimo de apertura es S/ ${MONTO_MINIMO_APERTURA_CAJA.toFixed(2)}.`);
+    setExito('');
+    const montoCentavos = aCentavos(montoApertura);
+    const minimoCentavos = aCentavos(montoMinimoApertura);
+    if (!montoApertura.trim() || !Number.isFinite(montoCentavos) || montoCentavos < minimoCentavos) {
+      setError(`El monto mínimo de apertura es S/ ${montoMinimoApertura.toFixed(2)}.`);
       return;
     }
     enviandoAbrirRef.current = true;
     setEnviando(true);
     try {
-      const { data } = await api.post('/caja/abrir', { monto_apertura: monto });
+      const { data } = await api.post('/caja/abrir', {
+        monto_apertura: desdeCentavos(montoCentavos),
+      });
       setTurno(data);
+      setTurnoCerrado(null);
+      setEstadoTurno('abierto');
       setModalAbrir(false);
       setMontoApertura('');
     } catch (err) {
@@ -84,11 +121,73 @@ export default function CajaPage() {
     }
   };
 
+  // ─── Registrar movimiento manual (DEC-CAJ-02) ───────────────────────────────
+  const abrirModalMovimiento = (tipoInicial = 'Ingreso') => {
+    setError('');
+    setExito('');
+    setTipoMovimiento(tipoInicial === 'Egreso' && puedeRegistrarEgreso ? 'Egreso' : 'Ingreso');
+    setMontoMovimiento('');
+    setDescripcionMovimiento('');
+    setModalMovimiento(true);
+  };
+
+  const handleRegistrarMovimiento = async (e) => {
+    e.preventDefault();
+    if (enviandoMovRef.current) return;
+    setError('');
+    setExito('');
+
+    const tipoFinal = tipoMovimiento === 'Egreso' && puedeRegistrarEgreso ? 'Egreso' : 'Ingreso';
+    const montoCentavos = aCentavos(montoMovimiento);
+    if (!montoMovimiento.trim() || !Number.isFinite(montoCentavos) || montoCentavos <= 0) {
+      setError('Ingresa un monto válido mayor a S/ 0.00.');
+      return;
+    }
+    if (montoCentavos > aCentavos(MONTO_MAXIMO_MOVIMIENTO)) {
+      setError(`El monto de un movimiento no puede superar S/ ${MONTO_MAXIMO_MOVIMIENTO.toFixed(2)}.`);
+      return;
+    }
+    if (!descripcionMovimiento.trim()) {
+      setError('La descripción o motivo del movimiento es obligatoria.');
+      return;
+    }
+    if (tipoFinal === 'Egreso') {
+      const totalesActuales = calcularMontosCaja(turno?.movimientos);
+      if (montoCentavos > aCentavos(totalesActuales.efectivo)) {
+        setError(
+          `Efectivo insuficiente en caja para este egreso. Disponible: S/ ${Number(totalesActuales.efectivo).toFixed(2)}.`
+        );
+        return;
+      }
+    }
+
+    enviandoMovRef.current = true;
+    setEnviando(true);
+    try {
+      await api.post('/caja/movimientos', {
+        tipo: tipoFinal,
+        monto: desdeCentavos(montoCentavos),
+        descripcion: descripcionMovimiento.trim(),
+      });
+      setModalMovimiento(false);
+      setMontoMovimiento('');
+      setDescripcionMovimiento('');
+      setExito(`${tipoFinal} de S/ ${desdeCentavos(montoCentavos).toFixed(2)} registrado correctamente.`);
+      await cargarTurno();
+    } catch (err) {
+      setError(err.response?.data?.mensaje || 'Error al registrar el movimiento');
+    } finally {
+      enviandoMovRef.current = false;
+      setEnviando(false);
+    }
+  };
+
   // ─── Cerrar turno ───────────────────────────────────────────────────────────
   const handleCerrar = async (e) => {
     e.preventDefault();
     if (enviandoCerrarRef.current) return;
     setError('');
+    setExito('');
     const efectivoNum = parseFloat(contadoEfectivo);
     const yapeNum = parseFloat(contadoYape || '0');
     if (!Number.isFinite(efectivoNum) || efectivoNum < 0 || !Number.isFinite(yapeNum) || yapeNum < 0) {
@@ -103,7 +202,9 @@ export default function CajaPage() {
         monto_contado_yape:     yapeNum,
         observaciones,
       });
-      setTurno(data);
+      setTurno(null);
+      setTurnoCerrado(data);
+      setEstadoTurno('sin_turno');
       setModalCerrar(false);
       setContadoEfectivo('');
       setContadoYape('');
@@ -117,36 +218,90 @@ export default function CajaPage() {
   };
 
   // ─── Cálculos en tiempo real (turno abierto) ────────────────────────────────
-  const calcularTotales = () => calcularMontosCaja(turno?.movimientos);
+  const totales = estadoTurno === 'abierto' && turno ? calcularMontosCaja(turno.movimientos) : null;
 
-  if (cargando) {
+  if (estadoTurno === 'cargando') {
     return (
-      <div className="flex items-center justify-center h-64">
+      <div className="flex flex-col items-center justify-center gap-3 h-64 text-sm text-gray-500">
         <Loader className="h-8 w-8 animate-spin text-indigo-500" />
+        <span>Verificando estado de tu turno de caja...</span>
       </div>
     );
   }
-
-  const totales = turno?.estado === 'Abierto' ? calcularTotales() : null;
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
       {error && (
         <div className="flex items-center gap-2 rounded-lg bg-red-50 p-3 text-sm text-red-700">
           <AlertCircle className="h-4 w-4 shrink-0" />
-          {error}
-          <button onClick={() => setError('')} className="ml-auto"><X className="h-4 w-4" /></button>
+          <span>{error}</span>
+          <button onClick={() => setError('')} className="ml-auto" aria-label="Cerrar error">
+            <X className="h-4 w-4" />
+          </button>
         </div>
       )}
 
-      {/* ── Sin turno abierto ── */}
-      {!turno && (
+      {exito && (
+        <div className="flex items-center gap-2 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-700">
+          <CheckCircle className="h-4 w-4 shrink-0" />
+          <span>{exito}</span>
+          <button onClick={() => setExito('')} className="ml-auto" aria-label="Cerrar mensaje">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* ── Estado 2: Error al consultar turno activo (NUNCA confundir con sin turno) ── */}
+      {estadoTurno === 'error_consulta' && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-8 text-center">
+          <AlertCircle className="mx-auto h-10 w-10 text-amber-600" />
+          <h3 className="mt-3 text-lg font-semibold text-amber-900">
+            No se pudo verificar el estado de tu caja
+          </h3>
+          <p className="mt-1 text-sm text-amber-800">{errorConsulta}</p>
+          <button
+            type="button"
+            onClick={cargarTurno}
+            className="mt-5 inline-flex items-center gap-2 rounded-lg bg-amber-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-amber-700"
+          >
+            <RefreshCw className="h-4 w-4" />
+            Reintentar
+          </button>
+        </div>
+      )}
+
+      {/* ── Estado 3a: Turno recién cerrado (resumen post-cierre) ── */}
+      {estadoTurno === 'sin_turno' && turnoCerrado && (
+        <div className="rounded-xl bg-white p-6 shadow-sm border border-gray-100">
+          <div className="flex items-center gap-2 mb-4">
+            <CheckCircle className="h-5 w-5 text-green-600" />
+            <h3 className="font-semibold text-gray-800">Turno cerrado</h3>
+            {turnoCerrado.aprobador && (
+              <span className="ml-auto rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-medium text-green-700">
+                Aprobado por {turnoCerrado.aprobador.nombre}
+              </span>
+            )}
+          </div>
+          <ResumenCierre turno={turnoCerrado} />
+          <button
+            onClick={() => { setTurnoCerrado(null); }}
+            className="mt-4 inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
+          >
+            <Plus className="h-4 w-4" /> Abrir nuevo turno
+          </button>
+        </div>
+      )}
+
+      {/* ── Estado 3b: Sin turno abierto confirmado ── */}
+      {estadoTurno === 'sin_turno' && !turnoCerrado && (
         <div className="rounded-xl border-2 border-dashed border-gray-300 bg-white p-12 text-center">
           <DollarSign className="mx-auto h-12 w-12 text-gray-400" />
           <h3 className="mt-3 text-lg font-semibold text-gray-700">No tienes un turno abierto</h3>
-          <p className="mt-1 text-sm text-gray-500">Abre tu turno para comenzar a registrar ventas en caja.</p>
+          <p className="mt-1 text-sm text-gray-500">
+            Abre tu turno para comenzar a registrar ventas en caja (mínimo S/ {montoMinimoApertura.toFixed(2)}).
+          </p>
           <button
-            onClick={() => setModalAbrir(true)}
+            onClick={() => { setError(''); setModalAbrir(true); }}
             className="mt-6 inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-700"
           >
             <Plus className="h-4 w-4" /> Abrir turno
@@ -154,12 +309,12 @@ export default function CajaPage() {
         </div>
       )}
 
-      {/* ── Turno abierto ── */}
-      {turno?.estado === 'Abierto' && (
+      {/* ── Estado 4: Turno abierto ── */}
+      {estadoTurno === 'abierto' && turno && totales && (
         <>
           {/* Cabecera */}
           <div className="rounded-xl bg-white p-5 shadow-sm border border-gray-100">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="flex items-center gap-2">
                   <span className="h-2.5 w-2.5 rounded-full bg-green-500 animate-pulse" />
@@ -173,9 +328,28 @@ export default function CajaPage() {
                   Cajero: <span className="font-medium">{turno.cajero?.nombre}</span>
                 </p>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <button
-                  onClick={() => setModalCerrar(true)}
+                  type="button"
+                  onClick={() => abrirModalMovimiento('Ingreso')}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-700"
+                >
+                  <ArrowDownCircle className="h-4 w-4" />
+                  Ingreso
+                </button>
+                {puedeRegistrarEgreso && (
+                  <button
+                    type="button"
+                    onClick={() => abrirModalMovimiento('Egreso')}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-2 text-sm font-medium text-white hover:bg-amber-700"
+                  >
+                    <ArrowUpCircle className="h-4 w-4" />
+                    Egreso
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => { setError(''); setModalCerrar(true); }}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-2 text-sm font-medium text-white hover:bg-red-700"
                 >
                   <X className="h-4 w-4" /> Cerrar turno
@@ -185,7 +359,7 @@ export default function CajaPage() {
           </div>
 
           {/* Totales en tiempo real */}
-          <div className="grid grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div className="rounded-xl bg-white p-4 shadow-sm border border-gray-100">
               <p className="text-xs text-gray-500 font-medium uppercase">Apertura</p>
               <p className="mt-1 text-2xl font-bold text-gray-800">{fmt(turno.monto_apertura)}</p>
@@ -195,7 +369,7 @@ export default function CajaPage() {
               <p className="mt-1 text-2xl font-bold text-green-600">{fmt(totales.efectivo)}</p>
             </div>
             <div className="rounded-xl bg-white p-4 shadow-sm border border-gray-100">
-              <p className="text-xs text-gray-500 font-medium uppercase">Yape acumulado</p>
+              <p className="text-xs text-gray-500 font-medium uppercase">Total Yape/IziPay (turno)</p>
               <p className="mt-1 text-2xl font-bold text-purple-600">{fmt(totales.yape)}</p>
             </div>
           </div>
@@ -234,28 +408,6 @@ export default function CajaPage() {
         </>
       )}
 
-      {/* ── Turno cerrado (vista de resumen post-cierre) ── */}
-      {turno?.estado === 'Cerrado' && (
-        <div className="rounded-xl bg-white p-6 shadow-sm border border-gray-100">
-          <div className="flex items-center gap-2 mb-4">
-            <CheckCircle className="h-5 w-5 text-green-600" />
-            <h3 className="font-semibold text-gray-800">Turno cerrado</h3>
-            {turno.aprobador && (
-              <span className="ml-auto rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-medium text-green-700">
-                Aprobado por {turno.aprobador.nombre}
-              </span>
-            )}
-          </div>
-          <ResumenCierre turno={turno} />
-          <button
-            onClick={() => { setTurno(null); }}
-            className="mt-4 inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
-          >
-            <Plus className="h-4 w-4" /> Abrir nuevo turno
-          </button>
-        </div>
-      )}
-
       {/* ── Modal: Abrir turno ── */}
       {modalAbrir && (
         <Modal titulo="Abrir turno" onClose={() => setModalAbrir(false)}>
@@ -268,11 +420,11 @@ export default function CajaPage() {
                 {...propsMonto(montoApertura, setMontoApertura)}
                 required
                 className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                placeholder="Ej: 500.00"
+                placeholder={`Ej: ${montoMinimoApertura.toFixed(2)}`}
                 autoFocus
               />
               <p className="mt-1 text-xs text-gray-400">
-                Mínimo S/ {MONTO_MINIMO_APERTURA_CAJA.toFixed(2)}, para poder dar vueltos.
+                Mínimo S/ {montoMinimoApertura.toFixed(2)}, para poder dar vueltos.
               </p>
             </div>
             <div className="flex justify-end gap-2">
@@ -289,14 +441,116 @@ export default function CajaPage() {
         </Modal>
       )}
 
+      {/* ── Modal: Movimiento manual (Ingreso / Egreso — DEC-CAJ-02) ── */}
+      {modalMovimiento && (
+        <Modal
+          titulo={tipoMovimiento === 'Egreso' ? 'Registrar egreso de caja' : 'Registrar ingreso a caja'}
+          onClose={() => setModalMovimiento(false)}
+        >
+          <form onSubmit={handleRegistrarMovimiento} className="space-y-4">
+            {puedeRegistrarEgreso ? (
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">Tipo de movimiento</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setTipoMovimiento('Ingreso')}
+                    className={`rounded-lg border px-3 py-2 text-sm font-medium transition-colors ${
+                      tipoMovimiento === 'Ingreso'
+                        ? 'border-emerald-500 bg-emerald-50 text-emerald-700'
+                        : 'border-gray-200 text-gray-600 hover:bg-gray-50'
+                    }`}
+                  >
+                    Ingreso (refuerzo)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTipoMovimiento('Egreso')}
+                    className={`rounded-lg border px-3 py-2 text-sm font-medium transition-colors ${
+                      tipoMovimiento === 'Egreso'
+                        ? 'border-amber-500 bg-amber-50 text-amber-700'
+                        : 'border-gray-200 text-gray-600 hover:bg-gray-50'
+                    }`}
+                  >
+                    Egreso (retiro)
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-lg bg-emerald-50 p-3 text-xs text-emerald-800">
+                Registra un ingreso en efectivo (refuerzo para vueltos). Los egresos de caja requieren autorización de un Administrador o SuperAdmin.
+              </div>
+            )}
+
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">
+                Monto (S/) <span className="text-red-500">*</span>
+              </label>
+              <input
+                {...propsMonto(montoMovimiento, setMontoMovimiento)}
+                required
+                autoFocus
+                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                placeholder="Ej: 50.00"
+              />
+              {tipoMovimiento === 'Egreso' && totales && (
+                <p className="mt-1 text-xs text-gray-500">
+                  Efectivo disponible en gaveta: S/ {Number(totales.efectivo).toFixed(2)}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">
+                Motivo / descripción <span className="text-red-500">*</span>
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={255}
+                value={descripcionMovimiento}
+                onChange={(e) => setDescripcionMovimiento(e.target.value)}
+                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                placeholder={
+                  tipoMovimiento === 'Egreso'
+                    ? 'Ej: retiro a caja fuerte, pago de servicio menor'
+                    : 'Ej: refuerzo de sencillo para vueltos'
+                }
+              />
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setModalMovimiento(false)}
+                className="rounded-lg border border-gray-300 px-4 py-2 text-sm hover:bg-gray-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={enviando}
+                className={`rounded-lg px-4 py-2 text-sm font-medium text-white disabled:opacity-50 ${
+                  tipoMovimiento === 'Egreso'
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-emerald-600 hover:bg-emerald-700'
+                }`}
+              >
+                {enviando ? 'Guardando...' : `Registrar ${tipoMovimiento}`}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
       {/* ── Modal: Cerrar turno ── */}
       {modalCerrar && (
         <Modal titulo="Cerrar turno" onClose={() => setModalCerrar(false)}>
           <div className="mb-4 rounded-lg bg-yellow-50 p-3 text-sm text-yellow-800">
-            Cuenta el efectivo y Yape físico antes de continuar.
+            Cuenta el efectivo físico de la gaveta y verifica el total Yape/IziPay según comprobantes del turno antes de continuar.
           </div>
           <form onSubmit={handleCerrar} className="space-y-4">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Efectivo contado (S/)</label>
                 <input
@@ -307,7 +561,9 @@ export default function CajaPage() {
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Yape contado (S/)</label>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  Total Yape/IziPay según comprobantes del turno (S/)
+                </label>
                 <input
                   {...propsMonto(contadoYape, setContadoYape)}
                   className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
@@ -319,7 +575,7 @@ export default function CajaPage() {
               <label className="block text-sm font-medium text-gray-700 mb-1">Observaciones (opcional)</label>
               <textarea rows={2} value={observaciones} onChange={(e) => setObservaciones(e.target.value)}
                 className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                placeholder="Ej: faltaron 5 soles, billetes mojados, etc."
+                placeholder="Ej: faltaron S/ 5.00, billetes deteriorados, etc."
               />
             </div>
             <div className="flex justify-end gap-2">
@@ -367,7 +623,7 @@ function ResumenCierre({ turno }) {
       </thead>
       <tbody className="divide-y divide-gray-50">
         {fila('Efectivo', turno.monto_esperado_efectivo, turno.monto_contado_efectivo, turno.diferencia_efectivo)}
-        {fila('Yape',     turno.monto_esperado_yape,     turno.monto_contado_yape,     turno.diferencia_yape)}
+        {fila('Yape/IziPay', turno.monto_esperado_yape, turno.monto_contado_yape, turno.diferencia_yape)}
       </tbody>
     </table>
   );

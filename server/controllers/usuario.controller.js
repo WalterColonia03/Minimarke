@@ -112,6 +112,14 @@ const actualizar = async (req, res) => {
       }
     }
 
+    let rolNormalizado;
+    if (rol !== undefined) {
+      if (typeof rol !== 'string' || !rol.trim()) {
+        return res.status(400).json({ mensaje: `El rol debe ser uno de: ${ROLES_VALIDOS.join(', ')}` });
+      }
+      rolNormalizado = rol.trim();
+    }
+
     const resultado = await sequelize.transaction(async (t) => {
       const usuario = await Usuario.findByPk(req.params.id, { transaction: t, lock: t.LOCK.UPDATE });
       if (!usuario) {
@@ -135,8 +143,9 @@ const actualizar = async (req, res) => {
 
       // Si rol no cambia (ej. se reenvía 'SuperAdmin' sin querer tocarlo), no se
       // valida contra ROLES_VALIDOS para permitir editar nombre/email del SuperAdmin.
-      if (rol !== undefined && rol !== usuario.rol) {
-        if (!ROLES_VALIDOS.includes(rol)) {
+      const rolCambio = rolNormalizado !== undefined && rolNormalizado !== usuario.rol;
+      if (rolCambio) {
+        if (!ROLES_VALIDOS.includes(rolNormalizado)) {
           return { status: 400, body: { mensaje: `El rol debe ser uno de: ${ROLES_VALIDOS.join(', ')}` } };
         }
 
@@ -162,7 +171,15 @@ const actualizar = async (req, res) => {
       // Actualizar solo los campos que vienen en el body
       if (nombreNormalizado !== undefined) usuario.nombre = nombreNormalizado;
       if (email !== undefined) usuario.email = email;
-      if (rol !== undefined) usuario.rol = rol;
+      if (rolNormalizado !== undefined) usuario.rol = rolNormalizado;
+
+      // DEC-AUT-01: al cambiar el rol se revoca la sesión activa de inmediato para
+      // que el usuario vuelva a iniciar sesión con los permisos y menú del nuevo rol.
+      if (rolCambio) {
+        usuario.session_version = (usuario.session_version || 0) + 1;
+        usuario.sesion_activa = false;
+        usuario.motivo_sesion_cerrada = 'Cambio de rol por SuperAdmin';
+      }
 
       await usuario.save({ transaction: t });
 

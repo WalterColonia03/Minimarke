@@ -57,6 +57,21 @@ const Configuracion = sequelize.define('Configuracion', {
     allowNull: false,
     defaultValue: 0,
   },
+  monto_minimo_apertura: {
+    type: DataTypes.DECIMAL(10, 2),
+    allowNull: false,
+    defaultValue: 100.00,
+  },
+  emite_factura: {
+    type: DataTypes.BOOLEAN,
+    allowNull: false,
+    defaultValue: true,
+  },
+  regimen_tributario: {
+    type: DataTypes.STRING(40),
+    allowNull: false,
+    defaultValue: 'Régimen General',
+  },
 }, {
   tableName: 'configuracion',
   timestamps: false,

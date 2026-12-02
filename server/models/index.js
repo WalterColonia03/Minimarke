@@ -42,6 +42,13 @@ Cliente.hasMany(Venta,   { foreignKey: 'cliente_id', as: 'ventas' });
 // Venta → Usuario (quien anuló)
 Venta.belongsTo(Usuario, { foreignKey: 'anulado_por', as: 'anulador' });
 
+// Venta → Usuario (quien verificó/concilió Yape)
+Venta.belongsTo(Usuario, { foreignKey: 'yape_verificado_por', as: 'verificadorYape' });
+
+// Venta → Venta (trazabilidad de reemplazo de abono Yape reutilizado)
+Venta.belongsTo(Venta, { foreignKey: 'venta_reemplazada_id', as: 'ventaReemplazada' });
+Venta.hasOne(Venta,    { foreignKey: 'venta_reemplazada_id', as: 'ventaReemplazo' });
+
 // Venta → Turno (turno de caja bajo el cual se registró)
 Venta.belongsTo(Turno, { foreignKey: 'turno_id', as: 'turno' });
 Turno.hasMany(Venta,   { foreignKey: 'turno_id', as: 'ventas' });

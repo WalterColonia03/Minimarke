@@ -37,6 +37,14 @@ const DetalleVenta = sequelize.define('DetalleVenta', {
     type: DataTypes.DECIMAL(10, 2),
     allowNull: false,
   },
+  producto_nombre_snapshot: {
+    type: DataTypes.STRING(255),
+    allowNull: true,
+  },
+  producto_marca_snapshot: {
+    type: DataTypes.STRING(150),
+    allowNull: true,
+  },
 }, {
   tableName: 'detalle_ventas',
   timestamps: true,

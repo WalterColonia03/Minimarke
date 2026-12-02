@@ -1,8 +1,8 @@
 const { Op } = require('sequelize');
-const { sequelize, Turno, MovimientoCaja, Usuario } = require('../models');
+const { sequelize, Turno, MovimientoCaja, Configuracion } = require('../models');
 const { presentarTurno, presentarMovimiento } = require('../presenters/caja.presenter');
 const { inicioDiaPeru, finDiaPeruExclusivo } = require('../utils/fechas');
-const { calcularEsperados } = require('../services/caja.service');
+const { calcularResumenTurno, calcularEfectivoDisponibleCentavos } = require('../utils/caja');
 const {
   MAX_DECIMAL_10_2,
   aCentavos,
@@ -10,18 +10,24 @@ const {
   parsearMontoEstricto,
 } = require('../utils/dinero');
 
-// Mínimo exigido para abrir un turno de caja: debe alcanzar para dar vueltos
-// desde la primera venta del día. Mismo valor duplicado (a propósito, no hay
-// mecanismo de config compartida cliente/servidor en este proyecto) en
-// client/src/modules/caja/CajaPage.jsx — si se cambia acá, cambiar también ahí.
-const MONTO_MINIMO_APERTURA_CAJA = 500;
-const MONTO_MINIMO_APERTURA_CENTAVOS = aCentavos(MONTO_MINIMO_APERTURA_CAJA);
+// Respaldo por defecto (DEC-CAJ-01) cuando Configuracion.monto_minimo_apertura
+// aún no ha sido definido o es nulo: S/ 100.00 en centavos enteros exactos.
+const MONTO_MINIMO_APERTURA_DEFAULT = 100;
+const MONTO_MINIMO_APERTURA_DEFAULT_CENTAVOS = aCentavos(MONTO_MINIMO_APERTURA_DEFAULT);
 
-// Techo para movimientos manuales de caja chica (refuerzos/correcciones de un
-// turno) — duplicado a propósito en client/src/modules/caja/CajaPage.jsx.
+// Techo para movimientos manuales de caja chica (refuerzos/retiros de un turno).
 const MONTO_MAXIMO_MOVIMIENTO = 5000;
 const MONTO_MAXIMO_MOVIMIENTO_CENTAVOS = aCentavos(MONTO_MAXIMO_MOVIMIENTO);
 const ESTADOS_TURNO_VALIDOS = ['Abierto', 'Cerrado'];
+const MSG_SEGREGACION_TURNO =
+  'No puedes aprobar ni forzar el cierre de tu propio turno; requiere otra persona autorizada.';
+
+const esRolAdminCaja = (rol) => rol === 'Administrador' || rol === 'SuperAdmin';
+
+const serializarTurno = (turno) => ({
+  ...presentarTurno(turno),
+  usuario_id: turno.usuario_id ?? turno.cajero?.id ?? null,
+});
 
 const esFechaIsoValida = (valor) => {
   if (typeof valor !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(valor)) {
@@ -45,20 +51,6 @@ const parsearIdPositivo = (valor) => {
     return Number.isSafeInteger(n) && n > 0 ? n : null;
   }
   return null;
-};
-
-const calcularEfectivoDisponibleCentavos = (movimientos) => {
-  let efectivoCentavos = 0;
-  for (const m of movimientos) {
-    if (m.metodo !== 'Efectivo') continue;
-    const montoCentavos = aCentavos(m.monto);
-    if (m.tipo === 'Egreso' || m.tipo === 'Anulacion') {
-      efectivoCentavos -= montoCentavos;
-    } else {
-      efectivoCentavos += montoCentavos;
-    }
-  }
-  return efectivoCentavos;
 };
 
 // `separate: true` garantiza que Sequelize ejecute ORDER BY real sobre
@@ -91,9 +83,26 @@ const abrir = async (req, res) => {
       return res.status(400).json({ mensaje: parsedApertura.error || 'Monto de apertura inválido' });
     }
 
-    if (parsedApertura.centavos < MONTO_MINIMO_APERTURA_CENTAVOS) {
+    // DEC-CAJ-01: leer el mínimo configurable desde Configuracion (default S/ 100.00)
+    // en centavos enteros exactos para evitar errores binarios (99.99 -> 400; 100.00 -> 201).
+    const config = await Configuracion.findByPk(1);
+    const rawMinimo = config?.monto_minimo_apertura;
+    const parsedMinimo =
+      rawMinimo !== undefined && rawMinimo !== null
+        ? parsearMontoEstricto(rawMinimo, {
+            min: 0,
+            max: MAX_DECIMAL_10_2,
+            permitirCero: true,
+            maxDecimales: 2,
+          })
+        : { ok: false };
+    const montoMinimoCentavos = parsedMinimo.ok
+      ? parsedMinimo.centavos
+      : MONTO_MINIMO_APERTURA_DEFAULT_CENTAVOS;
+
+    if (parsedApertura.centavos < montoMinimoCentavos) {
       return res.status(400).json({
-        mensaje: `El monto mínimo de apertura es S/ ${MONTO_MINIMO_APERTURA_CAJA.toFixed(2)}, para poder dar vueltos durante el turno.`,
+        mensaje: `El monto mínimo de apertura es S/ ${centavosADecimalString(montoMinimoCentavos)}, para poder dar vueltos durante el turno.`,
       });
     }
 
@@ -133,7 +142,7 @@ const abrir = async (req, res) => {
       throw err;
     }
 
-    return res.status(201).json(presentarTurno(turnoCompleto));
+    return res.status(201).json(serializarTurno(turnoCompleto));
   } catch (err) {
     console.error('Error al abrir turno:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
@@ -161,9 +170,9 @@ const aplicarCierre = (turno, movimientos, { monto_contado_efectivo, monto_conta
     return 'Los montos contados deben ser números válidos mayores o iguales a 0 (máximo 2 decimales y dentro del límite permitido)';
   }
 
-  const { monto_esperado_efectivo, monto_esperado_yape } = calcularEsperados(movimientos);
-  const esperadoEfectivoCentavos = aCentavos(monto_esperado_efectivo);
-  const esperadoYapeCentavos = aCentavos(monto_esperado_yape);
+  const resumen = calcularResumenTurno(movimientos);
+  const esperadoEfectivoCentavos = resumen.esperado_efectivo_centavos;
+  const esperadoYapeCentavos = resumen.esperado_yape_centavos;
   const diferenciaEfectivoCentavos = parsedEfectivo.centavos - esperadoEfectivoCentavos;
   const diferenciaYapeCentavos = parsedYape.centavos - esperadoYapeCentavos;
 
@@ -221,7 +230,7 @@ const cerrar = async (req, res) => {
       return Turno.findByPk(turno.id, { include: INCLUDE_TURNO, transaction: t });
     });
 
-    return res.status(200).json(presentarTurno(turnoCompleto));
+    return res.status(200).json(serializarTurno(turnoCompleto));
   } catch (err) {
     if (err.status && err.mensaje) {
       return res.status(err.status).json({ mensaje: err.mensaje });
@@ -232,11 +241,8 @@ const cerrar = async (req, res) => {
 };
 
 // ─── Cerrar turno de otro usuario (Administrador/Gerente) ─────────────────────
-// Para cuando un cajero se olvida de cerrar su turno (o ya no está
-// disponible) y por eso queda "Abierto" indefinidamente, bloqueando que
-// vuelva a abrir uno nuevo. Exige el mismo conteo físico real que un cierre
-// normal — nunca se cierra "a ciegas" con montos en blanco — más un motivo
-// obligatorio que deja rastro de quién y por qué lo forzó.
+// DEC-CAJ-03: segregación estricta — ningún usuario puede forzar el cierre de su
+// propio turno; requiere otra persona autorizada.
 const cerrarForzado = async (req, res) => {
   try {
     const turnoId = parsearIdPositivo(req.params.id);
@@ -257,9 +263,6 @@ const cerrarForzado = async (req, res) => {
       return res.status(400).json({ mensaje: 'Debes ingresar el monto contado de efectivo y Yape' });
     }
 
-    // Lock de fila SOLO sobre Turno (sin include — H-CAJ-20): evita el error
-    // PostgreSQL 0A000 en LEFT OUTER JOIN + FOR UPDATE y serializa cierres
-    // concurrentes sobre el mismo turno.
     const turnoCompleto = await sequelize.transaction(async (t) => {
       const turno = await Turno.findByPk(turnoId, {
         transaction: t,
@@ -267,6 +270,9 @@ const cerrarForzado = async (req, res) => {
       });
       if (!turno) {
         throw { status: 404, mensaje: 'Turno no encontrado' };
+      }
+      if (turno.usuario_id === req.usuario.id) {
+        throw { status: 403, mensaje: MSG_SEGREGACION_TURNO };
       }
       if (turno.estado !== 'Abierto') {
         throw { status: 400, mensaje: 'Solo se pueden forzar cierres de turnos abiertos' };
@@ -293,7 +299,7 @@ const cerrarForzado = async (req, res) => {
       return Turno.findByPk(turno.id, { include: INCLUDE_TURNO, transaction: t });
     });
 
-    return res.status(200).json(presentarTurno(turnoCompleto));
+    return res.status(200).json(serializarTurno(turnoCompleto));
   } catch (err) {
     if (err.status && err.mensaje) {
       return res.status(err.status).json({ mensaje: err.mensaje });
@@ -315,20 +321,29 @@ const obtenerActivo = async (req, res) => {
       return res.status(200).json(null);
     }
 
-    return res.status(200).json(presentarTurno(turno));
+    return res.status(200).json(serializarTurno(turno));
   } catch (err) {
     console.error('Error al obtener turno activo:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
   }
 };
 
-// ─── Registrar movimiento manual (Ingreso / Egreso) ───────────────────────────
+// ─── Registrar movimiento manual (Ingreso / Egreso — DEC-CAJ-02) ──────────────
 const registrarMovimiento = async (req, res) => {
   try {
-    const { tipo, descripcion, monto } = req.body;
+    const { tipo, descripcion, motivo, monto, turno_id } = req.body;
 
     if (!['Ingreso', 'Egreso'].includes(tipo)) {
       return res.status(400).json({ mensaje: 'Tipo de movimiento inválido. Use Ingreso o Egreso' });
+    }
+
+    const esAdmin = esRolAdminCaja(req.usuario?.rol);
+
+    // DEC-CAJ-02: Egreso restringido exclusivamente a Administrador o SuperAdmin.
+    if (tipo === 'Egreso' && !esAdmin) {
+      return res.status(403).json({
+        mensaje: 'Solo un Administrador o SuperAdmin puede registrar egresos de caja.',
+      });
     }
 
     const parsedMonto = parsearMontoEstricto(monto, {
@@ -346,22 +361,54 @@ const registrarMovimiento = async (req, res) => {
       });
     }
 
-    if (typeof descripcion !== 'string' || !descripcion.trim()) {
-      return res.status(400).json({ mensaje: 'La descripción es obligatoria' });
+    const textoMotivo =
+      typeof descripcion === 'string' && descripcion.trim()
+        ? descripcion
+        : typeof motivo === 'string'
+          ? motivo
+          : '';
+    const descripcionLimpia = textoMotivo.trim();
+    if (!descripcionLimpia) {
+      return res.status(400).json({ mensaje: 'La descripción o motivo del movimiento es obligatoria' });
     }
-    const descripcionLimpia = descripcion.trim();
     if (descripcionLimpia.length > 255) {
       return res.status(400).json({ mensaje: 'La descripción no puede superar los 255 caracteres' });
     }
 
+    const tieneTurnoId = turno_id !== undefined && turno_id !== null && turno_id !== '';
+    let turnoIdSolicitado = null;
+    if (tieneTurnoId) {
+      turnoIdSolicitado = parsearIdPositivo(turno_id);
+      if (!turnoIdSolicitado) {
+        return res.status(400).json({ mensaje: 'ID de turno inválido' });
+      }
+    }
+
     const movConUsuario = await sequelize.transaction(async (t) => {
-      const turno = await Turno.findOne({
-        where: { usuario_id: req.usuario.id, estado: 'Abierto' },
-        transaction: t,
-        lock: t.LOCK.UPDATE,
-      });
-      if (!turno) {
-        throw { status: 404, mensaje: 'No tienes un turno abierto' };
+      let turno;
+      if (turnoIdSolicitado) {
+        turno = await Turno.findByPk(turnoIdSolicitado, {
+          transaction: t,
+          lock: t.LOCK.UPDATE,
+        });
+        if (!turno) {
+          throw { status: 404, mensaje: 'Turno no encontrado' };
+        }
+        if (!esAdmin && turno.usuario_id !== req.usuario.id) {
+          throw { status: 403, mensaje: 'No puedes registrar movimientos en el turno de otro cajero' };
+        }
+        if (turno.estado !== 'Abierto') {
+          throw { status: 400, mensaje: 'Solo se pueden registrar movimientos en turnos abiertos' };
+        }
+      } else {
+        turno = await Turno.findOne({
+          where: { usuario_id: req.usuario.id, estado: 'Abierto' },
+          transaction: t,
+          lock: t.LOCK.UPDATE,
+        });
+        if (!turno) {
+          throw { status: 404, mensaje: 'No tienes un turno abierto' };
+        }
       }
 
       if (tipo === 'Egreso') {
@@ -457,7 +504,7 @@ const historial = async (req, res) => {
       order: [['fecha_apertura', 'DESC']],
     });
 
-    return res.status(200).json(turnos.map(presentarTurno));
+    return res.status(200).json(turnos.map(serializarTurno));
   } catch (err) {
     console.error('Error al listar turnos:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
@@ -474,14 +521,14 @@ const obtenerTurno = async (req, res) => {
 
     const turno = await Turno.findByPk(turnoId, { include: INCLUDE_TURNO });
     if (!turno) return res.status(404).json({ mensaje: 'Turno no encontrado' });
-    return res.status(200).json(presentarTurno(turno));
+    return res.status(200).json(serializarTurno(turno));
   } catch (err) {
     console.error('Error al obtener turno:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
   }
 };
 
-// ─── Aprobar cierre de turno ──────────────────────────────────────────────────
+// ─── Aprobar cierre de turno (DEC-CAJ-03) ─────────────────────────────────────
 const aprobar = async (req, res) => {
   try {
     const turnoId = parsearIdPositivo(req.params.id);
@@ -489,22 +536,35 @@ const aprobar = async (req, res) => {
       return res.status(400).json({ mensaje: 'ID de turno inválido' });
     }
 
-    const turno = await Turno.findByPk(turnoId);
-    if (!turno) return res.status(404).json({ mensaje: 'Turno no encontrado' });
+    const turnoCompleto = await sequelize.transaction(async (t) => {
+      const turno = await Turno.findByPk(turnoId, {
+        transaction: t,
+        lock: t.LOCK.UPDATE,
+      });
+      if (!turno) {
+        throw { status: 404, mensaje: 'Turno no encontrado' };
+      }
+      if (turno.usuario_id === req.usuario.id) {
+        throw { status: 403, mensaje: MSG_SEGREGACION_TURNO };
+      }
+      if (turno.estado !== 'Cerrado') {
+        throw { status: 400, mensaje: 'Solo se pueden aprobar turnos cerrados' };
+      }
+      if (turno.aprobado_por) {
+        throw { status: 400, mensaje: 'Este turno ya fue aprobado' };
+      }
 
-    if (turno.estado !== 'Cerrado') {
-      return res.status(400).json({ mensaje: 'Solo se pueden aprobar turnos cerrados' });
-    }
-    if (turno.aprobado_por) {
-      return res.status(400).json({ mensaje: 'Este turno ya fue aprobado' });
-    }
+      turno.aprobado_por = req.usuario.id;
+      await turno.save({ transaction: t });
 
-    turno.aprobado_por = req.usuario.id;
-    await turno.save();
+      return Turno.findByPk(turno.id, { include: INCLUDE_TURNO, transaction: t });
+    });
 
-    const turnoCompleto = await Turno.findByPk(turno.id, { include: INCLUDE_TURNO });
-    return res.status(200).json(presentarTurno(turnoCompleto));
+    return res.status(200).json(serializarTurno(turnoCompleto));
   } catch (err) {
+    if (err.status && err.mensaje) {
+      return res.status(err.status).json({ mensaje: err.mensaje });
+    }
     console.error('Error al aprobar turno:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
   }
