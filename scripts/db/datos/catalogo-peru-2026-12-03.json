@@ -1,0 +1,219 @@
+{
+  "fecha_consulta": "2026-12-03",
+  "moneda": "PEN",
+  "comercio_referencia": "Tottus Perú",
+  "criterio": "Precio web anunciado por una presentación completa. Redondeo al sol más cercano, medio sol hacia arriba.",
+  "grupos": [
+    {
+      "categoria": "Bebidas",
+      "fuente": "https://www.tottus.com.pe/tottus-pe/lista/CATG49406/BEBIDAS",
+      "articulos": [
+        {
+          "marca": "San Luis",
+          "nombre": "Agua con gas",
+          "presentacion": "botella 625 mL",
+          "referencia_centavos": 189,
+          "precio_soles": 2
+        },
+        {
+          "marca": "Cielo",
+          "nombre": "Agua con gas sabor maracuyá",
+          "presentacion": "botella 600 mL",
+          "referencia_centavos": 170,
+          "precio_soles": 2
+        },
+        {
+          "marca": "Coca-Cola",
+          "nombre": "Gaseosa original",
+          "presentacion": "botella 1 L",
+          "referencia_centavos": 490,
+          "precio_soles": 5
+        },
+        {
+          "marca": "Inca Kola",
+          "nombre": "Gaseosa sin azúcar",
+          "presentacion": "botella 1 L",
+          "referencia_centavos": 490,
+          "precio_soles": 5
+        },
+        {
+          "marca": "Frugos",
+          "nombre": "Bebida de durazno",
+          "presentacion": "caja 1,45 L",
+          "referencia_centavos": 500,
+          "precio_soles": 5
+        }
+      ]
+    },
+    {
+      "categoria": "Abarrotes",
+      "fuente": "https://www.tottus.com.pe/tottus-pe/lista/CATG16066/Abarrotes?sid=HO_V1_GE_SUP_13",
+      "articulos": [
+        {
+          "marca": "Don Vittorio",
+          "nombre": "Espagueti",
+          "presentacion": "paquete 500 g",
+          "referencia_centavos": 350,
+          "precio_soles": 4
+        },
+        {
+          "marca": "Florida",
+          "nombre": "Filete de atún en aceite vegetal",
+          "presentacion": "lata 140 g",
+          "referencia_centavos": 620,
+          "precio_soles": 6
+        },
+        {
+          "marca": "Marina",
+          "nombre": "Sal de mesa",
+          "presentacion": "bolsa 1 kg",
+          "referencia_centavos": 280,
+          "precio_soles": 3
+        },
+        {
+          "marca": "AlaCena",
+          "nombre": "Mayonesa light",
+          "presentacion": "doypack 400 g",
+          "referencia_centavos": 1190,
+          "precio_soles": 12
+        }
+      ]
+    },
+    {
+      "categoria": "Abarrotes",
+      "fuente": "https://www.tottus.com.pe/tottus-pe/lista/CATG16815/Arroz",
+      "articulos": [
+        {
+          "marca": "Paisana",
+          "nombre": "Arroz superior",
+          "presentacion": "bolsa 1 kg",
+          "referencia_centavos": 430,
+          "precio_soles": 4
+        },
+        {
+          "marca": "Costeño",
+          "nombre": "Arroz extra",
+          "presentacion": "bolsa 750 g",
+          "referencia_centavos": 449,
+          "precio_soles": 4
+        }
+      ]
+    },
+    {
+      "categoria": "Abarrotes",
+      "fuente": "https://www.tottus.com.pe/tottus-pe/lista/CATG17541/Azucar-Rubia",
+      "articulos": [
+        {
+          "marca": "Dulfina",
+          "nombre": "Azúcar rubia",
+          "presentacion": "bolsa 1 kg",
+          "referencia_centavos": 480,
+          "precio_soles": 5
+        }
+      ]
+    },
+    {
+      "categoria": "Abarrotes",
+      "fuente": "https://www.tottus.com.pe/tottus-pe/articulo/113706444/aceite-vegetalprimor-900-ml/113706446",
+      "articulos": [
+        {
+          "marca": "Primor",
+          "nombre": "Aceite vegetal clásico",
+          "presentacion": "botella 900 mL",
+          "referencia_centavos": 850,
+          "precio_soles": 9
+        }
+      ]
+    },
+    {
+      "categoria": "Lácteos",
+      "fuente": "https://www.tottus.com.pe/tottus-pe/lista/CATG16782/Leches",
+      "articulos": [
+        {
+          "marca": "Gloria",
+          "nombre": "Leche UHT entera",
+          "presentacion": "caja 946 mL",
+          "referencia_centavos": 590,
+          "precio_soles": 6
+        },
+        {
+          "marca": "Laive",
+          "nombre": "Leche de tarro sin lactosa",
+          "presentacion": "botella 390 g",
+          "referencia_centavos": 439,
+          "precio_soles": 4
+        }
+      ]
+    },
+    {
+      "categoria": "Galletas y snacks",
+      "fuente": "https://www.tottus.com.pe/tottus-pe/lista/CATG55696/Confiteria-y-snacks",
+      "articulos": [
+        {
+          "marca": "Field",
+          "nombre": "Galletas de soda",
+          "presentacion": "pack de 6 × 32 g",
+          "referencia_centavos": 400,
+          "precio_soles": 4
+        },
+        {
+          "marca": "Pícaras",
+          "nombre": "Galletas clásicas",
+          "presentacion": "pack de 6, 228 g en total",
+          "referencia_centavos": 600,
+          "precio_soles": 6
+        },
+        {
+          "marca": "Inka Chips",
+          "nombre": "Papas sabor BBQ y cebolla",
+          "presentacion": "bolsa 135 g",
+          "referencia_centavos": 850,
+          "precio_soles": 9
+        },
+        {
+          "marca": "Ritz",
+          "nombre": "Galletas plain",
+          "presentacion": "pack de 6, 120 g en total",
+          "referencia_centavos": 480,
+          "precio_soles": 5
+        }
+      ]
+    },
+    {
+      "categoria": "Limpieza y papel",
+      "fuente": "https://www.tottus.com.pe/tottus-pe/lista/CATG16051/Limpieza",
+      "articulos": [
+        {
+          "marca": "Bolívar",
+          "nombre": "Jabón de lavar Cuidado Total",
+          "presentacion": "empaque 380 g",
+          "referencia_centavos": 559,
+          "precio_soles": 6
+        },
+        {
+          "marca": "Clorox",
+          "nombre": "Lejía tradicional",
+          "presentacion": "botella 2 kg",
+          "referencia_centavos": 620,
+          "precio_soles": 6
+        },
+        {
+          "marca": "Elite",
+          "maneja_vencimiento": false,
+          "nombre": "Servilletas dobladas en cuatro",
+          "presentacion": "paquete de 100",
+          "referencia_centavos": 449,
+          "precio_soles": 4
+        },
+        {
+          "marca": "Tottus",
+          "maneja_vencimiento": false,
+          "nombre": "Papel toalla doble hoja",
+          "presentacion": "paquete de 3 rollos",
+          "referencia_centavos": 540,
+          "precio_soles": 5
+        }
+      ]
+    }
+  ]
+}
