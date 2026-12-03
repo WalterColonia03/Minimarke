@@ -89,6 +89,26 @@ const serializarPagoFlow = (pago) => ({
   updatedAt: pago.updatedAt,
 });
 
+const mensajeCarritoDistinto = 'El carrito o tipo de comprobante cambió. Resuelve el cobro anterior antes de generar otro.';
+
+function coincideCarritoMercadoPago(pago, body) {
+  if (pago.proveedor_pago !== 'MercadoPago') return true;
+  const itemsGuardados = pago.payload_venta?.items ?? [];
+  const items = body?.items;
+  const tipo = body?.tipo_comprobante || 'Boleta';
+  const cantidades = new Map(itemsGuardados.map(item => [item.producto_id, item.cantidad]));
+  const ids = new Set();
+  const coincide = Array.isArray(items) && items.length === cantidades.size && items.every(item => {
+    const id = parsearIdPositivo(item?.producto_id);
+    if (!id || ids.has(id)) return false;
+    ids.add(id);
+    const cantidad = item?.cantidad;
+    return (typeof cantidad === 'string' || typeof cantidad === 'number') &&
+      cantidades.get(id) === Number(cantidad);
+  });
+  return coincide && tipo === pago.payload_venta?.tipo_comprobante;
+}
+
 // ─── GET /api/pagos/flow/config ──────────────────────────────────────────────
 const obtenerConfig = async (req, res) => {
   try {
@@ -100,6 +120,7 @@ const obtenerConfig = async (req, res) => {
     if (!pendiente && process.env.MP_CHECKOUT_ENABLED !== 'true') return res.status(200).json(info);
     return res.status(200).json({
       habilitado: mercadoPago.configurado(), moneda: 'PEN', proveedor_pago: 'MercadoPago',
+      ambiente: process.env.MP_ENVIRONMENT === 'production' ? 'produccion' : 'sandbox',
       orden_abierta: pendiente ? serializarPagoFlow(pendiente) : null,
     });
   } catch (err) {
@@ -133,6 +154,9 @@ const crearOrden = async (req, res) => {
         }
         if (!existente.email_pagador_explicito || existente.email_pagador !== emailPagadorFinal) {
           return res.status(409).json({ mensaje: 'La orden existente tiene otro destinatario. Genera una nueva orden.' });
+        }
+        if (!coincideCarritoMercadoPago(existente, req.body)) {
+          return res.status(409).json({ mensaje: mensajeCarritoDistinto });
         }
         if (existente.proveedor_pago === 'MercadoPago' && !existente.mp_order_id && existente.estado === 'Pendiente') {
           return res.status(200).json(serializarPagoFlow(await enviarOrdenMercadoPago(existente)));
@@ -416,6 +440,9 @@ const crearOrden = async (req, res) => {
         }
         if (!existente.email_pagador_explicito || existente.email_pagador !== emailPagadorFinal) {
           return res.status(409).json({ mensaje: 'La orden existente tiene otro destinatario. Genera una nueva orden.' });
+        }
+        if (!coincideCarritoMercadoPago(existente, req.body)) {
+          return res.status(409).json({ mensaje: mensajeCarritoDistinto });
         }
         return res.status(200).json({
           ...serializarPagoFlow(existente),

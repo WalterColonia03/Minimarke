@@ -49,15 +49,17 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
   vi.stubGlobal('fetch', simular);
   const abrir = await request(app).post('/api/caja/abrir').set('Authorization', autorizacion).send({ monto_apertura: 100 });
   expect(abrir.status).toBe(201);
-  const iniciar = clave => request(app).post('/api/pagos/flow/crear').set('Authorization', autorizacion)
+  const iniciar = (clave, cantidad = 1) => request(app).post('/api/pagos/flow/crear').set('Authorization', autorizacion)
     .set('Idempotency-Key', clave).send({
-      items: [{ producto_id: producto.id, cantidad: 1 }], email_pagador: 'cliente@ejemplo.test',
+      items: [{ producto_id: producto.id, cantidad }], email_pagador: 'cliente@ejemplo.test',
     });
   const checkout = await iniciar('mercadopago-001');
   expect(checkout.status).toBe(201);
   expect(checkout.body).toMatchObject({ monto: 25, proveedor_pago: 'MercadoPago', estado: 'Pendiente' });
   expect((await iniciar('mercadopago-001')).body.flow_token).toBe(checkout.body.flow_token);
+  expect((await iniciar('mercadopago-001', 2)).status).toBe(409);
   expect((await iniciar('mercadopago-002')).status).toBe(409);
+  expect(creaciones).toHaveLength(1);
   const cerrar = () => request(app).post('/api/caja/cerrar').set('Authorization', autorizacion)
     .send({ monto_contado_efectivo: 100, monto_contado_yape: 0 });
   expect((await cerrar()).status).toBe(409);
