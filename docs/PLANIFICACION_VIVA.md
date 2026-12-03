@@ -301,6 +301,7 @@ Cada número identifica el endpoint exacto de 5.3. El nombre anterior a `#` iden
 | `modules/ventas/HistorialVentasPage.jsx#HistorialVentasPage.verDetalle` | 39 |
 | `modules/ventas/HistorialVentasPage.jsx#HistorialVentasPage.conciliarYape` | 40 |
 | `modules/ventas/HistorialVentasPage.jsx#HistorialVentasPage.confirmarAnular` | 41 |
+| `modules/ventas/HistorialVentasPage.jsx#HistorialVentasPage.resolverReembolsoMercadoPago` | 41 |
 | `modules/ventas/VentasPage.jsx#VentasPage.cargarProductos` | 22 |
 | `modules/ventas/VentasPage.jsx#VentasPage.cargarTurno` | 71 |
 | `modules/ventas/VentasPage.jsx#VentasPage` | 86 |
@@ -492,7 +493,7 @@ Los identificadores de operación corresponden a 5.5. Cada referencia de una fil
 
 El selector `MP_CHECKOUT_ENABLED=true` usa Checkout Pro con Orders API. El backend requiere `MP_ACCESS_TOKEN` del entorno seleccionado. En `MP_ENVIRONMENT=test` se puede consultar una orden desde la caja sin configurar un webhook. En producción, Mercado Pago solo se habilita con `MP_WEBHOOK_SECRET`. La ruta `POST /api/pagos/flow/mercadopago/notificacion` exige la firma en ambos entornos y recibe el tema `orders_v2`. El QR abre el checkout web. El servidor coteja orden, referencia externa, moneda PEN y monto acreditado. La migración `0009` identifica el proveedor y protege una orden Mercado Pago pendiente por turno. Las ventas conservan el canal contable digital existente y registran el proveedor.
 
-Este alcance cobra una venta completa con una orden. Quedan pendientes la custodia de pagos parciales, los pagos mixtos, Plin, la devolución de ventas ya emitidas y la conciliación bancaria. La devolución digital de órdenes en conflicto se inicia desde la API de reembolsos para supervisores. El uso productivo requiere validar el checkout y las notificaciones con una cuenta de prueba antes de configurar el entorno productivo.
+Este alcance cobra una venta completa con una orden. Quedan pendientes la custodia de pagos parciales, los pagos mixtos, Plin y la conciliación bancaria. La devolución digital de órdenes en conflicto se inicia desde la API de reembolsos para supervisores. Las ventas emitidas se anulan en Historial de Ventas con reembolso digital al medio original. La decisión de reposición o merma y la solicitud quedan guardadas antes de contactar a la pasarela. El egreso digital se registra una vez cuando Orders confirma el reembolso total. Si la respuesta se pierde, el webhook o el botón **Resolver reembolso** concilian la misma solicitud. Caja exige resolverla antes de cerrar el turno. El uso productivo requiere un webhook en un entorno estable y validación con las credenciales del comercio.
 
 El comprador escanea el QR desde la cámara y elige un medio de pago en Checkout Pro. La [tabla de disponibilidad de Mercado Pago](https://www.mercadopago.com.pe/developers/es/docs/getting-started) indica que el producto de integración **Código QR** carece de disponibilidad en Perú. En el checkout peruano de prueba se observaron tarjeta, Yape, banca y agentes y Pago Efectivo. Se acreditaron pagos con tarjeta y Yape en el sandbox. Banca y agentes y Pago Efectivo se observaron en el menú, con su acreditación pendiente de prueba.
 

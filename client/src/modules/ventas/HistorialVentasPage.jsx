@@ -253,6 +253,23 @@ export default function HistorialVentasPage() {
     }
   };
 
+  const resolverReembolsoMercadoPago = async (venta) => {
+    if (anulandoRef.current) return;
+    anulandoRef.current = true;
+    setAnulando(true);
+    try {
+      const { data } = await api.patch(`/ventas/${venta.id}/anular`, {});
+      if (data.flow_reembolso_estado === 'refunded') mostrarExito('Mercado Pago confirmó el reembolso.');
+      else mostrarError('Mercado Pago todavía no confirma el reembolso.');
+      await cargarVentas();
+    } catch (err) {
+      mostrarError(err.response?.data?.mensaje || 'No se pudo consultar el reembolso.');
+    } finally {
+      anulandoRef.current = false;
+      setAnulando(false);
+    }
+  };
+
   const confirmarAnular = async () => {
     if (anulandoRef.current) return;
     if (!motivoAnular.trim()) {
@@ -535,22 +552,7 @@ export default function HistorialVentasPage() {
                           )}
                           {puedeAnular && v.estado === 'Anulada' && v.proveedor_pago === 'MercadoPago' &&
                             v.flow_reembolso_estado === 'por_conciliar' && (
-                            <button type="button" disabled={anulando} onClick={async () => {
-                              if (anulandoRef.current) return;
-                              anulandoRef.current = true;
-                              setAnulando(true);
-                              try {
-                                const { data } = await api.patch(`/ventas/${v.id}/anular`, {});
-                                if (data.flow_reembolso_estado === 'refunded') mostrarExito('Mercado Pago confirmó el reembolso.');
-                                else mostrarError('Mercado Pago todavía no confirma el reembolso.');
-                                await cargarVentas();
-                              } catch (err) {
-                                mostrarError(err.response?.data?.mensaje || 'No se pudo consultar el reembolso.');
-                              } finally {
-                                anulandoRef.current = false;
-                                setAnulando(false);
-                              }
-                            }} className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-indigo-600">
+                            <button type="button" disabled={anulando} onClick={() => resolverReembolsoMercadoPago(v)} className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-indigo-600">
                               Resolver reembolso
                             </button>
                           )}
