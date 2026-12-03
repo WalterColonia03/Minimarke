@@ -20,6 +20,7 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
   const autorizacion = `Bearer ${vendedor.token}`;
   const id = 'ORDTST01KS5AJ6HTK2HRQ3XJ3C2JCKP9';
   const idCancelado = 'ORDTST01KS5AJ6HTK2HRQ3XJ3C2JCKP8';
+  const idConflicto = 'ORDTST01KS5AJ6HTK2HRQ3XJ3C2JCKP7';
   let orden;
   let ordenPagada;
   let solicitudesReembolso = 0;
@@ -36,7 +37,8 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
         perderSiguienteRespuesta = false;
         throw Error('Se perdió la respuesta de creación');
       }
-      orden = { ...body, id: orden ? idCancelado : id, currency: 'PEN', total_paid_amount: '0.00', status: 'created',
+      const idCreado = !orden ? id : orden.id === id ? idCancelado : idConflicto;
+      orden = { ...body, id: idCreado, currency: 'PEN', total_paid_amount: '0.00', status: 'created',
         checkout_url: 'https://www.mercadopago.com.pe/checkout/v1/redirect' };
       return Response.json(orden, { status: 201 });
     }
@@ -44,6 +46,11 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
       solicitudesReembolso += 1;
       expect(options.headers['X-Idempotency-Key']).toBe(`refund-${ordenPagada.external_reference}`);
       throw Error('La respuesta se perdió después de recibir la solicitud');
+    }
+    if (url === `https://api.mercadopago.com/v1/orders/${idConflicto}/refund`) {
+      orden.status = 'refunded';
+      orden.status_detail = 'refunded';
+      return Response.json(orden);
     }
     if (url === `https://api.mercadopago.com/v1/orders/${id}` && ordenPagada) return Response.json(ordenPagada);
     if (url === `https://api.mercadopago.com/v1/orders/${orden.id}`) return Response.json(orden);
@@ -149,5 +156,31 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
   expect((await devoluciones()).map(m => [m.metodo, m.monto])).toEqual([['Flow', '25.00']]);
   expect(solicitudesReembolso).toBe(1);
   expect((await Producto.findByPk(producto.id)).stock).toBe(5);
+
+  const ventaEnRiesgo = await iniciar('mercadopago-004');
+  expect(ventaEnRiesgo.status).toBe(201);
+  const ventaEfectivo = (token) => request(app).post('/api/ventas')
+    .set('Authorization', `Bearer ${token}`).send({
+      items: [{ producto_id: producto.id, cantidad: 5 }],
+      tipo_comprobante: 'Boleta', metodo_pago: 'Efectivo', monto_recibido: 125,
+    });
+  expect((await ventaEfectivo(vendedor.token)).status).toBe(409);
+  const otroVendedor = await loginAs(app, 'CTA-VEN2');
+  expect((await request(app).post('/api/caja/abrir')
+    .set('Authorization', `Bearer ${otroVendedor.token}`).send({ monto_apertura: 100 })).status).toBe(201);
+  expect((await ventaEfectivo(otroVendedor.token)).status).toBe(201);
+  orden.status = 'processed';
+  orden.status_detail = 'accredited';
+  orden.total_paid_amount = '25.00';
+  const confirmarConflicto = await request(app).post(`/api/pagos/flow/${ventaEnRiesgo.body.flow_token}/confirmar`)
+    .set('Authorization', autorizacion);
+  expect(confirmarConflicto.status).toBe(409);
+  expect(confirmarConflicto.body.estado).toBe('Conflicto');
+  const urlReembolso = `/api/pagos/flow/${ventaEnRiesgo.body.flow_token}/reembolsar`;
+  expect((await request(app).post(urlReembolso).set('Authorization', autorizacion)).status).toBe(403);
+  const reembolsada = await request(app).post(urlReembolso).set('Authorization', `Bearer ${admin.token}`);
+  expect(reembolsada.body.estado).toBe('Reembolsado');
+  expect((await Producto.findByPk(producto.id)).stock).toBe(0);
+  expect(await Venta.count()).toBe(2);
   expect((await cerrar()).status).toBe(200);
 });
