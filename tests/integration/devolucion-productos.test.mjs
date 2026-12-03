@@ -14,7 +14,7 @@ it('devuelve S/ 8 una vez y separa leche dañada de agua apta para volver a su l
     .send({ tipo_comprobante: 'Boleta', metodo_pago: 'Efectivo', monto_recibido: 10,
       items: [leche, agua].map(({ producto }) => ({ producto_id: producto.id, cantidad: 1 })) }).expect(201);
   const datos = { motivo: 'Leche con envase roto y agua devuelta sellada', metodo_devolucion: 'Efectivo',
-    detalles: venta.detalles.map(d => d.producto_id === leche.producto.id
+    detalles: venta.detalles.map(d => d.producto.id === leche.producto.id
       ? { id: d.id, reponer_stock: false, motivo_perdida: 'Dañado' }
       : { id: d.id, reponer_stock: true }) };
   const devolver = () => request(app).patch('/api/ventas/' + venta.id + '/anular')
