@@ -76,6 +76,12 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
   const firma = createHmac('sha256', 'firma-sintetica')
     .update(`id:${id.toLowerCase()};request-id:ensayo;ts:${fecha};`).digest('hex');
   const notificar = () => request(app).post(url).set('x-request-id', 'ensayo').set('x-signature', `ts=${fecha},v1=${firma}`);
+  const firmaOriginal = createHmac('sha256', 'firma-sintetica')
+    .update(`id:${id};request-id:ensayo;ts:${fecha};`).digest('hex');
+  expect((await request(app).post(url).set('x-request-id', 'otro')
+    .set('x-signature', `ts=${fecha},v1=${firmaOriginal}`)).status).toBe(401);
+  expect((await request(app).post(url).set('x-request-id', 'ensayo')
+    .set('x-signature', `ts=${fecha},v1=${firmaOriginal}`)).status).toBe(200);
   const resultados = await Promise.all([notificar(), notificar()]);
   expect(resultados.map(resultado => resultado.status)).toEqual([200, 200]);
   expect((await consultar()).body.venta).toMatchObject({ proveedor_pago: 'MercadoPago', monto_total: '25.00' });

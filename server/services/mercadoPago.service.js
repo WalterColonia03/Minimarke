@@ -111,9 +111,12 @@ function verificarNotificacion(req, id) {
   const fecha = /(?:^|,)\s*ts=(\d{1,16})(?:,|$)/.exec(cabecera)?.[1];
   const firma = /(?:^|,)\s*v1=([a-f0-9]{64})(?:,|$)/i.exec(cabecera)?.[1];
   if (!secreto || !fecha || !firma || !requestId || !ORDEN.test(id || '')) return false;
-  const esperada = createHmac('sha256', secreto)
-    .update(`id:${id.toLowerCase()};request-id:${requestId};ts:${fecha};`).digest();
-  return timingSafeEqual(esperada, Buffer.from(firma, 'hex'));
+  const recibida = Buffer.from(firma, 'hex');
+  return [id.toLowerCase(), id].some(idFirmado => {
+    const esperada = createHmac('sha256', secreto)
+      .update(`id:${idFirmado};request-id:${requestId};ts:${fecha};`).digest();
+    return timingSafeEqual(esperada, recibida);
+  });
 }
 
 module.exports = { configurado, crearOrden, obtenerOrden, cancelarOrden, reembolsarOrden, interpretarOrden, verificarNotificacion };
