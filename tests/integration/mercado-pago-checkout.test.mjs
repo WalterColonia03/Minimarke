@@ -41,6 +41,7 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
     if (url === `https://api.mercadopago.com/v1/orders/${orden.id}`) return Response.json(orden);
     if (url === `https://api.mercadopago.com/v1/orders/${idCancelado}/cancel`) {
       orden.status = 'canceled';
+      delete orden.total_paid_amount;
       return Response.json(orden);
     }
     throw Error('Solicitud fuera del simulador');
@@ -80,10 +81,13 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
     .update(`id:${id};request-id:ensayo;ts:${fecha};`).digest('hex');
   expect((await request(app).post(url).set('x-request-id', 'otro')
     .set('x-signature', `ts=${fecha},v1=${firmaOriginal}`)).status).toBe(401);
-  expect((await request(app).post(url).set('x-request-id', 'ensayo')
-    .set('x-signature', `ts=${fecha},v1=${firmaOriginal}`)).status).toBe(200);
-  const resultados = await Promise.all([notificar(), notificar()]);
-  expect(resultados.map(resultado => resultado.status)).toEqual([200, 200]);
+  const resultados = await Promise.all([
+    notificar(),
+    request(app).post(url).set('x-request-id', 'ensayo')
+      .set('x-signature', `ts=${fecha},v1=${firmaOriginal}`),
+    consultar(),
+  ]);
+  expect(resultados.map(resultado => resultado.status)).toEqual([200, 200, 200]);
   expect((await consultar()).body.venta).toMatchObject({ proveedor_pago: 'MercadoPago', monto_total: '25.00' });
   expect(await Venta.count()).toBe(1);
   expect((await Producto.findByPk(producto.id)).stock).toBe(4);

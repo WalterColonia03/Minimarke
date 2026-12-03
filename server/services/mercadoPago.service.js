@@ -91,7 +91,9 @@ function interpretarOrden(orden, pago) {
   }
   let estado = 1;
   if (orden.status === 'processed' && orden.status_detail === 'accredited' && ok(orden.total_paid_amount) === ok(pago.monto)) estado = 2;
-  else if (['canceled', 'expired'].includes(orden.status) && ok(orden.total_paid_amount) === 0) estado = 4;
+  else if (['canceled', 'expired'].includes(orden.status) &&
+      (ok(orden.total_paid_amount) === 0 ||
+       (orden.total_paid_amount === undefined && !orden.transactions?.payments?.length))) estado = 4;
   else if (!estadosPendientes.has(orden.status) && orden.status !== 'failed') {
     throw ausente('La orden de Mercado Pago requiere conciliación antes de cerrar el cobro.', 409);
   }

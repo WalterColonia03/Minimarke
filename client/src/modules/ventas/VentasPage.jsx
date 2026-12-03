@@ -402,7 +402,8 @@ export default function VentasPage() {
   const [flowEmailPagador, setFlowEmailPagador] = useState('');
   const [flowOrden, setFlowOrden] = useState(null);
   const cobroMercadoPagoAbierto = flowOrden?.proveedor_pago === 'MercadoPago';
-  const [flowQrDataUrl, setFlowQrDataUrl] = useState('');
+  const [qrGenerado, setQrGenerado] = useState(null);
+  const flowQrDataUrl = qrGenerado && qrGenerado.enlace === flowOrden?.checkout_url ? qrGenerado.imagen : '';
   const [verificandoFlow, setVerificandoFlow] = useState(false);
   const [flowMensajeEstado, setFlowMensajeEstado] = useState('');
   const [avisoFlowInvalidado, setAvisoFlowInvalidado] = useState(false);
@@ -533,7 +534,7 @@ export default function VentasPage() {
       }
       if (flowOrden && flowOrden.proveedor_pago !== 'MercadoPago') {
         setFlowOrden(null);
-        setFlowQrDataUrl('');
+        setQrGenerado(null);
         setFlowMensajeEstado('');
         setAvisoFlowInvalidado(carrito.length > 0);
       }
@@ -854,7 +855,7 @@ export default function VentasPage() {
     setNroAutorizacion('');
     setFlowEmailPagador('');
     setFlowOrden(null);
-    setFlowQrDataUrl('');
+    setQrGenerado(null);
     setFlowMensajeEstado('');
     setAvisoFlowInvalidado(false);
     inputCodigoRef.current?.focus();
@@ -1176,7 +1177,7 @@ export default function VentasPage() {
       const { data } = await api.post(`/pagos/flow/${encodeURIComponent(tokenFlow)}/confirmar`);
       if (data?.estado === 'Pagado' && data?.venta) {
         setFlowOrden(null);
-        setFlowQrDataUrl('');
+        setQrGenerado(null);
         setFlowMensajeEstado('');
         setVentaExitosa(data.venta);
         setModalComprobante(true);
@@ -1189,7 +1190,7 @@ export default function VentasPage() {
         setFlowMensajeEstado(`Pago aún pendiente en ${nombrePasarela}. Completa el pago en la pasarela y vuelve a verificar.`);
       } else if (['Rechazado', 'Anulado', 'Reembolsado'].includes(data?.estado)) {
         setFlowOrden(null);
-        setFlowQrDataUrl('');
+        setQrGenerado(null);
         setFlowMensajeEstado(data.estado === 'Reembolsado' ? 'La pasarela confirmó la devolución.' : '');
         if (data.estado !== 'Reembolsado') setError(`El pago en ${nombrePasarela} fue ${data.estado.toLowerCase()}.`);
       }
@@ -1197,7 +1198,7 @@ export default function VentasPage() {
       if (err.response?.status === 409 && err.response?.data?.estado === 'Conflicto') {
         const pago = err.response.data.pago;
         setFlowOrden(pago?.proveedor_pago === 'MercadoPago' ? pago : null);
-        setFlowQrDataUrl('');
+        setQrGenerado(null);
         setError(
           err.response?.data?.mensaje ||
             'Pago cobrado en Flow pero en conflicto de stock o turno. Solicita reembolso desde Historial/Flow.'
@@ -1279,9 +1280,9 @@ export default function VentasPage() {
     if (!flowOrden?.checkout_url) return undefined;
     let vigente = true;
     import('qrcode')
-      .then(({ default: QRCode }) => QRCode.toDataURL(flowOrden.checkout_url, { errorCorrectionLevel: 'M', margin: 1, width: 192 }))
-      .then((url) => { if (vigente) setFlowQrDataUrl(url); })
-      .catch(() => { if (vigente) setFlowQrDataUrl(''); });
+      .then(({ default: QRCode }) => QRCode.toDataURL(flowOrden.checkout_url, { errorCorrectionLevel: 'M', margin: 4, width: 384 }))
+      .then((url) => { if (vigente) setQrGenerado({ enlace: flowOrden.checkout_url, imagen: url }); })
+      .catch(() => { if (vigente) setQrGenerado(null); });
     return () => { vigente = false; };
   }, [flowOrden?.checkout_url]);
 
@@ -1293,7 +1294,7 @@ export default function VentasPage() {
       const { data } = await api.post(`/pagos/flow/mercadopago/${encodeURIComponent(flowOrden.flow_token)}/cancelar`);
       if (data.estado === 'Anulado') {
         setFlowOrden(null);
-        setFlowQrDataUrl('');
+        setQrGenerado(null);
         setFlowMensajeEstado('Orden cancelada por Mercado Pago.');
       } else {
         setError('Mercado Pago aún no confirma la cancelación. Verifica el estado.');
@@ -1927,7 +1928,7 @@ export default function VentasPage() {
                 setPasoYape('inicio');
                 setNroAutorizacion('');
                 setFlowOrden(null);
-                setFlowQrDataUrl('');
+                setQrGenerado(null);
                 setFlowMensajeEstado('');
                 setAvisoFlowInvalidado(false);
                 setError('');
@@ -1960,7 +1961,7 @@ export default function VentasPage() {
                       </span>
                     </div>
                     <p className="text-xs text-gray-600">
-                      Genera un link/QR oficial en <strong>{nombrePasarela}</strong> por <strong>S/ {total.toFixed(2)}</strong>. La venta se registra únicamente cuando la pasarela confirma el pago.
+                      Genera un enlace de <strong>{nombrePasarela}</strong> y su QR por <strong>S/ {total.toFixed(2)}</strong>. La venta se registra únicamente cuando la pasarela confirma el pago.
                     </p>
                     <div>
                       <label htmlFor="correo-comprador-flow" className="mb-1 block text-xs font-medium text-gray-600">
@@ -2002,8 +2003,11 @@ export default function VentasPage() {
                     </div>
                     {flowQrDataUrl && flowOrden.estado === 'Pendiente' && (
                       <div className="flex justify-center rounded-lg bg-white p-2">
-                        <img src={flowQrDataUrl} alt={`QR de cobro ${nombrePasarela}`} className="h-36 w-36" />
+                        <img src={flowQrDataUrl} alt={`QR de cobro ${nombrePasarela}`} className="h-auto w-full max-w-64" />
                       </div>
+                    )}
+                    {esMercadoPago && flowQrDataUrl && flowOrden.estado === 'Pendiente' && (
+                      <p className="text-xs text-sky-900">Escanea con la cámara del celular. Elige cómo pagar en Mercado Pago.</p>
                     )}
                     {flowMensajeEstado && (
                       <p className="rounded-lg bg-white px-3 py-2 text-xs text-sky-900">
@@ -2039,7 +2043,7 @@ export default function VentasPage() {
                       onClick={() => {
                         if (esMercadoPago) return cancelarMercadoPago();
                         setFlowOrden(null);
-                        setFlowQrDataUrl('');
+                        setQrGenerado(null);
                         setFlowMensajeEstado('');
                       }}
                       className="w-full rounded-lg border border-gray-200 bg-white py-1.5 text-xs text-gray-600 hover:bg-gray-50"
