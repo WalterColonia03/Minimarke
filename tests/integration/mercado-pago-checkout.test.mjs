@@ -92,6 +92,13 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
   orden.total_paid_amount = '25.00';
   vi.stubEnv('MP_WEBHOOK_SECRET', 'firma-sintetica');
   const fecha = String(Date.now());
+  const urlPanel = '/api/pagos/flow/mercadopago/notificacion?data.id=123456';
+  const firmaPanel = createHmac('sha256', 'firma-sintetica')
+    .update(`id:123456;request-id:panel;ts:${fecha};`).digest('hex');
+  expect((await request(app).post(urlPanel)).status).toBe(401);
+  expect((await request(app).post(urlPanel).set('x-request-id', 'panel')
+    .set('x-signature', `ts=${fecha},v1=${firmaPanel}`)).status).toBe(200);
+  expect(await Venta.count()).toBe(0);
   const firma = createHmac('sha256', 'firma-sintetica')
     .update(`id:${id.toLowerCase()};request-id:ensayo;ts:${fecha};`).digest('hex');
   const notificar = () => request(app).post(url).set('x-request-id', 'ensayo').set('x-signature', `ts=${fecha},v1=${firma}`);

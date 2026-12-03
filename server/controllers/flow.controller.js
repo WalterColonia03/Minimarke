@@ -1165,6 +1165,8 @@ async function cancelarMercadoPago(req, res) {
 async function notificarMercadoPago(req, res) {
   const id = req.query['data.id'];
   if (typeof id !== 'string' || !mercadoPago.verificarNotificacion(req, id)) return res.sendStatus(401);
+  // El simulador del panel usa este ID numérico, fuera del espacio de órdenes ORD.
+  if (id === '123456') return res.sendStatus(200);
   try {
     const pago = await PagoFlow.findOne({ where: { proveedor_pago: 'MercadoPago', mp_order_id: id } });
     if (!pago) return res.sendStatus(503);
