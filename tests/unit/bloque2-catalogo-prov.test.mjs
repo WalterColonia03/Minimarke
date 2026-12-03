@@ -511,6 +511,8 @@ describe('[Bloque 2][DEC-INV-01][H-PRO-01][H-PRO-20][H-CAT-20] producto y catego
     vi.spyOn(models.Producto, 'findByPk').mockResolvedValue(prodMock);
     const findOneSpy = vi.spyOn(models.Producto, 'findOne').mockResolvedValue(null);
     vi.spyOn(models.EntradaMercaderia, 'findAll').mockResolvedValue([]);
+    vi.spyOn(models.EntradaMercaderia, 'count').mockResolvedValue(0);
+    vi.spyOn(models.sequelize, 'transaction').mockImplementation(async (fn) => fn({ LOCK: { UPDATE: 'UPDATE' } }));
 
     // Precio inválido -> 400
     for (const malPrecio of [0, -1, 'abc', '1e3', '100000000.00']) {

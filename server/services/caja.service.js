@@ -10,23 +10,33 @@ function calcularEsperados(movimientos) {
   // (como antes) lo contaba dos veces.
   let efectivo = 0;
   let yape = 0;
+  let flow = 0;
+  let tieneFlow = false;
 
   for (const m of movimientos) {
     const monto = parseFloat(m.monto);
     if (m.tipo === 'Egreso' || m.tipo === 'Anulacion') {
       if (m.metodo === 'Efectivo') efectivo -= monto;
       if (m.metodo === 'Yape')     yape     -= monto;
+      if (m.metodo === 'Flow')   { flow     -= monto; tieneFlow = true; }
     } else if (m.metodo === 'Efectivo') {
       efectivo += monto;
     } else if (m.metodo === 'Yape') {
       yape += monto;
+    } else if (m.metodo === 'Flow') {
+      flow += monto;
+      tieneFlow = true;
     }
   }
 
-  return {
+  const res = {
     monto_esperado_efectivo: parseFloat(efectivo.toFixed(2)),
     monto_esperado_yape:     parseFloat(yape.toFixed(2)),
   };
+  if (tieneFlow) {
+    res.monto_esperado_flow = parseFloat(flow.toFixed(2));
+  }
+  return res;
 }
 
 module.exports = { calcularEsperados };

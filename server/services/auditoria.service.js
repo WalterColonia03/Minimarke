@@ -35,6 +35,7 @@ const ENTIDADES_VALIDAS = Object.freeze([
   'Configuracion',
   'Turno',
   'Venta',
+  'PagoFlow',
   'Proveedor',
   'Reporte',
   'Auditoria',
@@ -75,6 +76,10 @@ const EVENTOS_OPERATIVO = Object.freeze([
   'caja_egreso_manual',
   'venta_anulada',
   'yape_conciliado',
+  'flow_pago_iniciado',
+  'flow_pago_confirmado',
+  'flow_pago_conflicto',
+  'flow_reembolso_solicitado',
   'proveedor_alta_manual',
   'reporte_exportado',
 ]);

@@ -1,13 +1,15 @@
 const { Op } = require('sequelize');
-const { sequelize, Venta, DetalleVenta, Producto, Usuario, Cliente, Turno, MovimientoCaja, Configuracion, BajaInventario } = require('../models');
+const { sequelize, Venta, DetalleVenta, Producto, Usuario, Cliente, Turno, MovimientoCaja, Configuracion, BajaInventario, PagoFlow } = require('../models');
 const { presentarVenta } = require('../presenters/venta.presenter');
 const { consumirStockFIFO, revertirConsumo, calcularStockVigente } = require('../services/inventario.service');
 const { consultarRucSunat } = require('../services/consulta.service');
+const flowService = require('../services/flow.service');
 const { inicioDiaPeru, finDiaPeruExclusivo } = require('../utils/fechas');
 const {
   calcularEfectivoDisponibleCentavos,
   validarIdentificacionAdquirenteBoleta,
 } = require('../utils/caja');
+const { validarRucPeru } = require('../utils/ruc');
 const {
   MAX_DECIMAL_10_2,
   aCentavos,
@@ -20,9 +22,11 @@ const { registrarAuditoria } = require('../services/auditoria.service');
 // que no repone stock a un producto genera una baja real para mermas.
 const MOTIVOS_PERDIDA_DEVOLUCION = ['Vencido', 'Dañado', 'Robo o faltante', 'Consumo interno', 'Error de registro', 'Otro'];
 const TIPOS_COMPROBANTE_VALIDOS = ['Boleta', 'Factura'];
-const METODOS_PAGO_VALIDOS = ['Efectivo', 'Yape'];
+const METODOS_PAGO_REGISTRO_DIRECTO = ['Efectivo', 'Yape'];
+const METODOS_PAGO_VALIDOS = ['Efectivo', 'Yape', 'Flow'];
 const ESTADOS_VENTA_VALIDOS = ['Completada', 'Anulada'];
 const METODOS_DEVOLUCION_YAPE = ['Efectivo', 'Extorno_Yape', 'Reutilizar_Abono'];
+const METODOS_DEVOLUCION_FLOW = ['Reembolso_Flow', 'Efectivo'];
 const MAX_DECIMAL_10_2_CENTAVOS = aCentavos(MAX_DECIMAL_10_2);
 const MAX_MONTO_RECIBIDO = 999999.99;
 const MAX_IDEMPOTENCY_KEY_LEN = 100;
@@ -143,6 +147,12 @@ const serializarVenta = (venta) => {
   const detallesOrig = Array.isArray(venta.detalles) ? venta.detalles : [];
   return {
     ...base,
+    referencia_pago:           venta.referencia_pago || null,
+    flow_order:                venta.flow_order || null,
+    flow_commerce_order:       venta.flow_commerce_order || null,
+    flow_medio_pago:           venta.flow_medio_pago || null,
+    flow_reembolso_id:         venta.flow_reembolso_id || null,
+    flow_reembolso_estado:     venta.flow_reembolso_estado || null,
     estado_abono_yape:         venta.estado_abono_yape || null,
     metodo_devolucion:         venta.metodo_devolucion || null,
     venta_reemplazada_id:      venta.venta_reemplazada_id || null,
@@ -237,8 +247,14 @@ const registrar = async (req, res) => {
       return res.status(400).json({ mensaje: 'La venta debe tener al menos un producto' });
     }
 
-    if (!METODOS_PAGO_VALIDOS.includes(metodo_pago)) {
-      return res.status(400).json({ mensaje: 'El método de pago debe ser Efectivo o Yape' });
+    if (metodo_pago === 'Flow') {
+      return res.status(400).json({
+        mensaje: 'Los pagos digitales con Flow Perú deben iniciarse y confirmarse mediante /api/pagos/flow.',
+      });
+    }
+
+    if (!METODOS_PAGO_REGISTRO_DIRECTO.includes(metodo_pago)) {
+      return res.status(400).json({ mensaje: 'El método de pago debe ser Efectivo o Yape (para Flow usa /api/pagos/flow)' });
     }
 
     const tipoComprobanteFinal =
@@ -291,6 +307,7 @@ const registrar = async (req, res) => {
       return res.status(400).json({ mensaje: MSG_SIN_TURNO });
     }
 
+    const productosVistos = new Set();
     for (const item of items) {
       if (!item || typeof item !== 'object') {
         return res.status(400).json({ mensaje: 'Cada item debe tener un producto válido' });
@@ -299,6 +316,12 @@ const registrar = async (req, res) => {
       if (!productoIdNum) {
         return res.status(400).json({ mensaje: 'Cada item debe tener un producto válido' });
       }
+      if (productosVistos.has(productoIdNum)) {
+        return res.status(400).json({
+          mensaje: 'No se permiten productos duplicados en la misma venta; agrupa las cantidades en una sola línea.',
+        });
+      }
+      productosVistos.add(productoIdNum);
       const cantidadNum = Number(item.cantidad);
       if (typeof item.cantidad === 'boolean' || !Number.isInteger(cantidadNum) || cantidadNum < 1) {
         return res.status(400).json({ mensaje: 'La cantidad de cada item debe ser un número entero mayor a 0' });
@@ -353,20 +376,26 @@ const registrar = async (req, res) => {
     const rucLimpio = typeof cliente_ruc === 'string' ? cliente_ruc.trim() : '';
 
     if (tipoComprobanteFinal === 'Factura') {
-      if (!/^\d{11}$/.test(rucLimpio)) {
-        return res.status(400).json({ mensaje: 'Para emitir factura se requiere un RUC válido de 11 dígitos' });
+      const validRuc = validarRucPeru(rucLimpio);
+      if (!validRuc.ok) {
+        return res.status(400).json({ mensaje: validRuc.error });
       }
+      const opcionesSunat = process.env.NODE_ENV === 'test'
+        ? { mockMode: req.get('x-test-sunat-mode') }
+        : {};
       let datosRuc;
       try {
-        datosRuc = await consultarRucSunat(rucLimpio);
+        datosRuc = await consultarRucSunat(rucLimpio, opcionesSunat);
       } catch (err) {
         return res.status(err.status || 502).json({ mensaje: err.mensaje || 'No se pudo verificar el RUC con SUNAT' });
       }
-      if (datosRuc.estado && datosRuc.estado.toUpperCase() !== 'ACTIVO') {
-        return res.status(400).json({ mensaje: `RUC dado de baja en SUNAT (estado: ${datosRuc.estado})` });
+      const estadoSunat = typeof datosRuc?.estado === 'string' ? datosRuc.estado.trim().toUpperCase() : '';
+      const condicionSunat = typeof datosRuc?.condicion === 'string' ? datosRuc.condicion.trim().toUpperCase() : '';
+      if (estadoSunat !== 'ACTIVO') {
+        return res.status(400).json({ mensaje: `RUC no habilitado en SUNAT (estado: ${datosRuc?.estado || 'SIN ESTADO'})` });
       }
-      if (datosRuc.condicion && datosRuc.condicion.toUpperCase() !== 'HABIDO') {
-        return res.status(400).json({ mensaje: `RUC con domicilio no habido en SUNAT (condición: ${datosRuc.condicion})` });
+      if (condicionSunat !== 'HABIDO') {
+        return res.status(400).json({ mensaje: `RUC con domicilio no acreditado en SUNAT (condición: ${datosRuc?.condicion || 'SIN CONDICIÓN'})` });
       }
       razonSocialFinal = datosRuc.razon_social || null;
       direccionFinal = datosRuc.direccion || null;
@@ -501,6 +530,19 @@ const registrar = async (req, res) => {
             throw {
               status: 400,
               mensaje: 'No se puede reutilizar esta referencia: el abono original ya fue devuelto o reutilizado.',
+            };
+          }
+          const montoPrevioCentavos = aCentavos(ventaPrevia.monto_total);
+          if (montoPrevioCentavos !== montoTotalCentavos) {
+            throw {
+              status: 400,
+              mensaje: `No se puede reutilizar el abono Yape: el importe de la nueva venta (S/ ${centavosADecimalString(montoTotalCentavos)}) debe coincidir exactamente con el abono original (S/ ${centavosADecimalString(montoPrevioCentavos)}).`,
+            };
+          }
+          if (ventaPrevia.turno_id && ventaPrevia.turno_id !== turno.id) {
+            throw {
+              status: 400,
+              mensaje: 'No se puede reutilizar un abono Yape perteneciente a otro turno de caja.',
             };
           }
           ventaReemplazadaId = ventaPrevia.id;
@@ -737,7 +779,7 @@ const listar = async (req, res) => {
 
     if (metodo_pago) {
       if (!METODOS_PAGO_VALIDOS.includes(metodo_pago)) {
-        return res.status(400).json({ mensaje: 'El método de pago debe ser Efectivo o Yape' });
+        return res.status(400).json({ mensaje: 'El método de pago debe ser Efectivo, Yape o Flow' });
       }
       where.metodo_pago = metodo_pago;
     }
@@ -892,7 +934,7 @@ const anular = async (req, res) => {
       return res.status(400).json({ mensaje: 'La venta ya fue anulada' });
     }
 
-    // Validación estricta de metodo_devolucion (DEC-VEN-03).
+    // Validación estricta de metodo_devolucion (DEC-VEN-03 / Flow Perú).
     const tieneMetodoDevolucion =
       metodo_devolucion !== undefined && metodo_devolucion !== null && metodo_devolucion !== '';
     let metodoDevolucionFinal;
@@ -907,6 +949,17 @@ const anular = async (req, res) => {
       } else {
         metodoDevolucionFinal = 'Extorno_Yape';
       }
+    } else if (venta.metodo_pago === 'Flow') {
+      if (tieneMetodoDevolucion) {
+        if (!METODOS_DEVOLUCION_FLOW.includes(metodo_devolucion)) {
+          return res.status(400).json({
+            mensaje: 'Método de devolución Flow inválido. Use Reembolso_Flow o Efectivo',
+          });
+        }
+        metodoDevolucionFinal = metodo_devolucion;
+      } else {
+        metodoDevolucionFinal = 'Reembolso_Flow';
+      }
     } else {
       if (tieneMetodoDevolucion && metodo_devolucion !== 'Efectivo') {
         return res.status(400).json({
@@ -919,11 +972,21 @@ const anular = async (req, res) => {
     if (!Array.isArray(decisiones)) {
       return res.status(400).json({ mensaje: 'Debes indicar si cada producto de la venta vuelve a stock' });
     }
-    const decisionPorDetalle = new Map(decisiones.map((d) => [Number(d.id), d]));
+    const decisionPorDetalle = new Map();
+    for (const d of decisiones) {
+      if (d && typeof d === 'object') {
+        decisionPorDetalle.set(Number(d.id), d);
+      }
+    }
     for (const detalle of venta.detalles) {
       const decision = decisionPorDetalle.get(detalle.id);
       if (!decision) {
         return res.status(400).json({ mensaje: `Falta indicar si el producto de la línea #${detalle.id} vuelve a stock` });
+      }
+      if (typeof decision.reponer_stock !== 'boolean') {
+        return res.status(400).json({
+          mensaje: `El campo reponer_stock de la línea #${detalle.id} debe ser booleano (true o false)`,
+        });
       }
       if (decision.reponer_stock === false && !MOTIVOS_PERDIDA_DEVOLUCION.includes(decision.motivo_perdida)) {
         return res.status(400).json({ mensaje: 'El motivo de la pérdida no es válido para un producto que no vuelve a stock' });
@@ -933,6 +996,43 @@ const anular = async (req, res) => {
     const movimientoVenta = await MovimientoCaja.findOne({ where: { venta_id: venta.id, tipo: 'Venta' } });
     if (!movimientoVenta) {
       return res.status(400).json({ mensaje: 'No se puede anular: la venta no tiene un turno de caja asociado' });
+    }
+
+    // Reembolso fail-closed en pasarela Flow ANTES de anular la venta en BD:
+    // verifica primero turno abierto, efectivo si aplica, y si es Reembolso_Flow llama a Flow API.
+    let reembolsoFlowResultado = null;
+    if (venta.metodo_pago === 'Flow' && metodoDevolucionFinal === 'Reembolso_Flow') {
+      const turnoPre = await Turno.findByPk(movimientoVenta.turno_id);
+      if (!turnoPre || turnoPre.estado !== 'Abierto') {
+        return res.status(400).json({ mensaje: 'Solo se pueden anular ventas del turno de caja actualmente abierto' });
+      }
+      const pagoFlowAsociado = PagoFlow
+        ? await PagoFlow.findOne({ where: { venta_id: venta.id } })
+        : null;
+      const receiverEmail =
+        pagoFlowAsociado?.email_pagador ||
+        process.env.FLOW_DEFAULT_EMAIL ||
+        req.usuario?.email ||
+        'pagos@minimarket.pe';
+      const urlCallBack =
+        process.env.FLOW_URL_REFUND_CALLBACK ||
+        (process.env.FLOW_URL_CONFIRMATION
+          ? process.env.FLOW_URL_CONFIRMATION.replace(/confirmacion\/?$/, 'reembolso-callback')
+          : 'https://minimarket.local/api/pagos/flow/reembolso-callback');
+      const opcionesFlow = process.env.NODE_ENV === 'test'
+        ? { mockMode: req.get('x-test-flow-mode') }
+        : {};
+      reembolsoFlowResultado = await flowService.crearReembolso(
+        {
+          refundCommerceOrder: `RFD-${venta.id}-${Date.now()}`,
+          receiverEmail,
+          amount: Number(venta.monto_total),
+          urlCallBack,
+          commerceTrxId: venta.flow_commerce_order || pagoFlowAsociado?.commerce_order || undefined,
+          flowTrxId: venta.flow_order || pagoFlowAsociado?.flow_order || undefined,
+        },
+        opcionesFlow
+      );
     }
 
     const descripcionAnulacion = `Anulación venta #${venta.id}: ${motivoLimpio}`.slice(0, 255);
@@ -957,14 +1057,6 @@ const anular = async (req, res) => {
       let metodoMovimientoAnulacion = 'Efectivo';
       if (ventaLock.metodo_pago === 'Yape') {
         if (metodoDevolucionFinal === 'Efectivo') {
-          const montoCentavos = aCentavos(movimientoVenta.monto);
-          const efectivoDisponibleCentavos = await efectivoDisponibleEnTurnoCentavos(turnoLock.id, t);
-          if (efectivoDisponibleCentavos < montoCentavos) {
-            throw {
-              status: 400,
-              mensaje: `Efectivo insuficiente en caja para devolver esta venta en efectivo. Efectivo disponible: S/ ${centavosADecimalString(Math.max(0, efectivoDisponibleCentavos))}, monto a devolver: S/ ${centavosADecimalString(montoCentavos)}.`,
-            };
-          }
           metodoMovimientoAnulacion = 'Efectivo';
           ventaLock.estado_abono_yape = 'devuelto';
           ventaLock.metodo_devolucion = 'Efectivo';
@@ -979,10 +1071,36 @@ const anular = async (req, res) => {
           ventaLock.estado_abono_yape = 'vigente';
           ventaLock.metodo_devolucion = 'Reutilizar_Abono';
         }
+      } else if (ventaLock.metodo_pago === 'Flow') {
+        if (metodoDevolucionFinal === 'Efectivo') {
+          metodoMovimientoAnulacion = 'Efectivo';
+          ventaLock.metodo_devolucion = 'Efectivo';
+        } else {
+          metodoMovimientoAnulacion = 'Flow';
+          ventaLock.metodo_devolucion = 'Reembolso_Flow';
+          ventaLock.flow_reembolso_id = reembolsoFlowResultado?.flowRefundOrder
+            ? String(reembolsoFlowResultado.flowRefundOrder)
+            : null;
+          ventaLock.flow_reembolso_estado = reembolsoFlowResultado?.status || 'created';
+        }
+        ventaLock.estado_abono_yape = null;
       } else {
         metodoMovimientoAnulacion = 'Efectivo';
         ventaLock.metodo_devolucion = 'Efectivo';
         ventaLock.estado_abono_yape = null;
+      }
+
+      // Hueco #2: TODA devolución en Efectivo (venta Efectivo, Yape o Flow) verifica
+      // saldo físico disponible en la gaveta del turno para impedir saldo negativo.
+      if (metodoMovimientoAnulacion === 'Efectivo') {
+        const montoCentavos = aCentavos(movimientoVenta.monto);
+        const efectivoDisponibleCentavos = await efectivoDisponibleEnTurnoCentavos(turnoLock.id, t);
+        if (efectivoDisponibleCentavos < montoCentavos) {
+          throw {
+            status: 400,
+            mensaje: `Efectivo insuficiente en caja para devolver esta venta en efectivo. Efectivo disponible: S/ ${centavosADecimalString(Math.max(0, efectivoDisponibleCentavos))}, monto a devolver: S/ ${centavosADecimalString(montoCentavos)}.`,
+          };
+        }
       }
 
       for (const detalle of venta.detalles) {
@@ -998,7 +1116,11 @@ const anular = async (req, res) => {
           }, { transaction: t });
           await revertirConsumo({ tipo: 'Venta', referencia_id: detalle.id, reponerStock: false, bajaId: bajaCreada.id }, t);
         } else {
-          await revertirConsumo({ tipo: 'Venta', referencia_id: detalle.id }, t);
+          await revertirConsumo({
+            tipo: 'Venta',
+            referencia_id: detalle.id,
+            rechazarSiLoteVencido: true,
+          }, t);
         }
       }
 
@@ -1007,6 +1129,20 @@ const anular = async (req, res) => {
       ventaLock.anulado_por = req.usuario.id;
       ventaLock.anulado_en = new Date();
       await ventaLock.save({ transaction: t });
+
+      if (ventaLock.metodo_pago === 'Flow' && metodoDevolucionFinal === 'Reembolso_Flow' && PagoFlow) {
+        const pagoFlowLock = await PagoFlow.findOne({
+          where: { venta_id: ventaLock.id },
+          transaction: t,
+          lock: t.LOCK.UPDATE,
+        });
+        if (pagoFlowLock) {
+          pagoFlowLock.estado = 'Reembolsado';
+          pagoFlowLock.flow_reembolso_id = ventaLock.flow_reembolso_id;
+          pagoFlowLock.flow_reembolso_estado = ventaLock.flow_reembolso_estado;
+          await pagoFlowLock.save({ transaction: t });
+        }
+      }
 
       await MovimientoCaja.create({
         turno_id:    turnoLock.id,
@@ -1034,6 +1170,18 @@ const anular = async (req, res) => {
       detalle: `metodo_devolucion=${metodoDevolucionFinal}`,
     });
 
+    if (ventaCompleta.metodo_pago === 'Flow' && metodoDevolucionFinal === 'Reembolso_Flow') {
+      await registrarAuditoria({
+        accion: 'flow_reembolso_solicitado',
+        entidad: 'Venta',
+        registro_id: String(ventaCompleta.id),
+        resultado: 'exito',
+        req,
+        ip: null,
+        detalle: `estado=${ventaCompleta.flow_reembolso_estado || 'created'}`,
+      });
+    }
+
     return res.status(200).json(serializarVenta(ventaCompleta));
   } catch (err) {
     if (err.status && err.mensaje) {
@@ -1044,4 +1192,19 @@ const anular = async (req, res) => {
   }
 };
 
-module.exports = { registrar, listar, obtener, verificarYape, anular };
+module.exports = {
+  registrar,
+  listar,
+  obtener,
+  verificarYape,
+  anular,
+  // Helpers reutilizados por flow.controller.js para mantener reglas idénticas
+  INCLUDE_VENTA,
+  TIPOS_COMPROBANTE_VALIDOS,
+  MSG_SIN_TURNO,
+  MSG_FACTURA_NO_HABILITADA,
+  parsearIdPositivo,
+  extraerIdempotencyKey,
+  tieneValorTexto,
+  serializarVenta,
+};

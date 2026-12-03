@@ -36,7 +36,7 @@ const Venta = sequelize.define('Venta', {
     },
   },
   metodo_pago: {
-    type: DataTypes.ENUM('Efectivo', 'Yape'),
+    type: DataTypes.ENUM('Efectivo', 'Yape', 'Flow'),
     allowNull: false,
   },
   monto_total: {
@@ -139,6 +139,26 @@ const Venta = sequelize.define('Venta', {
     type: DataTypes.STRING(6),
     allowNull: true,
   },
+  flow_order: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+  },
+  flow_commerce_order: {
+    type: DataTypes.STRING(64),
+    allowNull: true,
+  },
+  flow_medio_pago: {
+    type: DataTypes.STRING(80),
+    allowNull: true,
+  },
+  flow_reembolso_id: {
+    type: DataTypes.STRING(64),
+    allowNull: true,
+  },
+  flow_reembolso_estado: {
+    type: DataTypes.STRING(30),
+    allowNull: true,
+  },
   estado_abono_yape: {
     type: DataTypes.STRING(30),
     allowNull: true,
@@ -218,6 +238,15 @@ const Venta = sequelize.define('Venta', {
         estado: 'Completada',
       },
       name: 'ventas_referencia_pago_completada_unique',
+    },
+    {
+      unique: true,
+      fields: ['flow_order'],
+      where: {
+        flow_order: { [Op.ne]: null },
+        estado: 'Completada',
+      },
+      name: 'ventas_flow_order_completada_unique',
     },
   ],
 });

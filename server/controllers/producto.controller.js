@@ -421,14 +421,18 @@ const crear = async (req, res) => {
 // ─── Actualizar un producto ───────────────────────────────────────────────────
 const actualizar = async (req, res) => {
   try {
-    const producto = await Producto.findByPk(req.params.id);
-    if (!producto) {
+    const { nombre, marca, categoria_id, proveedor_id, precio, codigo_barras, stock_minimo, maneja_vencimiento } = req.body;
+
+    if (maneja_vencimiento !== undefined && typeof maneja_vencimiento !== 'boolean') {
+      return res.status(400).json({ mensaje: 'El campo maneja_vencimiento debe ser booleano (true o false)' });
+    }
+
+    const productoPre = await Producto.findByPk(req.params.id);
+    if (!productoPre) {
       return res.status(404).json({ mensaje: 'Producto no encontrado' });
     }
 
-    const { nombre, marca, categoria_id, proveedor_id, precio, codigo_barras, stock_minimo, maneja_vencimiento } = req.body;
-
-    let nombreFinal = producto.nombre;
+    let nombreFinal = productoPre.nombre;
     if (nombre !== undefined) {
       nombreFinal = typeof nombre === 'string' ? nombre.trim() : '';
       if (!nombreFinal) {
@@ -436,7 +440,7 @@ const actualizar = async (req, res) => {
       }
     }
 
-    let marcaFinal = producto.marca;
+    let marcaFinal = productoPre.marca;
     if (marca !== undefined) {
       marcaFinal = typeof marca === 'string' ? marca.trim() : '';
       if (!marcaFinal) {
@@ -463,7 +467,7 @@ const actualizar = async (req, res) => {
         where: {
           nombre: { [Op.iLike]: escaparLike(nombreFinal) },
           marca: { [Op.iLike]: escaparLike(marcaFinal) },
-          id: { [Op.ne]: producto.id },
+          id: { [Op.ne]: productoPre.id },
         },
       });
       if (duplicado) {
@@ -475,7 +479,7 @@ const actualizar = async (req, res) => {
     const codigoBarrasFinal = normalizarCodigoBarras(codigo_barras);
     if (codigoBarrasFinal !== undefined && codigoBarrasFinal !== null) {
       const existe = await Producto.findOne({
-        where: { codigo_barras: codigoBarrasFinal, id: { [Op.ne]: producto.id } },
+        where: { codigo_barras: codigoBarrasFinal, id: { [Op.ne]: productoPre.id } },
       });
       if (existe) {
         return res.status(400).json({ mensaje: 'El código de barras ya está registrado en otro producto' });
@@ -491,28 +495,50 @@ const actualizar = async (req, res) => {
     }
 
     // Verificar que el proveedor exista (si se proporciona)
-    if (proveedor_id !== undefined) {
-      if (proveedor_id) {
-        const proveedor = await Proveedor.findByPk(proveedor_id);
-        if (!proveedor) {
-          return res.status(400).json({ mensaje: 'Proveedor no encontrado' });
-        }
+    if (proveedor_id !== undefined && proveedor_id) {
+      const proveedor = await Proveedor.findByPk(proveedor_id);
+      if (!proveedor) {
+        return res.status(400).json({ mensaje: 'Proveedor no encontrado' });
       }
-      producto.proveedor_id = proveedor_id || null;
     }
 
-    // Actualizar solo los campos recibidos
-    if (nombre !== undefined) producto.nombre = nombreFinal;
-    if (marca !== undefined) producto.marca = marcaFinal;
-    if (categoria_id !== undefined) producto.categoria_id = categoria_id;
-    if (precio !== undefined) producto.precio = precioFinal;
-    if (codigoBarrasFinal !== undefined) producto.codigo_barras = codigoBarrasFinal;
-    if (stock_minimo !== undefined) producto.stock_minimo = stockMinimoValidado.valor;
-    if (maneja_vencimiento !== undefined) producto.maneja_vencimiento = !!maneja_vencimiento;
+    const productoActualizado = await sequelize.transaction(async (t) => {
+      const producto = await Producto.findByPk(req.params.id, {
+        transaction: t,
+        lock: t.LOCK.UPDATE,
+      });
+      if (!producto) {
+        throw { status: 404, mensaje: 'Producto no encontrado' };
+      }
 
-    await producto.save();
+      if (maneja_vencimiento !== undefined && maneja_vencimiento !== Boolean(producto.maneja_vencimiento)) {
+        const lotesActivos = await EntradaMercaderia.count({
+          where: { producto_id: producto.id, cantidad_restante: { [Op.gt]: 0 } },
+          transaction: t,
+        });
+        if (Number(producto.stock || 0) > 0 || lotesActivos > 0) {
+          throw {
+            status: 400,
+            mensaje: 'No se puede cambiar el control de vencimiento mientras el producto tenga stock o lotes con saldo restante. Agota o da de baja los lotes primero.',
+          };
+        }
+      }
 
-    const productoActualizado = await Producto.findByPk(producto.id, { include: INCLUDE });
+      // Actualizar solo los campos permitidos recibidos (previene mass-assignment de stock/costo/activo)
+      if (nombre !== undefined) producto.nombre = nombreFinal;
+      if (marca !== undefined) producto.marca = marcaFinal;
+      if (categoria_id !== undefined) producto.categoria_id = categoria_id;
+      if (proveedor_id !== undefined) producto.proveedor_id = proveedor_id || null;
+      if (precio !== undefined) producto.precio = precioFinal;
+      if (codigoBarrasFinal !== undefined) producto.codigo_barras = codigoBarrasFinal;
+      if (stock_minimo !== undefined) producto.stock_minimo = stockMinimoValidado.valor;
+      if (maneja_vencimiento !== undefined) producto.maneja_vencimiento = maneja_vencimiento;
+
+      await producto.save({ transaction: t });
+
+      return Producto.findByPk(producto.id, { include: INCLUDE, transaction: t });
+    });
+
     await adjuntarProximasFechas([productoActualizado]);
     return res.status(200).json(formatearProducto(productoActualizado));
   } catch (err) {

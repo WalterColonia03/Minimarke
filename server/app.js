@@ -26,6 +26,7 @@ const configuracionRoutes = require('./routes/configuracion.routes');
 const cajaRoutes = require('./routes/caja.routes');
 const consultaRoutes = require('./routes/consulta.routes');
 const logAccesoRoutes = require('./routes/logAcceso.routes');
+const flowRoutes = require('./routes/flow.routes');
 
 // ─── Middlewares de hardening HTTP ───────────────────────────────────────────
 const {
@@ -121,6 +122,7 @@ const createApp = (options = {}) => {
   app.use('/api/caja', cajaRoutes);
   app.use('/api/consulta', consultaRoutes);
   app.use('/api/logs-acceso', logAccesoRoutes);
+  app.use('/api/pagos/flow', flowRoutes);
 
   // ─── Modo opt-in de frontend compilado (E2E/Playwright en proceso único) ────
   const serveClientDist =

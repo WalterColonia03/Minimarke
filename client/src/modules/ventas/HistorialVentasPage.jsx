@@ -14,6 +14,19 @@ import { generarComprobantePDF, construirNumeroComprobante } from '../../utils/c
 
 const MOTIVOS_PERDIDA = ['Vencido', 'Dañado', 'Robo o faltante', 'Consumo interno', 'Error de registro', 'Otro'];
 
+const OPCIONES_DEVOLUCION_FLOW = [
+  {
+    value: 'Reembolso_Flow',
+    label: 'Reembolso digital vía Flow Perú (conserva gaveta)',
+    descripcion: 'Solicita el reembolso a la pasarela Flow sin sacar efectivo físico de la gaveta.',
+  },
+  {
+    value: 'Efectivo',
+    label: 'Devolución en Efectivo (baja gaveta)',
+    descripcion: 'Se entrega efectivo físico de la gaveta al cliente (requiere saldo disponible).',
+  },
+];
+
 const OPCIONES_DEVOLUCION_YAPE = [
   {
     value: 'Efectivo',
@@ -120,6 +133,7 @@ export default function HistorialVentasPage() {
   const [ventaAAnular, setVentaAAnular] = useState(null);
   const [motivoAnular, setMotivoAnular] = useState('');
   const [metodoDevolucionYape, setMetodoDevolucionYape] = useState('');
+  const [metodoDevolucionFlow, setMetodoDevolucionFlow] = useState('');
   const [anulando, setAnulando] = useState(false);
   const anulandoRef = useRef(false);
   const [decisionesRepo, setDecisionesRepo] = useState({});
@@ -127,6 +141,7 @@ export default function HistorialVentasPage() {
   const abrirModalAnular = (venta) => {
     setVentaAAnular(venta);
     setMetodoDevolucionYape('');
+    setMetodoDevolucionFlow('');
     const iniciales = {};
     for (const detalle of venta.detalles || []) {
       iniciales[detalle.id] = { reponer: true, motivo: '', detalle: '' };
@@ -138,6 +153,7 @@ export default function HistorialVentasPage() {
     setVentaAAnular(null);
     setMotivoAnular('');
     setMetodoDevolucionYape('');
+    setMetodoDevolucionFlow('');
     setDecisionesRepo({});
   };
 
@@ -234,6 +250,10 @@ export default function HistorialVentasPage() {
       mostrarError('Debes seleccionar cómo se gestionará el abono Yape');
       return;
     }
+    if (ventaAAnular.metodo_pago === 'Flow' && !metodoDevolucionFlow) {
+      mostrarError('Debes seleccionar cómo se devolverá el pago Flow Perú');
+      return;
+    }
     for (const detalle of ventaAAnular.detalles || []) {
       const decision = decisionesRepo[detalle.id];
       if (!decision.reponer && !decision.motivo) {
@@ -256,7 +276,12 @@ export default function HistorialVentasPage() {
       await api.patch(`/ventas/${ventaAAnular.id}/anular`, {
         motivo: motivoAnular.trim(),
         detalles: detallesPayload,
-        metodo_devolucion: ventaAAnular.metodo_pago === 'Yape' ? metodoDevolucionYape : 'Efectivo',
+        metodo_devolucion:
+          ventaAAnular.metodo_pago === 'Yape'
+            ? metodoDevolucionYape
+            : ventaAAnular.metodo_pago === 'Flow'
+              ? metodoDevolucionFlow
+              : 'Efectivo',
       });
       mostrarExito(`Venta #${String(ventaAAnular.id).padStart(6, '0')} anulada`);
       cerrarModalAnular();
@@ -307,6 +332,7 @@ export default function HistorialVentasPage() {
           >
             <option value="">Todos</option>
             <option value="Efectivo">Efectivo</option>
+            <option value="Flow">Flow Perú</option>
             <option value="Yape">Yape</option>
           </select>
         </div>
@@ -379,6 +405,9 @@ export default function HistorialVentasPage() {
                         {v.referencia_pago && (
                           <div className="text-[11px] font-mono text-gray-400">Ref. {v.referencia_pago}</div>
                         )}
+                        {v.flow_order && (
+                          <div className="text-[11px] font-mono text-sky-600">Flow #{v.flow_order}</div>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-gray-600">
                         <div>{new Date(v.createdAt).toLocaleDateString('es-PE')}</div>
@@ -387,12 +416,14 @@ export default function HistorialVentasPage() {
                       <td className="px-4 py-3 text-gray-600">{v.usuario?.nombre || '-'}</td>
                       <td className="px-4 py-3">
                         <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                          v.metodo_pago === 'Yape'
-                            ? 'bg-purple-100 text-purple-700'
-                            : 'bg-green-100 text-green-700'
+                          v.metodo_pago === 'Flow'
+                            ? 'bg-sky-100 text-sky-700'
+                            : v.metodo_pago === 'Yape'
+                              ? 'bg-purple-100 text-purple-700'
+                              : 'bg-green-100 text-green-700'
                         }`}>
-                          {v.metodo_pago === 'Yape' ? <Smartphone className="h-3 w-3" /> : <Banknote className="h-3 w-3" />}
-                          {v.metodo_pago}
+                          {v.metodo_pago === 'Yape' ? <Smartphone className="h-3 w-3" /> : v.metodo_pago === 'Flow' ? <ShieldCheck className="h-3 w-3" /> : <Banknote className="h-3 w-3" />}
+                          {v.metodo_pago === 'Flow' ? 'Flow Perú' : v.metodo_pago}
                         </span>
                       </td>
                       <td className={`px-4 py-3 text-right font-medium ${v.estado === 'Anulada' ? 'text-gray-400 line-through' : 'text-gray-800'}`}>
@@ -421,6 +452,23 @@ export default function HistorialVentasPage() {
                               </span>
                             )}
                             <BadgesAbonoYape venta={v} />
+                          </div>
+                        ) : v.metodo_pago === 'Flow' ? (
+                          <div className="flex flex-col items-center gap-1">
+                            <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 px-2.5 py-0.5 text-xs font-medium text-sky-700">
+                              <ShieldCheck className="h-3.5 w-3.5" />
+                              Verificado por Flow
+                            </span>
+                            {v.estado === 'Anulada' && v.metodo_devolucion === 'Reembolso_Flow' && (
+                              <span className="inline-flex items-center rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-medium text-indigo-700">
+                                Reembolso Flow
+                              </span>
+                            )}
+                            {v.estado === 'Anulada' && v.metodo_devolucion === 'Efectivo' && (
+                              <span className="inline-flex items-center rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-medium text-rose-700">
+                                Devuelto · Efectivo
+                              </span>
+                            )}
                           </div>
                         ) : (
                           <span className="text-xs text-gray-400">—</span>
@@ -648,6 +696,24 @@ export default function HistorialVentasPage() {
                   </>
                 )}
 
+                {detalleVenta.metodo_pago === 'Flow' && (
+                  <>
+                    <div>
+                      <span className="text-xs text-gray-500">Pasarela</span>
+                      <p className="font-medium text-sky-700">
+                        Flow Perú {detalleVenta.flow_order ? `(Orden #${detalleVenta.flow_order})` : ''}
+                      </p>
+                    </div>
+                    <div>
+                      <span className="text-xs text-gray-500">Medio / Estado</span>
+                      <p className="font-medium">
+                        {detalleVenta.flow_medio_pago || 'Verificado en Flow'}
+                        {detalleVenta.flow_reembolso_id ? ` · Reembolso #${detalleVenta.flow_reembolso_id}` : ''}
+                      </p>
+                    </div>
+                  </>
+                )}
+
                 {detalleVenta.metodo_pago === 'Efectivo' && (
                   <>
                     <div>
@@ -695,16 +761,22 @@ export default function HistorialVentasPage() {
                   </button>
                 )}
 
-                {detalleVenta.estado !== 'Anulada' && (
-                  <button
-                    onClick={descargarComprobante}
-                    disabled={descargandoComprobante}
-                    className="flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 py-2 text-sm font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-60"
-                  >
-                    {descargandoComprobante ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
-                    {detalleVenta.tipo_comprobante === 'Factura' ? 'Descargar Factura Interna PDF' : 'Descargar Boleta Interna PDF'}
-                  </button>
-                )}
+                <button
+                  onClick={descargarComprobante}
+                  disabled={descargandoComprobante}
+                  className={`flex w-full items-center justify-center gap-2 rounded-lg py-2 text-sm font-semibold text-white transition-colors disabled:opacity-60 ${
+                    detalleVenta.estado === 'Anulada'
+                      ? 'bg-red-600 hover:bg-red-700'
+                      : 'bg-indigo-600 hover:bg-indigo-700'
+                  }`}
+                >
+                  {descargandoComprobante ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
+                  {detalleVenta.estado === 'Anulada'
+                    ? 'Descargar copia ANULADA PDF'
+                    : detalleVenta.tipo_comprobante === 'Factura'
+                      ? 'Descargar Factura Interna PDF'
+                      : 'Descargar Boleta Interna PDF'}
+                </button>
               </div>
             </div>
           </div>
@@ -725,6 +797,38 @@ export default function HistorialVentasPage() {
               Monto: <strong>S/ {Number(ventaAAnular.monto_total).toFixed(2)}</strong> ({ventaAAnular.metodo_pago}).
               Se ajustará el turno abierto. Esta acción no se puede deshacer.
             </p>
+
+            {/* Selector explícito de opciones para ventas Flow Perú */}
+            {ventaAAnular.metodo_pago === 'Flow' && (
+              <div className="mb-4 space-y-2">
+                <label className="block text-xs font-semibold uppercase tracking-wide text-gray-600">
+                  Gestión de devolución Flow Perú <span className="text-red-500">*</span>
+                </label>
+                {OPCIONES_DEVOLUCION_FLOW.map((op) => (
+                  <label
+                    key={op.value}
+                    className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 transition-colors ${
+                      metodoDevolucionFlow === op.value
+                        ? 'border-indigo-500 bg-indigo-50/60'
+                        : 'border-gray-200 hover:bg-gray-50'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="metodo_devolucion_flow"
+                      value={op.value}
+                      checked={metodoDevolucionFlow === op.value}
+                      onChange={(e) => setMetodoDevolucionFlow(e.target.value)}
+                      className="mt-0.5 h-4 w-4 text-indigo-600 focus:ring-indigo-400"
+                    />
+                    <div>
+                      <p className="text-sm font-medium text-gray-800">{op.label}</p>
+                      <p className="text-xs text-gray-500">{op.descripcion}</p>
+                    </div>
+                  </label>
+                ))}
+              </div>
+            )}
 
             {/* Selector explícito de 3 opciones para ventas Yape (DEC-VEN-03) */}
             {ventaAAnular.metodo_pago === 'Yape' && (

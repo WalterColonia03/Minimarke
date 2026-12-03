@@ -4,6 +4,7 @@ import {
   Search, X, Trash2, Minus, Plus, Banknote, RefreshCw,
   CheckCircle, Loader2, ShoppingCart, ChevronLeft, ChevronRight,
   ScanLine, ChevronDown, ChevronUp, FileText, QrCode, AlertTriangle, Clock,
+  CreditCard, ExternalLink, ShieldCheck,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useStockSync } from '../../context/StockSyncContext';
@@ -106,11 +107,13 @@ function ModalComprobante({ venta, empresa, pdfError, onCerrar, onDescargarPDF }
             </span>
           )}
           <span className={`rounded-full px-3 py-1 text-xs font-semibold ${
-            venta.metodo_pago === 'Yape'
-              ? 'bg-purple-100 text-purple-700'
-              : 'bg-green-100 text-green-700'
+            venta.metodo_pago === 'Flow'
+              ? 'bg-sky-100 text-sky-700'
+              : venta.metodo_pago === 'Yape'
+                ? 'bg-purple-100 text-purple-700'
+                : 'bg-green-100 text-green-700'
           }`}>
-            {venta.metodo_pago}
+            {venta.metodo_pago === 'Flow' ? 'Flow Perú' : venta.metodo_pago}
           </span>
         </div>
 
@@ -126,6 +129,15 @@ function ModalComprobante({ venta, empresa, pdfError, onCerrar, onDescargarPDF }
           <p className="mt-2 text-sm text-gray-500 text-center">
             Monto recibido: S/ {Number(venta?.monto_recibido).toFixed(2)}
             {' '}— Vuelto: S/ {Number(venta?.vuelto || 0).toFixed(2)}
+          </p>
+        )}
+
+        {venta?.metodo_pago === 'Flow' && (
+          <p className="mt-2 rounded-lg bg-sky-50 px-3 py-1.5 text-center text-xs font-medium text-sky-800">
+            <ShieldCheck className="mr-1 inline h-3.5 w-3.5" />
+            Pago verificado por Flow Perú — S/ {Number(venta?.monto_total || 0).toFixed(2)}
+            {venta?.flow_order && ` · Orden #${venta.flow_order}`}
+            {venta?.flow_medio_pago && ` (${venta.flow_medio_pago})`}
           </p>
         )}
 
@@ -383,6 +395,16 @@ export default function VentasPage() {
   const [pasoYape, setPasoYape] = useState('inicio'); // inicio|mostrando
   const [nroAutorizacion, setNroAutorizacion] = useState('');
 
+  // Pasarela digital Flow Perú (web.flow.cl/es-pe/)
+  const [flowConfig, setFlowConfig] = useState({ habilitado: true, moneda: 'PEN', ambiente: 'sandbox' });
+  const [flowEmailPagador, setFlowEmailPagador] = useState('');
+  const [flowOrden, setFlowOrden] = useState(null);
+  const [flowQrDataUrl, setFlowQrDataUrl] = useState('');
+  const [verificandoFlow, setVerificandoFlow] = useState(false);
+  const [flowMensajeEstado, setFlowMensajeEstado] = useState('');
+  const [avisoFlowInvalidado, setAvisoFlowInvalidado] = useState(false);
+  const verificandoFlowRef = useRef(false);
+
   // Tipo de comprobante ('Boleta' | 'Factura') y datos Art. 8.3.10 SUNAT (DEC-VEN-02)
   const [tipoComprobante, setTipoComprobante] = useState('Boleta');
   const [identificacionSolicitada, setIdentificacionSolicitada] = useState(false);
@@ -466,6 +488,17 @@ export default function VentasPage() {
   useEffect(() => { cargarProductos(); }, [stockVersion, cargarProductos]);
   useEffect(() => { cargarTurno(); }, [cargarTurno]);
 
+  useEffect(() => {
+    if (esSoloLectura) return;
+    api.get('/pagos/flow/config')
+      .then(({ data }) => {
+        if (data && typeof data === 'object') setFlowConfig(data);
+      })
+      .catch(() => {
+        // Mantiene fallback silencioso; el backend validará al crear la orden
+      });
+  }, [esSoloLectura]);
+
   // Si la configuración deshabilita Factura, regresar a Boleta automáticamente.
   useEffect(() => {
     if (!emiteFactura && tipoComprobante === 'Factura') {
@@ -473,8 +506,8 @@ export default function VentasPage() {
     }
   }, [emiteFactura, tipoComprobante]);
 
-  // DEC-VEN-01: invalidar automáticamente la confirmación Yape si cambian los
-  // ítems o cantidades del carrito, para evitar cobrar un monto distinto al confirmado.
+  // DEC-VEN-01: invalidar automáticamente la confirmación Yape o la orden Flow
+  // pendiente si cambian los ítems o cantidades del carrito.
   const firmaCarrito = useMemo(
     () => carrito.map((i) => `${i.id}:${i.cantidad}`).join('|'),
     [carrito]
@@ -491,8 +524,14 @@ export default function VentasPage() {
         setPasoYape('inicio');
         setAvisoYapeInvalidado(false);
       }
+      if (flowOrden) {
+        setFlowOrden(null);
+        setFlowQrDataUrl('');
+        setFlowMensajeEstado('');
+        setAvisoFlowInvalidado(carrito.length > 0);
+      }
     }
-  }, [firmaCarrito, yapeConfirmado, carrito.length]);
+  }, [firmaCarrito, yapeConfirmado, flowOrden, carrito.length]);
 
   // Reinicia la clave de idempotencia ante cualquier cambio de intención de cobro.
   useEffect(() => {
@@ -803,6 +842,11 @@ export default function VentasPage() {
     setPdfError('');
     setPasoYape('inicio');
     setNroAutorizacion('');
+    setFlowEmailPagador('');
+    setFlowOrden(null);
+    setFlowQrDataUrl('');
+    setFlowMensajeEstado('');
+    setAvisoFlowInvalidado(false);
     inputCodigoRef.current?.focus();
   };
 
@@ -890,13 +934,15 @@ export default function VentasPage() {
       const { data } = await api.get(`/consulta/ruc/${ruc}`, { signal: controller.signal });
       if (reqSeq !== rucReqSeqRef.current) return;
 
-      if (data.estado && data.estado.toUpperCase() !== 'ACTIVO') {
-        setError(`RUC dado de baja en SUNAT (estado: ${data.estado})`);
+      const estadoSunat = typeof data.estado === 'string' ? data.estado.trim().toUpperCase() : '';
+      const condicionSunat = typeof data.condicion === 'string' ? data.condicion.trim().toUpperCase() : '';
+      if (estadoSunat !== 'ACTIVO') {
+        setError(`RUC no habilitado en SUNAT (estado: ${data.estado || 'SIN ESTADO'})`);
         setRucNoEncontrado(ruc);
         return;
       }
-      if (data.condicion && data.condicion.toUpperCase() !== 'HABIDO') {
-        setError(`RUC con domicilio no habido en SUNAT (condición: ${data.condicion})`);
+      if (condicionSunat !== 'HABIDO') {
+        setError(`RUC con domicilio no acreditado en SUNAT (condición: ${data.condicion || 'SIN CONDICIÓN'})`);
         setRucNoEncontrado(ruc);
         return;
       }
@@ -1070,6 +1116,190 @@ export default function VentasPage() {
   const descargarPDF = () => {
     if (ventaExitosa) generarYDescargarComprobante(ventaExitosa);
   };
+
+  const construirPayloadVentaBase = useCallback(() => {
+    const docLimpio = clienteDoc.trim();
+    const apellidosLimpios = clienteApellidos.trim();
+    const nombresLimpios = clienteNombres.trim();
+    const nombreCompuesto = `${nombresLimpios} ${apellidosLimpios}`.trim();
+
+    return {
+      items: carrito.map((item) => ({
+        producto_id: item.id,
+        cantidad: item.cantidad,
+      })),
+      tipo_comprobante: tipoComprobante === 'Factura' ? 'Factura' : 'Boleta',
+      ...(tipoComprobante === 'Boleta' && requiereIdentificacionBoleta
+        ? {
+            identificacion_solicitada: identificacionSolicitada,
+            cliente_tipo_doc: clienteTipoDoc,
+            cliente_doc: docLimpio,
+            cliente_dni: clienteTipoDoc === 'DNI' ? docLimpio : null,
+            cliente_apellidos: apellidosLimpios,
+            cliente_nombres: nombresLimpios,
+            cliente_nombre: nombreCompuesto,
+          }
+        : {}),
+      ...(tipoComprobante === 'Factura'
+        ? {
+            cliente_ruc: clienteRuc,
+          }
+        : {}),
+    };
+  }, [
+    carrito,
+    tipoComprobante,
+    requiereIdentificacionBoleta,
+    identificacionSolicitada,
+    clienteTipoDoc,
+    clienteDoc,
+    clienteApellidos,
+    clienteNombres,
+    clienteRuc,
+  ]);
+
+  const confirmarOrdenFlow = useCallback(async (tokenFlow, { silencioso = false } = {}) => {
+    if (!tokenFlow || verificandoFlowRef.current) return;
+    verificandoFlowRef.current = true;
+    if (!silencioso) setVerificandoFlow(true);
+    try {
+      const { data } = await api.post(`/pagos/flow/${encodeURIComponent(tokenFlow)}/confirmar`);
+      if (data?.estado === 'Pagado' && data?.venta) {
+        setFlowOrden(null);
+        setFlowQrDataUrl('');
+        setFlowMensajeEstado('');
+        setVentaExitosa(data.venta);
+        setModalComprobante(true);
+        generarYDescargarComprobante(data.venta);
+        cargarProductos();
+        cargarTurno();
+        notificarCambioStock();
+      } else if (data?.estado === 'Pendiente') {
+        setFlowMensajeEstado('Pago aún pendiente en Flow Perú. Completa el pago en la pasarela y vuelve a verificar.');
+      } else if (data?.estado === 'Rechazado' || data?.estado === 'Anulado') {
+        setFlowOrden(null);
+        setFlowQrDataUrl('');
+        setFlowMensajeEstado('');
+        setError(`El pago en Flow fue ${data.estado.toLowerCase()}. No se emitió ninguna venta ni se descontó stock.`);
+      }
+    } catch (err) {
+      if (err.response?.status === 409 && err.response?.data?.estado === 'Conflicto') {
+        setFlowOrden(null);
+        setFlowQrDataUrl('');
+        setError(
+          err.response?.data?.mensaje ||
+            'Pago cobrado en Flow pero en conflicto de stock o turno. Solicita reembolso desde Historial/Flow.'
+        );
+      } else if (!silencioso) {
+        setError(err.response?.data?.mensaje || 'No se pudo verificar el estado del pago en Flow Perú.');
+      }
+    } finally {
+      verificandoFlowRef.current = false;
+      if (!silencioso) setVerificandoFlow(false);
+    }
+  }, [cargarProductos, cargarTurno, notificarCambioStock]);
+
+  const crearOrdenFlow = async () => {
+    if (enviandoVentaRef.current) return;
+    enviandoVentaRef.current = true;
+    try {
+      setError('');
+      setFlowMensajeEstado('');
+      setAvisoFlowInvalidado(false);
+
+      if (configBloqueada || configCargando) {
+        setError('No se puede emitir comprobantes mientras la configuración del negocio no esté disponible.');
+        return;
+      }
+      if (estadoTurno !== 'abierto') {
+        setError(
+          estadoTurno === 'error_consulta'
+            ? 'No se ha confirmado tu turno de caja activo. Reintenta la verificación antes de cobrar.'
+            : 'No puedes realizar ventas porque no tienes un turno de caja abierto. Abre un turno para continuar.'
+        );
+        return;
+      }
+      if (tipoComprobante === 'Factura' && !emiteFactura) {
+        setError('La configuración tributaria actual no habilita la emisión de Facturas.');
+        return;
+      }
+      if (!datosClienteValidos()) {
+        setError('Completa y valida los datos obligatorios del comprobante antes de generar el cobro en Flow.');
+        return;
+      }
+      const emailTrim = flowEmailPagador.trim();
+      if (emailTrim && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrim)) {
+        setError('Ingresa un correo válido para enviar el recibo de Flow Perú o déjalo vacío.');
+        return;
+      }
+      if (!carrito.length) {
+        setError('Agrega al menos un producto al carrito.');
+        return;
+      }
+
+      setLoading(true);
+      try {
+        if (!idempotencyKeyRef.current) {
+          idempotencyKeyRef.current = generarIdempotencyKey();
+        }
+        const { data } = await api.post(
+          '/pagos/flow/crear',
+          {
+            ...construirPayloadVentaBase(),
+            ...(emailTrim ? { email_pagador: emailTrim } : {}),
+          },
+          { headers: { 'Idempotency-Key': idempotencyKeyRef.current } }
+        );
+        idempotencyKeyRef.current = null;
+        setFlowOrden(data);
+        setFlowMensajeEstado('Orden creada en Flow Perú. Escanea el QR o abre el enlace para completar el pago.');
+        if (data?.checkout_url) {
+          const { default: QRCode } = await import('qrcode');
+          const urlQr = await QRCode.toDataURL(data.checkout_url, {
+            errorCorrectionLevel: 'M',
+            margin: 1,
+            width: 192,
+          });
+          setFlowQrDataUrl(urlQr);
+        }
+      } catch (err) {
+        setError(err.response?.data?.mensaje || 'No se pudo iniciar el cobro con Flow Perú.');
+      } finally {
+        setLoading(false);
+      }
+    } finally {
+      enviandoVentaRef.current = false;
+    }
+  };
+
+  // Auto-polling mientras exista una orden Flow pendiente en el POS
+  useEffect(() => {
+    if (!flowOrden?.flow_token || flowOrden.estado !== 'Pendiente' || esSoloLectura) return undefined;
+    const timer = setInterval(() => {
+      confirmarOrdenFlow(flowOrden.flow_token, { silencioso: true });
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [flowOrden, esSoloLectura, confirmarOrdenFlow]);
+
+  // Confirmar automáticamente cuando Flow redirige de vuelta a /ventas?flow_token=...
+  const flowReturnHandledRef = useRef('');
+  useEffect(() => {
+    if (esSoloLectura || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const tokenRetorno = params.get('flow_token') || params.get('token');
+    const errorRetorno = params.get('flow_error');
+    if (errorRetorno) {
+      setError('El retorno desde Flow Perú llegó con un token inválido. Verifica el estado en el panel.');
+      window.history.replaceState({}, document.title, window.location.pathname);
+      return;
+    }
+    if (tokenRetorno && flowReturnHandledRef.current !== tokenRetorno) {
+      flowReturnHandledRef.current = tokenRetorno;
+      setMetodoPago('Flow');
+      window.history.replaceState({}, document.title, window.location.pathname);
+      confirmarOrdenFlow(tokenRetorno, { silencioso: false });
+    }
+  }, [esSoloLectura, confirmarOrdenFlow]);
 
   const cerrarComprobante = () => {
     setModalComprobante(false);
@@ -1657,12 +1887,120 @@ export default function VentasPage() {
                 setAvisoYapeInvalidado(false);
                 setPasoYape('inicio');
                 setNroAutorizacion('');
+                setFlowOrden(null);
+                setFlowQrDataUrl('');
+                setFlowMensajeEstado('');
+                setAvisoFlowInvalidado(false);
+                setError('');
               }}
               className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
             >
               <option value="Efectivo">Efectivo</option>
-              <option value="Yape">Yape</option>
+              <option value="Flow">Flow Perú (Tarjeta / Yape / PagoEfectivo)</option>
+              <option value="Yape">Yape / IziPay POS (referencia manual)</option>
             </select>
+
+            {metodoPago === 'Flow' && (
+              <div className="mt-3 space-y-3">
+                {avisoFlowInvalidado && !flowOrden && (
+                  <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>El carrito cambió: genera un nuevo cobro en Flow Perú por S/ {total.toFixed(2)}.</span>
+                  </div>
+                )}
+
+                {!flowOrden ? (
+                  <div className="space-y-3 rounded-xl border-2 border-dashed border-sky-200 bg-sky-50/70 p-4">
+                    <div className="flex items-center justify-between gap-2 text-sky-800">
+                      <span className="flex items-center gap-1.5 text-sm font-semibold">
+                        <CreditCard className="h-4 w-4" />
+                        Pasarela Digital Flow Perú
+                      </span>
+                      <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[11px] font-medium text-sky-700">
+                        {flowConfig?.ambiente === 'produccion' ? 'Producción' : 'Sandbox'} · {flowConfig?.moneda || 'PEN'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-gray-600">
+                      Genera un link/QR oficial en <strong>Flow Perú</strong> por <strong>S/ {total.toFixed(2)}</strong>. La venta se registra únicamente cuando Flow confirma el pago.
+                    </p>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-gray-600">
+                        Correo del cliente para recibo Flow (opcional)
+                      </label>
+                      <input
+                        type="email"
+                        value={flowEmailPagador}
+                        onChange={(e) => setFlowEmailPagador(e.target.value)}
+                        placeholder="cliente@ejemplo.pe"
+                        className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-sky-400"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={crearOrdenFlow}
+                      disabled={
+                        loading ||
+                        !turnoConfirmadoAbierto ||
+                        configBloqueada ||
+                        configCargando ||
+                        carrito.length === 0 ||
+                        !datosClienteValidos()
+                      }
+                      className="flex w-full items-center justify-center gap-2 rounded-lg bg-sky-600 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <QrCode className="h-4 w-4" />}
+                      {loading ? 'Conectando con Flow...' : 'Generar cobro en Flow Perú'}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-3 rounded-xl border border-sky-200 bg-sky-50/80 p-4">
+                    <div className="flex items-center justify-between text-xs font-semibold text-sky-800">
+                      <span>Orden Flow #{flowOrden.flow_order || flowOrden.id}</span>
+                      <span>S/ {Number(flowOrden.monto || total).toFixed(2)}</span>
+                    </div>
+                    {flowQrDataUrl && (
+                      <div className="flex justify-center rounded-lg bg-white p-2">
+                        <img src={flowQrDataUrl} alt="QR de cobro Flow Perú" className="h-36 w-36" />
+                      </div>
+                    )}
+                    {flowMensajeEstado && (
+                      <p className="rounded-lg bg-white px-3 py-2 text-xs text-sky-900">
+                        {flowMensajeEstado}
+                      </p>
+                    )}
+                    <a
+                      href={flowOrden.checkout_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex w-full items-center justify-center gap-2 rounded-lg border border-sky-300 bg-white py-2 text-xs font-semibold text-sky-700 hover:bg-sky-100"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      Abrir pasarela Flow
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => confirmarOrdenFlow(flowOrden.flow_token)}
+                      disabled={verificandoFlow}
+                      className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60"
+                    >
+                      {verificandoFlow ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
+                      {verificandoFlow ? 'Verificando con Flow...' : 'Verificar pago en Flow'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFlowOrden(null);
+                        setFlowQrDataUrl('');
+                        setFlowMensajeEstado('');
+                      }}
+                      className="w-full rounded-lg border border-gray-200 bg-white py-1.5 text-xs text-gray-600 hover:bg-gray-50"
+                    >
+                      Cancelar orden actual
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             {metodoPago === 'Yape' && (
               <div className="mt-3 space-y-3">
@@ -1816,21 +2154,23 @@ export default function VentasPage() {
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={realizarVenta}
-              disabled={!puedeVender || loading}
-              className="mt-4 flex w-full items-center justify-center gap-2 rounded-lg bg-[#6366f1] py-3 font-semibold text-white transition-colors hover:bg-indigo-600 disabled:cursor-not-allowed disabled:opacity-70"
-            >
-              {loading ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Procesando...
-                </>
-              ) : (
-                'Realizar Venta'
-              )}
-            </button>
+            {metodoPago !== 'Flow' && (
+              <button
+                type="button"
+                onClick={realizarVenta}
+                disabled={!puedeVender || loading}
+                className="mt-4 flex w-full items-center justify-center gap-2 rounded-lg bg-[#6366f1] py-3 font-semibold text-white transition-colors hover:bg-indigo-600 disabled:cursor-not-allowed disabled:opacity-70"
+              >
+                {loading ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Procesando...
+                  </>
+                ) : (
+                  'Realizar Venta'
+                )}
+              </button>
+            )}
 
             <button
               type="button"

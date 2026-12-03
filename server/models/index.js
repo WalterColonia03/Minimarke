@@ -17,6 +17,7 @@ const Turno              = require('./Turno');
 const MovimientoCaja     = require('./MovimientoCaja');
 const ConsumoLote        = require('./ConsumoLote');
 const AjusteInventario   = require('./AjusteInventario');
+const PagoFlow           = require('./PagoFlow');
 
 // ─── Asociaciones ─────────────────────────────────────────────────────────────
 
@@ -182,6 +183,16 @@ Venta.hasOne(MovimientoCaja,    { foreignKey: 'venta_id', as: 'movimiento_caja' 
 MovimientoCaja.belongsTo(Usuario, { foreignKey: 'usuario_id', as: 'usuario' });
 Usuario.hasMany(MovimientoCaja,   { foreignKey: 'usuario_id', as: 'movimientos_caja' });
 
+// PagoFlow → Usuario / Turno / Venta
+PagoFlow.belongsTo(Usuario, { foreignKey: 'usuario_id', as: 'usuario' });
+Usuario.hasMany(PagoFlow,   { foreignKey: 'usuario_id', as: 'pagos_flow' });
+
+PagoFlow.belongsTo(Turno, { foreignKey: 'turno_id', as: 'turno' });
+Turno.hasMany(PagoFlow,   { foreignKey: 'turno_id', as: 'pagos_flow' });
+
+PagoFlow.belongsTo(Venta, { foreignKey: 'venta_id', as: 'venta' });
+Venta.hasOne(PagoFlow,    { foreignKey: 'venta_id', as: 'pagoFlow' });
+
 // ─── Exportar ─────────────────────────────────────────────────────────────────
 module.exports = {
   sequelize,
@@ -201,4 +212,5 @@ module.exports = {
   MovimientoCaja,
   ConsumoLote,
   AjusteInventario,
+  PagoFlow,
 };

@@ -4,6 +4,7 @@ const { runMigrations } = require('./migrate');
 const { bootstrapTestActors } = require('./bootstrap-test-actors');
 
 const ALL_TABLES = [
+  'pagos_flow',
   'consumos_lote',
   'movimientos_caja',
   'detalle_ventas',

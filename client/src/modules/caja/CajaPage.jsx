@@ -359,7 +359,7 @@ export default function CajaPage() {
           </div>
 
           {/* Totales en tiempo real */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <div className={`grid grid-cols-1 gap-4 ${totales.flow !== undefined ? 'sm:grid-cols-4' : 'sm:grid-cols-3'}`}>
             <div className="rounded-xl bg-white p-4 shadow-sm border border-gray-100">
               <p className="text-xs text-gray-500 font-medium uppercase">Apertura</p>
               <p className="mt-1 text-2xl font-bold text-gray-800">{fmt(turno.monto_apertura)}</p>
@@ -372,6 +372,12 @@ export default function CajaPage() {
               <p className="text-xs text-gray-500 font-medium uppercase">Total Yape/IziPay (turno)</p>
               <p className="mt-1 text-2xl font-bold text-purple-600">{fmt(totales.yape)}</p>
             </div>
+            {totales.flow !== undefined && (
+              <div className="rounded-xl bg-white p-4 shadow-sm border border-sky-100">
+                <p className="text-xs text-sky-700 font-medium uppercase">Total Flow Perú (pasarela)</p>
+                <p className="mt-1 text-2xl font-bold text-sky-600">{fmt(totales.flow)}</p>
+              </div>
+            )}
           </div>
 
           {/* Movimientos */}

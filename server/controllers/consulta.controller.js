@@ -1,4 +1,5 @@
 const { consultarDniReniec, consultarRucSunat } = require('../services/consulta.service');
+const { validarRucPeru } = require('../utils/ruc');
 
 const manejarError = (res, err, mensajePorDefecto) => {
   if (err.status && err.mensaje) {
@@ -29,14 +30,15 @@ const consultarDni = async (req, res) => {
 const consultarRuc = async (req, res) => {
   try {
     const { ruc } = req.params;
-    if (!/^\d{11}$/.test(ruc)) {
-      return res.status(400).json({ mensaje: 'El RUC debe tener 11 dígitos' });
+    const validRuc = validarRucPeru(ruc);
+    if (!validRuc.ok) {
+      return res.status(400).json({ mensaje: validRuc.error });
     }
 
     const opciones = process.env.NODE_ENV === 'test'
       ? { mockMode: req.get('x-test-sunat-mode') }
       : {};
-    const data = await consultarRucSunat(ruc, opciones);
+    const data = await consultarRucSunat(validRuc.ruc, opciones);
     return res.status(200).json(data);
   } catch (err) {
     return manejarError(res, err, 'No se pudo conectar con el servicio de SUNAT. Intenta nuevamente en unos minutos.');

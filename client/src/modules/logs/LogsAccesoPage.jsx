@@ -34,6 +34,10 @@ const ACCIONES_CATALOGO = [
   { grupo: 'Operativo Comercial (180 días)', valor: 'caja_egreso_manual', label: 'Egreso manual de caja' },
   { grupo: 'Operativo Comercial (180 días)', valor: 'venta_anulada', label: 'Venta anulada' },
   { grupo: 'Operativo Comercial (180 días)', valor: 'yape_conciliado', label: 'Pago Yape conciliado' },
+  { grupo: 'Operativo Comercial (180 días)', valor: 'flow_pago_iniciado', label: 'Pago Flow iniciado' },
+  { grupo: 'Operativo Comercial (180 días)', valor: 'flow_pago_confirmado', label: 'Pago Flow confirmado' },
+  { grupo: 'Operativo Comercial (180 días)', valor: 'flow_pago_conflicto', label: 'Pago Flow en conflicto' },
+  { grupo: 'Operativo Comercial (180 días)', valor: 'flow_reembolso_solicitado', label: 'Reembolso Flow solicitado' },
   { grupo: 'Operativo Comercial (180 días)', valor: 'proveedor_alta_manual', label: 'Alta manual de proveedor' },
   { grupo: 'Operativo Comercial (180 días)', valor: 'reporte_exportado', label: 'Reporte exportado' },
 ];
@@ -47,6 +51,7 @@ const ENTIDADES_CATALOGO = [
   'Configuracion',
   'Turno',
   'Venta',
+  'PagoFlow',
   'Proveedor',
   'Reporte',
   'Auditoria',

@@ -123,7 +123,14 @@ export function construirNumeroComprobante(venta, empresa) {
   return `${serie}-${String(venta?.id ?? 0).padStart(8, '0')}`;
 }
 
-// ─── Desglose de montos (operación gravada/inafecta + IGV) ────────────────
+export function construirNombreArchivoComprobante(venta, empresa) {
+  const esFactura = esFacturaVenta(venta);
+  const numero = construirNumeroComprobante(venta, empresa);
+  const prefijo = venta?.estado === 'Anulada' ? 'ANULADO_' : '';
+  return `${prefijo}${esFactura ? 'factura_interna' : 'boleta_interna'}_${numero}.pdf`;
+}
+
+// ─── Desglose de montos (operación gravada/inafecta + IGV en centavos exactos)
 
 export function calcularDesglose(venta, igvRate) {
   const detalles = venta?.detalles || venta?.items || [];
@@ -146,10 +153,15 @@ export function calcularDesglose(venta, igvRate) {
       ? Number(venta.igv_porcentaje_snapshot) / 100
       : Number(igvRate ?? 0.18);
 
-  const total = Number(venta?.monto_total ?? venta?.total ?? filas.reduce((s, f) => s + f.subtotal, 0));
+  const totalBruto = Number(venta?.monto_total ?? venta?.total ?? filas.reduce((s, f) => s + f.subtotal, 0));
+  const totalCentavos = Math.round((Number.isFinite(totalBruto) ? totalBruto : 0) * 100);
   const tieneIgv = tasaEfectiva > 0;
-  const gravada = tieneIgv ? total / (1 + tasaEfectiva) : 0;
-  const igv = tieneIgv ? total - gravada : 0;
+  const gravadaCentavos = tieneIgv ? Math.round(totalCentavos / (1 + tasaEfectiva)) : 0;
+  const igvCentavos = tieneIgv ? totalCentavos - gravadaCentavos : 0;
+
+  const total = totalCentavos / 100;
+  const gravada = gravadaCentavos / 100;
+  const igv = igvCentavos / 100;
   const inafecta = tieneIgv ? 0 : total;
 
   return { filas, total, gravada, igv, inafecta, tieneIgv, igvRate: tasaEfectiva };
@@ -222,28 +234,13 @@ export function construirContenidoQR({ venta, empresa, numero, desglose, fecha }
 
 // ─── Generación del PDF (Comprobante interno de venta) ─────────────────────
 
-export async function generarComprobantePDF(venta, empresa, igvRate) {
-  const error = validarComprobante(venta, empresa);
-  if (error) throw new Error(error);
-
-  const [{ default: html2pdf }, { default: QRCode }] = await Promise.all([
-    import('html2pdf.js'),
-    import('qrcode'),
-  ]);
-
+export function construirHtmlComprobante({ venta, empresa, igvRate, qrDataUrl = '' } = {}) {
   const emisor = resolverEmisorComprobante(venta, empresa, igvRate);
   const esFactura = esFacturaVenta(venta);
+  const esAnulada = venta?.estado === 'Anulada';
   const numero = construirNumeroComprobante(venta, emisor);
   const desglose = calcularDesglose(venta, emisor.igvRate);
   const fecha = new Date(venta.createdAt || Date.now());
-  const contenidoQR = construirContenidoQR({ venta, empresa: emisor, numero, desglose, fecha });
-
-  const qrDataUrl = await QRCode.toDataURL(contenidoQR, {
-    errorCorrectionLevel: 'M',
-    margin: 1,
-    width: 200,
-    color: { dark: '#111827', light: '#ffffff' },
-  });
 
   const docBoleta = venta.cliente_doc || venta.cliente_dni || '';
   const tipoDocLabel = esFactura
@@ -258,6 +255,27 @@ export async function generarComprobantePDF(venta, empresa, igvRate) {
     : (nombreCompuestoBoleta || venta.cliente?.nombre || venta.cliente_razon_social || 'Cliente varios');
   const direccionCliente = esFactura ? venta.cliente_direccion : '';
 
+  const colorAcento = esAnulada ? '#dc2626' : '#6366f1';
+  const colorAcentoOscuro = esAnulada ? '#991b1b' : '#4338ca';
+  const bgAcentoSuave = esAnulada ? '#fef2f2' : '#eef2ff';
+  const metodoPagoTexto =
+    venta.metodo_pago === 'Flow'
+      ? `Flow Perú${venta.flow_order ? ` (Orden #${venta.flow_order})` : ''}`
+      : venta.metodo_pago === 'Yape'
+        ? `Yape/IziPay${venta.referencia_pago ? ` (Ref. ${venta.referencia_pago})` : ''}`
+        : 'Efectivo';
+
+  const bannerAnuladaHtml = esAnulada
+    ? `
+      <div style="border:2px solid #dc2626;border-radius:10px;background:#fef2f2;padding:10px 14px;margin-bottom:12px;text-align:center;">
+        <div style="font-size:14px;font-weight:800;color:#b91c1c;letter-spacing:.8px;">
+          COMPROBANTE ANULADO — SIN VALOR
+        </div>
+        ${venta.motivo_anulacion ? `<div style="margin-top:3px;font-size:10px;color:#7f1d1d;">Motivo: ${esc(venta.motivo_anulacion)}</div>` : ''}
+        ${venta.anulado_en ? `<div style="margin-top:2px;font-size:9px;color:#991b1b;">Anulado el ${formatearFechaLimaVisible(venta.anulado_en)}</div>` : ''}
+      </div>`
+    : '';
+
   const filasHTML = desglose.filas.map((f, i) => `
     <tr style="background:${i % 2 === 0 ? '#ffffff' : '#f9fafb'};">
       <td style="padding:6px 8px;text-align:center;border-bottom:1px solid #f3f4f6;">${f.cantidad}</td>
@@ -268,10 +286,9 @@ export async function generarComprobantePDF(venta, empresa, igvRate) {
     </tr>
   `).join('');
 
-  const container = document.createElement('div');
-  container.innerHTML = `
+  return `
     <div style="width:190mm;padding:14mm 16mm;font-family:'Segoe UI',Arial,Helvetica,sans-serif;color:#1f2937;background:#ffffff;box-sizing:border-box;">
-
+      ${bannerAnuladaHtml}
       <table style="width:100%;border-collapse:collapse;margin-bottom:12px;">
         <tr>
           <td style="width:56%;vertical-align:top;">
@@ -283,23 +300,23 @@ export async function generarComprobantePDF(venta, empresa, igvRate) {
             </div>
           </td>
           <td style="width:44%;vertical-align:top;">
-            <div style="float:right;width:240px;border:1.5px solid #6366f1;border-radius:10px;padding:10px 14px;text-align:center;background:#eef2ff;">
-              <div style="font-size:9px;font-weight:700;color:#4338ca;letter-spacing:.5px;">
-                COMPROBANTE INTERNO DE VENTA
+            <div style="float:right;width:240px;border:1.5px solid ${colorAcento};border-radius:10px;padding:10px 14px;text-align:center;background:${bgAcentoSuave};">
+              <div style="font-size:9px;font-weight:700;color:${colorAcentoOscuro};letter-spacing:.5px;">
+                COMPROBANTE INTERNO DE VENTA${esAnulada ? ' (ANULADO)' : ''}
               </div>
-              <div style="margin-top:3px;font-size:11px;font-weight:600;color:#4f46e5;">
+              <div style="margin-top:3px;font-size:11px;font-weight:600;color:${colorAcento};">
                 ${esFactura ? 'Factura Interna' : 'Boleta Interna'}
               </div>
-              <div style="margin-top:5px;font-size:15px;font-weight:700;color:#4338ca;">${esc(numero)}</div>
+              <div style="margin-top:5px;font-size:15px;font-weight:700;color:${colorAcentoOscuro};">${esc(numero)}</div>
             </div>
           </td>
         </tr>
       </table>
 
-      <div style="height:3px;background:#6366f1;border-radius:2px;margin-bottom:12px;"></div>
+      <div style="height:3px;background:${colorAcento};border-radius:2px;margin-bottom:12px;"></div>
 
       <div style="border:1px solid #e5e7eb;border-radius:10px;padding:10px 14px;margin-bottom:12px;background:#f9fafb;">
-        <div style="font-size:9px;font-weight:700;color:#6366f1;letter-spacing:.5px;margin-bottom:6px;">
+        <div style="font-size:9px;font-weight:700;color:${colorAcento};letter-spacing:.5px;margin-bottom:6px;">
           ${esFactura ? 'CLIENTE' : 'ADQUIRENTE'}
         </div>
         <table style="width:100%;border-collapse:collapse;font-size:10px;">
@@ -331,12 +348,16 @@ export async function generarComprobantePDF(venta, empresa, igvRate) {
             <td style="padding:2px 0;color:#6b7280;">IGV:</td>
             <td style="padding:2px 0;font-weight:600;">${emisor.igvPorcentaje}%</td>
           </tr>
+          <tr>
+            <td style="padding:2px 0;color:#6b7280;">Medio de pago:</td>
+            <td style="padding:2px 0;font-weight:600;" colspan="3">${esc(metodoPagoTexto)}${esAnulada ? ' · ESTADO: ANULADA' : ''}</td>
+          </tr>
         </table>
       </div>
 
       <table style="width:100%;border-collapse:collapse;font-size:10px;">
         <thead>
-          <tr style="background:#6366f1;color:#ffffff;">
+          <tr style="background:${colorAcento};color:#ffffff;">
             <th style="padding:7px 8px;text-align:center;font-weight:600;">Cant.</th>
             ${esFactura ? '<th style="padding:7px 8px;text-align:left;font-weight:600;">Código</th>' : ''}
             <th style="padding:7px 8px;text-align:left;font-weight:600;">Descripción</th>
@@ -365,9 +386,9 @@ export async function generarComprobantePDF(venta, empresa, igvRate) {
                 <td style="padding:4px 8px;color:#6b7280;text-align:right;">IGV (${emisor.igvPorcentaje}%)</td>
                 <td style="padding:4px 8px;text-align:right;font-weight:600;">${money(desglose.igv)}</td>
               </tr>
-              <tr style="background:#eef2ff;">
-                <td style="padding:6px 8px;text-align:right;font-weight:700;color:#4338ca;">Importe total</td>
-                <td style="padding:6px 8px;text-align:right;font-weight:700;color:#4338ca;">${money(desglose.total)}</td>
+              <tr style="background:${bgAcentoSuave};">
+                <td style="padding:6px 8px;text-align:right;font-weight:700;color:${colorAcentoOscuro};">Importe total</td>
+                <td style="padding:6px 8px;text-align:right;font-weight:700;color:${colorAcentoOscuro};">${money(desglose.total)}</td>
               </tr>
             </table>
           </td>
@@ -378,7 +399,7 @@ export async function generarComprobantePDF(venta, empresa, igvRate) {
         <table style="width:100%;border-collapse:collapse;">
           <tr>
             <td style="width:70px;vertical-align:top;">
-              <img src="${qrDataUrl}" style="width:64px;height:64px;" />
+              ${qrDataUrl ? `<img src="${qrDataUrl}" style="width:64px;height:64px;" />` : ''}
             </td>
             <td style="vertical-align:top;padding-left:10px;font-size:8px;color:#6b7280;line-height:1.6;">
               <strong style="color:#374151;">Comprobante interno de venta — Sin validez tributaria SUNAT</strong><br>
@@ -390,10 +411,36 @@ export async function generarComprobantePDF(venta, empresa, igvRate) {
       </div>
     </div>
   `;
+}
+
+export async function generarComprobantePDF(venta, empresa, igvRate) {
+  const error = validarComprobante(venta, empresa);
+  if (error) throw new Error(error);
+
+  const [{ default: html2pdf }, { default: QRCode }] = await Promise.all([
+    import('html2pdf.js'),
+    import('qrcode'),
+  ]);
+
+  const emisor = resolverEmisorComprobante(venta, empresa, igvRate);
+  const numero = construirNumeroComprobante(venta, emisor);
+  const desglose = calcularDesglose(venta, emisor.igvRate);
+  const fecha = new Date(venta.createdAt || Date.now());
+  const contenidoQR = construirContenidoQR({ venta, empresa: emisor, numero, desglose, fecha });
+
+  const qrDataUrl = await QRCode.toDataURL(contenidoQR, {
+    errorCorrectionLevel: 'M',
+    margin: 1,
+    width: 200,
+    color: { dark: '#111827', light: '#ffffff' },
+  });
+
+  const container = document.createElement('div');
+  container.innerHTML = construirHtmlComprobante({ venta, empresa: emisor, igvRate, qrDataUrl });
 
   const opt = {
     margin: 8,
-    filename: `${esFactura ? 'factura_interna' : 'boleta_interna'}_${numero}.pdf`,
+    filename: construirNombreArchivoComprobante(venta, emisor),
     image: { type: 'jpeg', quality: 0.98 },
     html2canvas: { scale: 2 },
     jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },

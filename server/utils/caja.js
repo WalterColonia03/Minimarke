@@ -33,6 +33,7 @@ const MAX_NOMBRE_ADQUIRENTE_LEN = 150;
 function calcularResumenTurno(movimientos) {
   let efectivoCentavos = 0;
   let yapeCentavos = 0;
+  let flowCentavos = 0;
 
   for (const m of movimientos || []) {
     if (!m) continue;
@@ -43,23 +44,30 @@ function calcularResumenTurno(movimientos) {
     if (m.tipo === 'Egreso' || m.tipo === 'Anulacion') {
       if (metodo === 'Efectivo') efectivoCentavos -= montoCentavos;
       else if (metodo === 'Yape') yapeCentavos -= montoCentavos;
+      else if (metodo === 'Flow') flowCentavos -= montoCentavos;
     } else if (metodo === 'Efectivo') {
       efectivoCentavos += montoCentavos;
     } else if (metodo === 'Yape') {
       yapeCentavos += montoCentavos;
+    } else if (metodo === 'Flow') {
+      flowCentavos += montoCentavos;
     }
   }
 
   const esperadoEfectivo = desdeCentavos(efectivoCentavos);
   const esperadoYape = desdeCentavos(yapeCentavos);
+  const esperadoFlow = desdeCentavos(flowCentavos);
 
   return {
     esperado_efectivo: esperadoEfectivo,
     esperado_yape: esperadoYape,
+    esperado_flow: esperadoFlow,
     monto_esperado_efectivo: esperadoEfectivo,
     monto_esperado_yape: esperadoYape,
+    monto_esperado_flow: esperadoFlow,
     esperado_efectivo_centavos: efectivoCentavos,
     esperado_yape_centavos: yapeCentavos,
+    esperado_flow_centavos: flowCentavos,
   };
 }
 

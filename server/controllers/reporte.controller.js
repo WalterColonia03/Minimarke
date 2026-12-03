@@ -70,7 +70,8 @@ const resumenVentas = async (req, res) => {
     const whereFecha = armarWhereFecha(req);
 
     // DEC-REP-02: mantiene el corte calendario estricto America/Lima por Venta.createdAt
-    // y desglosa Yape conciliado vs pendiente y devoluciones (efectivo vs extorno/abono Yape).
+    // y desglosa Efectivo, Flow Perú (verificado por pasarela), Yape conciliado vs pendiente
+    // y devoluciones (efectivo vs extorno/abono Yape vs reembolso Flow).
     const data = await Venta.findAll({
       where: whereFecha,
       attributes: [
@@ -79,6 +80,8 @@ const resumenVentas = async (req, res) => {
         [sequelize.literal(`COALESCE(AVG(CASE WHEN "estado" = 'Completada' THEN "monto_total" END), 0)`), 'promedio_venta'],
         [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Completada' AND "metodo_pago" = 'Efectivo' THEN "monto_total" ELSE 0 END), 0)`), 'efectivo_total'],
         [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Completada' AND "metodo_pago" = 'Efectivo')`), 'cantidad_efectivo'],
+        [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Completada' AND "metodo_pago" = 'Flow' THEN "monto_total" ELSE 0 END), 0)`), 'flow_total'],
+        [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Completada' AND "metodo_pago" = 'Flow')`), 'cantidad_flow'],
         [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Completada' AND "metodo_pago" = 'Yape' THEN "monto_total" ELSE 0 END), 0)`), 'yape_total'],
         [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Completada' AND "metodo_pago" = 'Yape')`), 'cantidad_yape'],
         [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Completada' AND "metodo_pago" = 'Yape' AND "yape_verificado" = true THEN "monto_total" ELSE 0 END), 0)`), 'yape_conciliado'],
@@ -89,6 +92,8 @@ const resumenVentas = async (req, res) => {
         [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Anulada' AND ("metodo_pago" = 'Efectivo' OR "metodo_devolucion" = 'Efectivo'))`), 'cantidad_devuelto_efectivo'],
         [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Anulada' AND "metodo_pago" = 'Yape' AND "metodo_devolucion" = 'Extorno_Yape' THEN "monto_total" ELSE 0 END), 0)`), 'devuelto_yape_extorno'],
         [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Anulada' AND "metodo_pago" = 'Yape' AND "metodo_devolucion" = 'Extorno_Yape')`), 'cantidad_devuelto_yape_extorno'],
+        [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Anulada' AND "metodo_pago" = 'Flow' AND "metodo_devolucion" = 'Reembolso_Flow' THEN "monto_total" ELSE 0 END), 0)`), 'devuelto_flow'],
+        [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Anulada' AND "metodo_pago" = 'Flow' AND "metodo_devolucion" = 'Reembolso_Flow')`), 'cantidad_devuelto_flow'],
         [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Anulada' AND "metodo_pago" = 'Yape' AND "estado_abono_yape" = 'vigente' THEN "monto_total" ELSE 0 END), 0)`), 'abono_yape_reutilizable'],
         [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Anulada' AND "metodo_pago" = 'Yape' AND "estado_abono_yape" = 'vigente')`), 'cantidad_abono_yape_reutilizable'],
       ],
@@ -97,7 +102,12 @@ const resumenVentas = async (req, res) => {
 
     const row = data[0] || {};
     const base = presentarResumenVentas(row);
-    return res.status(200).json({
+    const flowTotal = redondear2(row.flow_total);
+    const cantidadFlow = parseInt(row.cantidad_flow, 10) || 0;
+    const devueltoFlow = redondear2(row.devuelto_flow);
+    const cantidadDevueltoFlow = parseInt(row.cantidad_devuelto_flow, 10) || 0;
+
+    const respuesta = {
       ...base,
       efectivo_total: redondear2(row.efectivo_total),
       cantidad_efectivo: parseInt(row.cantidad_efectivo, 10) || 0,
@@ -113,7 +123,16 @@ const resumenVentas = async (req, res) => {
       cantidad_devuelto_yape_extorno: parseInt(row.cantidad_devuelto_yape_extorno, 10) || 0,
       abono_yape_reutilizable: redondear2(row.abono_yape_reutilizable),
       cantidad_abono_yape_reutilizable: parseInt(row.cantidad_abono_yape_reutilizable, 10) || 0,
-    });
+    };
+
+    if (flowTotal > 0 || cantidadFlow > 0 || devueltoFlow > 0 || cantidadDevueltoFlow > 0) {
+      respuesta.flow_total = flowTotal;
+      respuesta.cantidad_flow = cantidadFlow;
+      respuesta.devuelto_flow = devueltoFlow;
+      respuesta.cantidad_devuelto_flow = cantidadDevueltoFlow;
+    }
+
+    return res.status(200).json(respuesta);
   } catch (err) {
     if (err.status && err.mensaje) return res.status(err.status).json({ mensaje: err.mensaje });
     console.error('Error en resumenVentas:', err);
@@ -219,6 +238,8 @@ const ventasPorMetodoPago = async (req, res) => {
         [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Anulada' AND ("metodo_pago" = 'Efectivo' OR "metodo_devolucion" = 'Efectivo'))`), 'cantidad_devuelto_efectivo'],
         [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Anulada' AND "metodo_pago" = 'Yape' AND "metodo_devolucion" = 'Extorno_Yape' THEN "monto_total" ELSE 0 END), 0)`), 'devuelto_yape_extorno'],
         [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Anulada' AND "metodo_pago" = 'Yape' AND "metodo_devolucion" = 'Extorno_Yape')`), 'cantidad_devuelto_yape_extorno'],
+        [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Anulada' AND "metodo_pago" = 'Flow' AND "metodo_devolucion" = 'Reembolso_Flow' THEN "monto_total" ELSE 0 END), 0)`), 'devuelto_flow'],
+        [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Anulada' AND "metodo_pago" = 'Flow' AND "metodo_devolucion" = 'Reembolso_Flow')`), 'cantidad_devuelto_flow'],
         [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Anulada' AND "metodo_pago" = 'Yape' AND "estado_abono_yape" = 'vigente' THEN "monto_total" ELSE 0 END), 0)`), 'abono_yape_reutilizable'],
         [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Anulada' AND "metodo_pago" = 'Yape' AND "estado_abono_yape" = 'vigente')`), 'cantidad_abono_yape_reutilizable'],
       ],
@@ -227,19 +248,28 @@ const ventasPorMetodoPago = async (req, res) => {
       raw: true,
     });
 
-    const resultado = data.map((row) => ({
-      ...presentarMetodoPago(row),
-      yape_conciliado: redondear2(row.yape_conciliado),
-      cantidad_yape_conciliado: parseInt(row.cantidad_yape_conciliado, 10) || 0,
-      yape_pendiente: redondear2(row.yape_pendiente),
-      cantidad_yape_pendiente: parseInt(row.cantidad_yape_pendiente, 10) || 0,
-      devuelto_efectivo: redondear2(row.devuelto_efectivo),
-      cantidad_devuelto_efectivo: parseInt(row.cantidad_devuelto_efectivo, 10) || 0,
-      devuelto_yape_extorno: redondear2(row.devuelto_yape_extorno),
-      cantidad_devuelto_yape_extorno: parseInt(row.cantidad_devuelto_yape_extorno, 10) || 0,
-      abono_yape_reutilizable: redondear2(row.abono_yape_reutilizable),
-      cantidad_abono_yape_reutilizable: parseInt(row.cantidad_abono_yape_reutilizable, 10) || 0,
-    }));
+    const resultado = data.map((row) => {
+      const devueltoFlow = redondear2(row.devuelto_flow);
+      const cantidadDevueltoFlow = parseInt(row.cantidad_devuelto_flow, 10) || 0;
+      const item = {
+        ...presentarMetodoPago(row),
+        yape_conciliado: redondear2(row.yape_conciliado),
+        cantidad_yape_conciliado: parseInt(row.cantidad_yape_conciliado, 10) || 0,
+        yape_pendiente: redondear2(row.yape_pendiente),
+        cantidad_yape_pendiente: parseInt(row.cantidad_yape_pendiente, 10) || 0,
+        devuelto_efectivo: redondear2(row.devuelto_efectivo),
+        cantidad_devuelto_efectivo: parseInt(row.cantidad_devuelto_efectivo, 10) || 0,
+        devuelto_yape_extorno: redondear2(row.devuelto_yape_extorno),
+        cantidad_devuelto_yape_extorno: parseInt(row.cantidad_devuelto_yape_extorno, 10) || 0,
+        abono_yape_reutilizable: redondear2(row.abono_yape_reutilizable),
+        cantidad_abono_yape_reutilizable: parseInt(row.cantidad_abono_yape_reutilizable, 10) || 0,
+      };
+      if (row.metodo_pago === 'Flow' || devueltoFlow > 0 || cantidadDevueltoFlow > 0) {
+        item.devuelto_flow = devueltoFlow;
+        item.cantidad_devuelto_flow = cantidadDevueltoFlow;
+      }
+      return item;
+    });
 
     return res.status(200).json(resultado);
   } catch (err) {
@@ -352,12 +382,14 @@ const conciliacionTurnos = async (req, res) => {
         CAST(COUNT(*) FILTER (WHERE v.estado = 'Completada') AS INTEGER) AS cantidad_ventas_turno,
         ROUND(COALESCE(SUM(CASE WHEN v.estado = 'Completada' THEN v.monto_total ELSE 0 END), 0), 2) AS total_ventas_turno,
         ROUND(COALESCE(SUM(CASE WHEN v.estado = 'Completada' AND v.metodo_pago = 'Efectivo' THEN v.monto_total ELSE 0 END), 0), 2) AS efectivo_ventas,
+        ROUND(COALESCE(SUM(CASE WHEN v.estado = 'Completada' AND v.metodo_pago = 'Flow' THEN v.monto_total ELSE 0 END), 0), 2) AS flow_ventas,
         ROUND(COALESCE(SUM(CASE WHEN v.estado = 'Completada' AND v.metodo_pago = 'Yape' AND v.yape_verificado = true THEN v.monto_total ELSE 0 END), 0), 2) AS yape_conciliado,
         CAST(COUNT(*) FILTER (WHERE v.estado = 'Completada' AND v.metodo_pago = 'Yape' AND v.yape_verificado = true) AS INTEGER) AS cantidad_yape_conciliado,
         ROUND(COALESCE(SUM(CASE WHEN v.estado = 'Completada' AND v.metodo_pago = 'Yape' AND COALESCE(v.yape_verificado, false) = false THEN v.monto_total ELSE 0 END), 0), 2) AS yape_pendiente,
         CAST(COUNT(*) FILTER (WHERE v.estado = 'Completada' AND v.metodo_pago = 'Yape' AND COALESCE(v.yape_verificado, false) = false) AS INTEGER) AS cantidad_yape_pendiente,
         ROUND(COALESCE(SUM(CASE WHEN v.estado = 'Anulada' AND (v.metodo_pago = 'Efectivo' OR v.metodo_devolucion = 'Efectivo') THEN v.monto_total ELSE 0 END), 0), 2) AS devuelto_efectivo,
         ROUND(COALESCE(SUM(CASE WHEN v.estado = 'Anulada' AND v.metodo_pago = 'Yape' AND v.metodo_devolucion = 'Extorno_Yape' THEN v.monto_total ELSE 0 END), 0), 2) AS devuelto_yape_extorno,
+        ROUND(COALESCE(SUM(CASE WHEN v.estado = 'Anulada' AND v.metodo_pago = 'Flow' AND v.metodo_devolucion = 'Reembolso_Flow' THEN v.monto_total ELSE 0 END), 0), 2) AS devuelto_flow,
         ROUND(COALESCE(SUM(CASE WHEN v.estado = 'Anulada' AND v.metodo_pago = 'Yape' AND v.estado_abono_yape = 'vigente' THEN v.monto_total ELSE 0 END), 0), 2) AS abono_yape_reutilizable
       FROM ventas v
       WHERE v.turno_id IN (:turnoIds)
@@ -379,6 +411,11 @@ const conciliacionTurnos = async (req, res) => {
           WHEN m.metodo = 'Yape' AND m.tipo IN ('Egreso', 'Anulacion') THEN -m.monto
           ELSE 0
         END), 0), 2) AS esperado_yape_mov,
+        ROUND(COALESCE(SUM(CASE
+          WHEN m.metodo = 'Flow' AND m.tipo IN ('Apertura', 'Venta', 'Ingreso') THEN m.monto
+          WHEN m.metodo = 'Flow' AND m.tipo IN ('Egreso', 'Anulacion') THEN -m.monto
+          ELSE 0
+        END), 0), 2) AS esperado_flow_mov,
         CAST(COUNT(m.id) AS INTEGER) AS cantidad_movimientos
       FROM movimientos_caja m
       WHERE m.turno_id IN (:turnoIds)
@@ -420,12 +457,14 @@ const conciliacionTurnos = async (req, res) => {
 
       const montoApertura = redondear2(t.monto_apertura);
       const efectivoVentas = redondear2(vRow.efectivo_ventas);
+      const flowVentas = redondear2(vRow.flow_ventas);
       const yapeConciliado = redondear2(vRow.yape_conciliado);
       const yapePendiente = redondear2(vRow.yape_pendiente);
       const ingresosManuales = redondear2(mRow.ingresos_manuales);
       const egresosManuales = redondear2(mRow.egresos_manuales);
       const devueltoEfectivo = redondear2(vRow.devuelto_efectivo);
       const devueltoYapeExtorno = redondear2(vRow.devuelto_yape_extorno);
+      const devueltoFlow = redondear2(vRow.devuelto_flow);
       const abonoYapeReutilizable = redondear2(vRow.abono_yape_reutilizable);
       const cantidadMovimientos = parseInt(mRow.cantidad_movimientos, 10) || 0;
 
@@ -435,6 +474,9 @@ const conciliacionTurnos = async (req, res) => {
       const esperadoYape = cantidadMovimientos > 0
         ? redondear2(mRow.esperado_yape_mov)
         : redondear2(yapeConciliado + yapePendiente);
+      const esperadoFlow = cantidadMovimientos > 0 && mRow.esperado_flow_mov !== undefined
+        ? redondear2(mRow.esperado_flow_mov)
+        : redondear2(flowVentas - devueltoFlow);
 
       return {
         turno_id: t.id,
@@ -454,6 +496,7 @@ const conciliacionTurnos = async (req, res) => {
         desglose_por_dia: desglose,
         cruza_medianoche: cruzaMedianoche,
         efectivo_ventas: efectivoVentas,
+        flow_ventas: flowVentas,
         yape_conciliado: yapeConciliado,
         cantidad_yape_conciliado: parseInt(vRow.cantidad_yape_conciliado, 10) || 0,
         yape_pendiente: yapePendiente,
@@ -462,9 +505,11 @@ const conciliacionTurnos = async (req, res) => {
         egresos_manuales: egresosManuales,
         devuelto_efectivo: devueltoEfectivo,
         devuelto_yape_extorno: devueltoYapeExtorno,
+        devuelto_flow: devueltoFlow,
         abono_yape_reutilizable: abonoYapeReutilizable,
         esperado_efectivo: esperadoEfectivo,
         esperado_yape: esperadoYape,
+        esperado_flow: esperadoFlow,
       };
     });
 

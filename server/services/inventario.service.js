@@ -132,7 +132,7 @@ const consumirStockFIFO = async ({ producto_id, cantidad, tipo, referencia = {},
 // Orden canónico anti-deadlock (H-INV-22): al reponer stock se bloquean
 // primero los Producto (orden ascendente de id) y luego EntradaMercaderia
 // (orden ascendente de id).
-const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaId = null }, t) => {
+const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaId = null, rechazarSiLoteVencido = false }, t) => {
   const where = tipo === 'Venta'
     ? { tipo: 'Venta', detalle_venta_id: referencia_id }
     : { tipo: 'Baja', baja_id: referencia_id };
@@ -179,6 +179,19 @@ const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaI
     lock: t.LOCK.UPDATE,
   });
   const lotesLock = new Map(lotesLockRows.map((l) => [l.id, l]));
+
+  if (rechazarSiLoteVencido) {
+    const hoy = hoyPeru();
+    for (const consumo of consumos) {
+      const lote = lotesLock.get(consumo.entrada_id);
+      if (lote && lote.fecha_vencimiento && lote.fecha_vencimiento <= hoy) {
+        throw {
+          status: 400,
+          mensaje: `No se puede reponer a stock porque el lote ${lote.codigo_lote || `#${lote.id}`} ya venció (${lote.fecha_vencimiento}). Registra la anulación sin reposición usando el motivo "Vencido".`,
+        };
+      }
+    }
+  }
 
   const devueltoPorProducto = new Map();
   for (const consumo of consumos) {
