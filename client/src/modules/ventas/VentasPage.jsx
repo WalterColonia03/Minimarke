@@ -113,7 +113,7 @@ function ModalComprobante({ venta, empresa, pdfError, onCerrar, onDescargarPDF }
                 ? 'bg-purple-100 text-purple-700'
                 : 'bg-green-100 text-green-700'
           }`}>
-            {venta.metodo_pago === 'Flow' ? 'Flow Perú' : venta.metodo_pago}
+            {venta.metodo_pago === 'Flow' ? (venta.proveedor_pago === 'MercadoPago' ? 'Mercado Pago' : 'Flow Perú') : venta.metodo_pago}
           </span>
         </div>
 
@@ -135,7 +135,7 @@ function ModalComprobante({ venta, empresa, pdfError, onCerrar, onDescargarPDF }
         {venta?.metodo_pago === 'Flow' && (
           <p className="mt-2 rounded-lg bg-sky-50 px-3 py-1.5 text-center text-xs font-medium text-sky-800">
             <ShieldCheck className="mr-1 inline h-3.5 w-3.5" />
-            Pago verificado por Flow Perú — S/ {Number(venta?.monto_total || 0).toFixed(2)}
+            Pago verificado por {venta.proveedor_pago === 'MercadoPago' ? 'Mercado Pago' : 'Flow Perú'} — S/ {Number(venta?.monto_total || 0).toFixed(2)}
             {venta?.flow_order && ` · Orden #${venta.flow_order}`}
             {venta?.flow_medio_pago && ` (${venta.flow_medio_pago})`}
           </p>
@@ -397,6 +397,8 @@ export default function VentasPage() {
 
   // Pasarela digital Flow Perú (web.flow.cl/es-pe/)
   const [flowConfig, setFlowConfig] = useState({ habilitado: true, moneda: 'PEN', ambiente: 'sandbox' });
+  const esMercadoPago = flowConfig.proveedor_pago === 'MercadoPago';
+  const nombrePasarela = esMercadoPago ? 'Mercado Pago' : 'Flow Perú';
   const [flowEmailPagador, setFlowEmailPagador] = useState('');
   const [flowOrden, setFlowOrden] = useState(null);
   const [flowQrDataUrl, setFlowQrDataUrl] = useState('');
@@ -493,6 +495,10 @@ export default function VentasPage() {
     api.get('/pagos/flow/config')
       .then(({ data }) => {
         if (data && typeof data === 'object') setFlowConfig(data);
+        if (data?.orden_abierta) {
+          setMetodoPago('Flow');
+          setFlowOrden(data.orden_abierta);
+        }
       })
       .catch(() => {
         // Mantiene fallback silencioso; el backend validará al crear la orden
@@ -524,7 +530,7 @@ export default function VentasPage() {
         setPasoYape('inicio');
         setAvisoYapeInvalidado(false);
       }
-      if (flowOrden) {
+      if (flowOrden && flowOrden.proveedor_pago !== 'MercadoPago') {
         setFlowOrden(null);
         setFlowQrDataUrl('');
         setFlowMensajeEstado('');
@@ -1175,7 +1181,7 @@ export default function VentasPage() {
         cargarTurno();
         notificarCambioStock();
       } else if (data?.estado === 'Pendiente') {
-        setFlowMensajeEstado('Pago aún pendiente en Flow Perú. Completa el pago en la pasarela y vuelve a verificar.');
+        setFlowMensajeEstado(`Pago aún pendiente en ${nombrePasarela}. Completa el pago en la pasarela y vuelve a verificar.`);
       } else if (data?.estado === 'Rechazado' || data?.estado === 'Anulado') {
         setFlowOrden(null);
         setFlowQrDataUrl('');
@@ -1197,7 +1203,7 @@ export default function VentasPage() {
       verificandoFlowRef.current = false;
       if (!silencioso) setVerificandoFlow(false);
     }
-  }, [cargarProductos, cargarTurno, notificarCambioStock]);
+  }, [cargarProductos, cargarTurno, notificarCambioStock, nombrePasarela]);
 
   const crearOrdenFlow = async () => {
     if (enviandoVentaRef.current) return;
@@ -1224,12 +1230,12 @@ export default function VentasPage() {
         return;
       }
       if (!datosClienteValidos()) {
-        setError('Completa y valida los datos obligatorios del comprobante antes de generar el cobro en Flow.');
+        setError('Completa y valida los datos obligatorios del comprobante antes de generar el cobro digital.');
         return;
       }
       const emailTrim = flowEmailPagador.trim();
       if (emailTrim.length > 255 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrim)) {
-        setError('Ingresa el correo válido del comprador para el recibo y los reembolsos de Flow.');
+        setError('Ingresa el correo válido del comprador para el cobro digital.');
         return;
       }
       if (!carrito.length) {
@@ -1252,16 +1258,7 @@ export default function VentasPage() {
         );
         idempotencyKeyRef.current = null;
         setFlowOrden(data);
-        setFlowMensajeEstado('Orden creada en Flow Perú. Escanea el QR o abre el enlace para completar el pago.');
-        if (data?.checkout_url) {
-          const { default: QRCode } = await import('qrcode');
-          const urlQr = await QRCode.toDataURL(data.checkout_url, {
-            errorCorrectionLevel: 'M',
-            margin: 1,
-            width: 192,
-          });
-          setFlowQrDataUrl(urlQr);
-        }
+        setFlowMensajeEstado(`Orden creada en ${nombrePasarela}. Escanea el QR o abre el enlace para completar el pago.`);
       } catch (err) {
         setError(err.response?.data?.mensaje || 'No se pudo iniciar el cobro con Flow Perú.');
       } finally {
@@ -1272,9 +1269,40 @@ export default function VentasPage() {
     }
   };
 
-  // Auto-polling mientras exista una orden Flow pendiente en el POS
   useEffect(() => {
-    if (!flowOrden?.flow_token || flowOrden.estado !== 'Pendiente' || esSoloLectura) return undefined;
+    if (!flowOrden?.checkout_url) return undefined;
+    let vigente = true;
+    import('qrcode')
+      .then(({ default: QRCode }) => QRCode.toDataURL(flowOrden.checkout_url, { errorCorrectionLevel: 'M', margin: 1, width: 192 }))
+      .then((url) => { if (vigente) setFlowQrDataUrl(url); })
+      .catch(() => { if (vigente) setFlowQrDataUrl(''); });
+    return () => { vigente = false; };
+  }, [flowOrden?.checkout_url]);
+
+  const cancelarMercadoPago = async () => {
+    if (verificandoFlowRef.current) return;
+    verificandoFlowRef.current = true;
+    setVerificandoFlow(true);
+    try {
+      const { data } = await api.post(`/pagos/flow/mercadopago/${encodeURIComponent(flowOrden.flow_token)}/cancelar`);
+      if (data.estado === 'Anulado') {
+        setFlowOrden(null);
+        setFlowQrDataUrl('');
+        setFlowMensajeEstado('Orden cancelada por Mercado Pago.');
+      } else {
+        setError('Mercado Pago aún no confirma la cancelación. Verifica el estado.');
+      }
+    } catch (err) {
+      setError(err.response?.data?.mensaje || 'No se pudo cancelar la orden.');
+    } finally {
+      verificandoFlowRef.current = false;
+      setVerificandoFlow(false);
+    }
+  };
+
+  // Auto-polling mientras exista una orden digital pendiente en el POS
+  useEffect(() => {
+    if (!flowOrden?.flow_token || !flowOrden.checkout_url || flowOrden.estado !== 'Pendiente' || esSoloLectura) return undefined;
     const timer = setInterval(() => {
       confirmarOrdenFlow(flowOrden.flow_token, { silencioso: true });
     }, 4000);
@@ -1881,6 +1909,7 @@ export default function VentasPage() {
 
             <select
               value={metodoPago}
+              disabled={flowOrden?.proveedor_pago === 'MercadoPago'}
               onChange={(e) => {
                 setMetodoPago(e.target.value);
                 setYapeConfirmado(false);
@@ -1896,7 +1925,7 @@ export default function VentasPage() {
               className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
             >
               <option value="Efectivo">Efectivo</option>
-              <option value="Flow">Flow Perú (Tarjeta / Yape / PagoEfectivo)</option>
+              <option value="Flow">{esMercadoPago ? 'Mercado Pago (Tarjeta / Yape)' : 'Flow Perú (Tarjeta / Yape / PagoEfectivo)'}</option>
               <option value="Yape">Yape / IziPay POS (referencia manual)</option>
             </select>
 
@@ -1914,18 +1943,18 @@ export default function VentasPage() {
                     <div className="flex items-center justify-between gap-2 text-sky-800">
                       <span className="flex items-center gap-1.5 text-sm font-semibold">
                         <CreditCard className="h-4 w-4" />
-                        Pasarela Digital Flow Perú
+                        Pasarela Digital {nombrePasarela}
                       </span>
                       <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[11px] font-medium text-sky-700">
                         {flowConfig?.ambiente === 'produccion' ? 'Producción' : 'Sandbox'} · {flowConfig?.moneda || 'PEN'}
                       </span>
                     </div>
                     <p className="text-xs text-gray-600">
-                      Genera un link/QR oficial en <strong>Flow Perú</strong> por <strong>S/ {total.toFixed(2)}</strong>. La venta se registra únicamente cuando Flow confirma el pago.
+                      Genera un link/QR oficial en <strong>{nombrePasarela}</strong> por <strong>S/ {total.toFixed(2)}</strong>. La venta se registra únicamente cuando la pasarela confirma el pago.
                     </p>
                     <div>
                       <label htmlFor="correo-comprador-flow" className="mb-1 block text-xs font-medium text-gray-600">
-                        Correo del comprador para recibo y reembolso Flow (obligatorio)
+                        Correo del comprador para el cobro digital (obligatorio)
                       </label>
                       <input
                         id="correo-comprador-flow"
@@ -1952,18 +1981,18 @@ export default function VentasPage() {
                       className="flex w-full items-center justify-center gap-2 rounded-lg bg-sky-600 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <QrCode className="h-4 w-4" />}
-                      {loading ? 'Conectando con Flow...' : 'Generar cobro en Flow Perú'}
+                      {loading ? `Conectando con ${nombrePasarela}...` : `Generar cobro en ${nombrePasarela}`}
                     </button>
                   </div>
                 ) : (
                   <div className="space-y-3 rounded-xl border border-sky-200 bg-sky-50/80 p-4">
                     <div className="flex items-center justify-between text-xs font-semibold text-sky-800">
-                      <span>Orden Flow #{flowOrden.flow_order || flowOrden.id}</span>
+                      <span>Orden {esMercadoPago ? 'Mercado Pago' : 'Flow'} #{flowOrden.flow_order || flowOrden.id} · S/ {Number(flowOrden.monto).toFixed(2)}</span>
                       <span>S/ {Number(flowOrden.monto || total).toFixed(2)}</span>
                     </div>
                     {flowQrDataUrl && (
                       <div className="flex justify-center rounded-lg bg-white p-2">
-                        <img src={flowQrDataUrl} alt="QR de cobro Flow Perú" className="h-36 w-36" />
+                        <img src={flowQrDataUrl} alt={`QR de cobro ${nombrePasarela}`} className="h-36 w-36" />
                       </div>
                     )}
                     {flowMensajeEstado && (
@@ -1978,7 +2007,7 @@ export default function VentasPage() {
                       className="flex w-full items-center justify-center gap-2 rounded-lg border border-sky-300 bg-white py-2 text-xs font-semibold text-sky-700 hover:bg-sky-100"
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
-                      Abrir pasarela Flow
+                      Abrir pasarela {esMercadoPago ? 'Mercado Pago' : 'Flow'}
                     </a>
                     <button
                       type="button"
@@ -1987,11 +2016,12 @@ export default function VentasPage() {
                       className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60"
                     >
                       {verificandoFlow ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
-                      {verificandoFlow ? 'Verificando con Flow...' : 'Verificar pago en Flow'}
+                      {verificandoFlow ? `Verificando con ${nombrePasarela}...` : `Verificar pago en ${esMercadoPago ? 'Mercado Pago' : 'Flow'}`}
                     </button>
                     <button
                       type="button"
                       onClick={() => {
+                        if (esMercadoPago) return cancelarMercadoPago();
                         setFlowOrden(null);
                         setFlowQrDataUrl('');
                         setFlowMensajeEstado('');

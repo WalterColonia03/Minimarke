@@ -211,7 +211,7 @@ test.describe.serial('[Cierre Final] E2E Pasarela Flow Perú + Copia Anulada + G
 
     // Vendedor entra a /caja y verifica gaveta intacta en S/ 100.00 + tarjeta Flow S/ 40.00
     await page.goto('/caja');
-    await expect(page.getByText('Total Flow Perú (pasarela)')).toBeVisible();
+    await expect(page.getByText('Total pasarelas digitales')).toBeVisible();
     await expect(page.getByText('S/ 100.00').first()).toBeVisible();
 
     // Gerente verifica /reportes y PDF real
@@ -334,7 +334,7 @@ test.describe.serial('[Cierre Final] E2E Pasarela Flow Perú + Copia Anulada + G
       await page.goto('/caja');
       const saldoDigital = estado === 'refunded' ? 'S/ 0.00' : 'S/ 25.00';
       await expect(page.getByText('Efectivo acumulado', { exact: true }).locator('..').locator('p').last()).toHaveText('S/ 100.00');
-      await expect(page.getByText('Total Flow Perú (pasarela)', { exact: true }).locator('..').locator('p').last()).toHaveText(saldoDigital);
+      await expect(page.getByText('Total pasarelas digitales', { exact: true }).locator('..').locator('p').last()).toHaveText(saldoDigital);
 
       await uiLogin(page, ACTORS.GER);
       await expect(page).toHaveURL(/\/dashboard$/);

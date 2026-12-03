@@ -139,6 +139,7 @@ const Venta = sequelize.define('Venta', {
     type: DataTypes.STRING(6),
     allowNull: true,
   },
+  proveedor_pago: { type: DataTypes.STRING(20), allowNull: true },
   flow_order: {
     type: DataTypes.INTEGER,
     allowNull: true,

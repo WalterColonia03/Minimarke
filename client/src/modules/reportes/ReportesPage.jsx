@@ -381,7 +381,7 @@ export function construirCsvReportes({
   ]));
   lineas.push(lineaCsv(['Cobro confirmado: Efectivo', dinero.cantidad_efectivo, formatSoles(dinero.efectivo_confirmado)]));
   if (hayFlow) {
-    lineas.push(lineaCsv(['Cobro confirmado: Flow Perú', dinero.cantidad_flow || 0, formatSoles(dinero.flow_confirmado || 0)]));
+    lineas.push(lineaCsv(['Cobro confirmado: Pasarelas digitales', dinero.cantidad_flow || 0, formatSoles(dinero.flow_confirmado || 0)]));
   }
   lineas.push(lineaCsv(['Cobro confirmado: Yape conciliado', dinero.cantidad_yape_conciliado, formatSoles(dinero.yape_conciliado)]));
   lineas.push(lineaCsv(['Pendiente de verificar (Yape declarado)', dinero.cantidad_pendiente_verificar, formatSoles(dinero.pendiente_verificar)]));
@@ -654,7 +654,7 @@ export function generarDocumentoPdfReportes({
     ],
     ['Efectivo confirmado', String(dinero.cantidad_efectivo), formatSoles(dinero.efectivo_confirmado)],
     ...(hayFlowPdf
-      ? [['Flow Perú confirmado', String(dinero.cantidad_flow || 0), formatSoles(dinero.flow_confirmado || 0)]]
+      ? [['Pasarelas digitales confirmadas', String(dinero.cantidad_flow || 0), formatSoles(dinero.flow_confirmado || 0)]]
       : []),
     ['Yape conciliado', String(dinero.cantidad_yape_conciliado), formatSoles(dinero.yape_conciliado)],
     ['Pendiente de verificar (Yape declarado)', String(dinero.cantidad_pendiente_verificar), formatSoles(dinero.pendiente_verificar)],
@@ -1521,7 +1521,7 @@ export default function ReportesPage() {
               </div>
               <div>
                 <h2 className="font-semibold text-gray-700">Cobro confirmado</h2>
-                <p className="text-xs text-gray-400">Efectivo + Flow Perú + Yape conciliado en el período</p>
+                <p className="text-xs text-gray-400">Efectivo + pasarelas digitales + Yape conciliado en el período</p>
               </div>
             </div>
             <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-bold text-emerald-800">
@@ -1552,7 +1552,7 @@ export default function ReportesPage() {
               <div className="flex items-center justify-between rounded-xl border border-sky-100 bg-sky-50/50 px-4 py-3">
                 <div>
                   <div className="flex items-center gap-2">
-                    <p className="text-sm font-medium text-gray-700">Flow Perú</p>
+                    <p className="text-sm font-medium text-gray-700">Pasarelas digitales</p>
                     <span className="inline-flex items-center rounded-full bg-sky-100 px-2 py-0.5 text-xs font-semibold text-sky-700">
                       Pasarela verificada
                     </span>
@@ -1746,7 +1746,7 @@ export default function ReportesPage() {
                         </span>
                         {td.flow_ventas > 0 && (
                           <span className="inline-flex w-fit items-center gap-1 rounded-full bg-sky-100 px-2 py-0.5 font-medium text-sky-700">
-                            Flow Perú: {formatSoles(td.flow_ventas)}
+                            Pasarelas digitales: {formatSoles(td.flow_ventas)}
                           </span>
                         )}
                         <span className="inline-flex w-fit items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 font-medium text-emerald-700">
@@ -2067,7 +2067,7 @@ export default function ReportesPage() {
                       ) : m.metodo_pago === 'Flow' ? (
                         <div className="flex flex-wrap gap-1.5 text-xs">
                           <span className="inline-block rounded-full bg-sky-100 px-2.5 py-0.5 font-medium text-sky-700">
-                            Verificado por Flow Perú: {formatSoles(m.monto_total)}
+                            Confirmado por pasarelas digitales: {formatSoles(m.monto_total)}
                           </span>
                           {(Number(m.devuelto_flow) > 0 || Number(m.devuelto_efectivo) > 0) && (
                             <span className="inline-block rounded-full bg-red-100 px-2.5 py-0.5 font-medium text-red-700">

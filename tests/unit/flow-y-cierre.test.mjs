@@ -247,7 +247,7 @@ describe('[Reportes Flow + Yape] Coexistencia de Cobro confirmado (Flow S/ 40) y
       ],
     });
     expect(csv).toContain('Cobro confirmado (Efectivo + Flow + Yape conciliado),1,S/ 40.00');
-    expect(csv).toContain('Cobro confirmado: Flow Perú,1,S/ 40.00');
+    expect(csv).toContain('Cobro confirmado: Pasarelas digitales,1,S/ 40.00');
     expect(csv).toContain('Pendiente de verificar (Yape declarado),1,S/ 25.00');
 
     const { RealJsPDF, realAutoTable } = cargarJsPdfReal();

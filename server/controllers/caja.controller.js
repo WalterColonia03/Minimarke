@@ -1,5 +1,5 @@
 const { Op } = require('sequelize');
-const { sequelize, Turno, MovimientoCaja, Configuracion } = require('../models');
+const { sequelize, Turno, MovimientoCaja, Configuracion, PagoFlow } = require('../models');
 const { presentarTurno, presentarMovimiento } = require('../presenters/caja.presenter');
 const { inicioDiaPeru, finDiaPeruExclusivo } = require('../utils/fechas');
 const { calcularResumenTurno, calcularEfectivoDisponibleCentavos } = require('../utils/caja');
@@ -191,6 +191,14 @@ const aplicarCierre = (turno, movimientos, { monto_contado_efectivo, monto_conta
 };
 
 // ─── Cerrar turno ──────────────────────────────────────────────────────────────
+async function comprobarOrdenesMercadoPago(turno, transaction) {
+  const orden = await PagoFlow?.findOne({
+    where: { turno_id: turno.id, proveedor_pago: 'MercadoPago', estado: { [Op.in]: ['Pendiente', 'Conflicto'] } },
+    transaction,
+  });
+  if (orden) throw { status: 409, mensaje: 'Hay una orden de Mercado Pago pendiente o en conflicto en este turno.' };
+}
+
 const cerrar = async (req, res) => {
   try {
     const { monto_contado_efectivo, monto_contado_yape, observaciones } = req.body;
@@ -211,6 +219,7 @@ const cerrar = async (req, res) => {
         throw { status: 404, mensaje: 'No tienes un turno abierto' };
       }
 
+      await comprobarOrdenesMercadoPago(turno, t);
       const movimientos = await MovimientoCaja.findAll({
         where: { turno_id: turno.id },
         order: [['createdAt', 'ASC'], ['id', 'ASC']],
@@ -279,6 +288,7 @@ const cerrarForzado = async (req, res) => {
         throw { status: 400, mensaje: 'Solo se pueden forzar cierres de turnos abiertos' };
       }
 
+      await comprobarOrdenesMercadoPago(turno, t);
       const movimientos = await MovimientoCaja.findAll({
         where: { turno_id: turno.id },
         order: [['createdAt', 'ASC'], ['id', 'ASC']],

@@ -9,9 +9,12 @@ router.post('/confirmacion', flowController.webhookConfirmacion);
 router.post('/reembolso-callback', flowController.callbackReembolso);
 router.post('/retorno', flowController.retornoNavegador);
 router.get('/retorno', flowController.retornoNavegador);
+router.post('/mercadopago/notificacion', flowController.notificarMercadoPago);
 
 // Endpoints autenticados de POS / administración
 router.use(verificarToken);
+
+router.post('/mercadopago/:token/cancelar', verificarRol('Vendedor', 'Administrador'), flowController.cancelarMercadoPago);
 
 router.get(
   '/config',

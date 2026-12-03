@@ -348,7 +348,7 @@ export default function HistorialVentasPage() {
           >
             <option value="">Todos</option>
             <option value="Efectivo">Efectivo</option>
-            <option value="Flow">Flow Perú</option>
+            <option value="Flow">Pasarela digital</option>
             <option value="Yape">Yape</option>
           </select>
         </div>
@@ -439,7 +439,7 @@ export default function HistorialVentasPage() {
                               : 'bg-green-100 text-green-700'
                         }`}>
                           {v.metodo_pago === 'Yape' ? <Smartphone className="h-3 w-3" /> : v.metodo_pago === 'Flow' ? <ShieldCheck className="h-3 w-3" /> : <Banknote className="h-3 w-3" />}
-                          {v.metodo_pago === 'Flow' ? 'Flow Perú' : v.metodo_pago}
+                          {v.metodo_pago === 'Flow' ? (v.proveedor_pago === 'MercadoPago' ? 'Mercado Pago' : 'Flow Perú') : v.metodo_pago}
                         </span>
                       </td>
                       <td className={`px-4 py-3 text-right font-medium ${v.estado === 'Anulada' ? 'text-gray-400 line-through' : 'text-gray-800'}`}>
@@ -524,7 +524,7 @@ export default function HistorialVentasPage() {
                               Conciliar Yape
                             </button>
                           )}
-                          {puedeAnular && v.estado !== 'Anulada' && (
+                          {puedeAnular && v.estado !== 'Anulada' && v.proveedor_pago !== 'MercadoPago' && (
                             <button
                               onClick={() => abrirModalAnular(v)}
                               className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-red-600 transition-colors hover:bg-red-50"
@@ -717,13 +717,13 @@ export default function HistorialVentasPage() {
                     <div>
                       <span className="text-xs text-gray-500">Pasarela</span>
                       <p className="font-medium text-sky-700">
-                        Flow Perú {detalleVenta.flow_order ? `(Orden #${detalleVenta.flow_order})` : ''}
+                        {detalleVenta.proveedor_pago === 'MercadoPago' ? 'Mercado Pago' : 'Flow Perú'} {detalleVenta.flow_order ? `(Orden #${detalleVenta.flow_order})` : ''}
                       </p>
                     </div>
                     <div>
                       <span className="text-xs text-gray-500">Medio / Estado</span>
                       <p className="font-medium">
-                        {detalleVenta.flow_medio_pago || 'Verificado en Flow'}
+                        {detalleVenta.flow_medio_pago || 'Verificado por la pasarela'}
                         {detalleVenta.flow_reembolso_id ? ` · Reembolso #${detalleVenta.flow_reembolso_id}` : ''}
                         {detalleVenta.metodo_devolucion === 'Reembolso_Flow' && ` · ${estadoReembolsoFlow(detalleVenta)}`}
                       </p>

@@ -148,6 +148,7 @@ const serializarVenta = (venta) => {
   return {
     ...base,
     referencia_pago:           venta.referencia_pago || null,
+    proveedor_pago:            venta.proveedor_pago || (venta.metodo_pago === 'Flow' ? 'Flow' : null),
     flow_order:                venta.flow_order || null,
     flow_commerce_order:       venta.flow_commerce_order || null,
     flow_medio_pago:           venta.flow_medio_pago || null,
@@ -440,6 +441,9 @@ const registrar = async (req, res) => {
         throw { status: 400, mensaje: MSG_SIN_TURNO };
       }
 
+      if (await PagoFlow?.findOne({ where: { turno_id: turno.id, proveedor_pago: 'MercadoPago', estado: 'Pendiente' }, transaction: t })) {
+        throw { status: 409, mensaje: 'Resuelve la orden pendiente de Mercado Pago antes de cobrar otra venta.' };
+      }
       let montoTotalCentavos = 0;
       const detallesData = [];
 
@@ -933,6 +937,10 @@ const anular = async (req, res) => {
     }
     if (venta.estado === 'Anulada') {
       return res.status(400).json({ mensaje: 'La venta ya fue anulada' });
+    }
+
+    if (venta.proveedor_pago === 'MercadoPago') {
+      return res.status(409).json({ mensaje: 'La devolución de esta venta requiere conciliación con Mercado Pago. No entregues efectivo desde este flujo.' });
     }
 
     // Validación estricta de metodo_devolucion (DEC-VEN-03 / Flow Perú).

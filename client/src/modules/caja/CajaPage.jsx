@@ -374,7 +374,7 @@ export default function CajaPage() {
             </div>
             {totales.flow !== undefined && (
               <div className="rounded-xl bg-white p-4 shadow-sm border border-sky-100">
-                <p className="text-xs text-sky-700 font-medium uppercase">Total Flow Perú (pasarela)</p>
+                <p className="text-xs text-sky-700 font-medium uppercase">Total pasarelas digitales</p>
                 <p className="mt-1 text-2xl font-bold text-sky-600">{fmt(totales.flow)}</p>
               </div>
             )}

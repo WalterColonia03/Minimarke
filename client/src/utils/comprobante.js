@@ -260,7 +260,7 @@ export function construirHtmlComprobante({ venta, empresa, igvRate, qrDataUrl = 
   const bgAcentoSuave = esAnulada ? '#fef2f2' : '#eef2ff';
   const metodoPagoTexto =
     venta.metodo_pago === 'Flow'
-      ? `Flow Perú${venta.flow_order ? ` (Orden #${venta.flow_order})` : ''}`
+      ? `${venta.proveedor_pago === 'MercadoPago' ? 'Mercado Pago' : 'Flow Perú'}${venta.flow_order ? ` (Orden #${venta.flow_order})` : ''}`
       : venta.metodo_pago === 'Yape'
         ? `Yape/IziPay${venta.referencia_pago ? ` (Ref. ${venta.referencia_pago})` : ''}`
         : 'Efectivo';

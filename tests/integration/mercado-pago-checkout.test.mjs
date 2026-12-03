@@ -1,0 +1,82 @@
+import { createHmac } from 'node:crypto';
+import { afterEach, expect, it, vi } from 'vitest';
+import { createTestApp, getModels, request, loginAs, createProductWithStock, prepareCleanDatabase } from './helpers.mjs';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmación una sola vez', async () => {
+  await prepareCleanDatabase();
+  vi.stubEnv('MP_CHECKOUT_ENABLED', 'true');
+  vi.stubEnv('MP_ENVIRONMENT', 'test');
+  vi.stubEnv('MP_ACCESS_TOKEN', 'token-sintetico');
+  vi.stubEnv('MP_WEBHOOK_SECRET', 'firma-sintetica');
+  const app = createTestApp();
+  const admin = await loginAs(app, 'CTA-ADM');
+  const vendedor = await loginAs(app, 'CTA-VEN1');
+  const { producto } = await createProductWithStock(app, admin.token, { precio: 25, cantidad: 5 });
+  const autorizacion = `Bearer ${vendedor.token}`;
+  const id = 'ORDTST01KS5AJ6HTK2HRQ3XJ3C2JCKP9';
+  const idCancelado = 'ORDTST01KS5AJ6HTK2HRQ3XJ3C2JCKP8';
+  let orden;
+  const simular = vi.fn(async (url, options) => {
+    if (url === 'https://api.mercadopago.com/v1/orders' && options.method === 'POST') {
+      const body = JSON.parse(options.body);
+      expect(options.headers['X-Idempotency-Key']).toBe(body.external_reference);
+      expect(body).toMatchObject({ type: 'online', processing_mode: 'manual', total_amount: '25.00' });
+      orden = { ...body, id: orden ? idCancelado : id, currency: 'PEN', total_paid_amount: '0.00', status: 'created',
+        checkout_url: 'https://www.mercadopago.com.pe/checkout/v1/redirect' };
+      return Response.json(orden, { status: 201 });
+    }
+    if (url === `https://api.mercadopago.com/v1/orders/${orden.id}`) return Response.json(orden);
+    if (url === `https://api.mercadopago.com/v1/orders/${idCancelado}/cancel`) {
+      orden.status = 'canceled';
+      return Response.json(orden);
+    }
+    throw Error('Solicitud fuera del simulador');
+  });
+  vi.stubGlobal('fetch', simular);
+  const abrir = await request(app).post('/api/caja/abrir').set('Authorization', autorizacion).send({ monto_apertura: 100 });
+  expect(abrir.status).toBe(201);
+  const iniciar = clave => request(app).post('/api/pagos/flow/crear').set('Authorization', autorizacion)
+    .set('Idempotency-Key', clave).send({
+      items: [{ producto_id: producto.id, cantidad: 1 }], email_pagador: 'cliente@ejemplo.test',
+    });
+  const checkout = await iniciar('mercadopago-001');
+  expect(checkout.status).toBe(201);
+  expect(checkout.body).toMatchObject({ monto: 25, proveedor_pago: 'MercadoPago', estado: 'Pendiente' });
+  expect((await iniciar('mercadopago-001')).body.flow_token).toBe(checkout.body.flow_token);
+  expect((await iniciar('mercadopago-002')).status).toBe(409);
+  const cerrar = () => request(app).post('/api/caja/cerrar').set('Authorization', autorizacion)
+    .send({ monto_contado_efectivo: 100, monto_contado_yape: 0 });
+  expect((await cerrar()).status).toBe(409);
+  const url = '/api/pagos/flow/mercadopago/notificacion?data.id=' + id;
+  expect((await request(app).post(url)).status).toBe(401);
+  const consultar = () => request(app).post(`/api/pagos/flow/${checkout.body.flow_token}/confirmar`)
+    .set('Authorization', autorizacion);
+  expect((await consultar()).body.estado).toBe('Pendiente');
+  const { Venta, Producto } = getModels();
+  expect(await Venta.count()).toBe(0);
+  orden = { ...orden, status: 'processed', status_detail: 'accredited', total_paid_amount: '24.00' };
+  expect((await consultar()).status).toBe(409);
+  expect(await Venta.count()).toBe(0);
+  orden.total_paid_amount = '25.00';
+  const fecha = String(Date.now());
+  const firma = createHmac('sha256', 'firma-sintetica')
+    .update(`id:${id.toLowerCase()};request-id:ensayo;ts:${fecha};`).digest('hex');
+  const notificar = () => request(app).post(url).set('x-request-id', 'ensayo').set('x-signature', `ts=${fecha},v1=${firma}`);
+  const resultados = await Promise.all([notificar(), notificar()]);
+  expect(resultados.map(resultado => resultado.status)).toEqual([200, 200]);
+  expect((await consultar()).body.venta).toMatchObject({ proveedor_pago: 'MercadoPago', monto_total: '25.00' });
+  expect(await Venta.count()).toBe(1);
+  expect((await Producto.findByPk(producto.id)).stock).toBe(4);
+  const siguiente = await iniciar('mercadopago-003');
+  expect(siguiente.status).toBe(201);
+  const cancelada = await request(app).post(`/api/pagos/flow/mercadopago/${siguiente.body.flow_token}/cancelar`)
+    .set('Authorization', autorizacion);
+  expect(cancelada.body.estado).toBe('Anulado');
+  expect(await Venta.count()).toBe(1);
+  expect((await cerrar()).status).toBe(200);
+});

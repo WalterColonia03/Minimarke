@@ -24,6 +24,7 @@ const {
   Configuracion,
 } = require('../models');
 const flowService = require('../services/flow.service');
+const mercadoPago = require('../services/mercadoPago.service');
 const { consumirStockFIFO, calcularStockVigente } = require('../services/inventario.service');
 const { consultarRucSunat } = require('../services/consulta.service');
 const { validarIdentificacionAdquirenteBoleta } = require('../utils/caja');
@@ -73,6 +74,7 @@ const serializarPagoFlow = (pago) => ({
   commerce_order: pago.commerce_order,
   flow_token: pago.flow_token,
   flow_order: pago.flow_order || null,
+  proveedor_pago: pago.proveedor_pago || 'Flow',
   checkout_url: pago.checkout_url,
   monto: parseFloat(pago.monto),
   moneda: pago.moneda,
@@ -91,7 +93,15 @@ const serializarPagoFlow = (pago) => ({
 const obtenerConfig = async (req, res) => {
   try {
     const info = flowService.obtenerConfigPublicaFlow(opcionesFlowDesdeRequest(req));
-    return res.status(200).json(info);
+    if (process.env.MP_CHECKOUT_ENABLED !== 'true') return res.status(200).json(info);
+    const turno = await Turno.findOne({ where: { usuario_id: req.usuario.id, estado: 'Abierto' } });
+    const pendiente = turno && await PagoFlow.findOne({
+      where: { turno_id: turno.id, proveedor_pago: 'MercadoPago', estado: { [Op.in]: ['Pendiente', 'Conflicto'] } },
+    });
+    return res.status(200).json({
+      habilitado: mercadoPago.configurado(), moneda: 'PEN', proveedor_pago: 'MercadoPago',
+      orden_abierta: pendiente ? serializarPagoFlow(pendiente) : null,
+    });
   } catch (err) {
     console.error('Error en obtenerConfig Flow:', err?.message || 'ERROR');
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
@@ -123,6 +133,9 @@ const crearOrden = async (req, res) => {
         }
         if (!existente.email_pagador_explicito || existente.email_pagador !== emailPagadorFinal) {
           return res.status(409).json({ mensaje: 'La orden existente tiene otro destinatario. Genera una nueva orden.' });
+        }
+        if (existente.proveedor_pago === 'MercadoPago' && !existente.mp_order_id && existente.estado === 'Pendiente') {
+          return res.status(200).json(serializarPagoFlow(await enviarOrdenMercadoPago(existente)));
         }
         return res.status(200).json({
           ...serializarPagoFlow(existente),
@@ -293,7 +306,11 @@ const crearOrden = async (req, res) => {
       direccionFinal = datosRuc.direccion || null;
     }
 
-    const moneda = flowService.obtenerMonedaConfigurada();
+    const usarMercadoPago = process.env.MP_CHECKOUT_ENABLED === 'true';
+    if (usarMercadoPago && !mercadoPago.configurado()) {
+      return res.status(503).json({ mensaje: 'Configura el entorno y las credenciales de Mercado Pago en el servidor.' });
+    }
+    const moneda = usarMercadoPago ? 'PEN' : flowService.obtenerMonedaConfigurada();
     const montoDecimal = centavosADecimalString(montoTotalCentavos);
     const commerceOrder = `MMK-${turnoActivo.id}-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`.slice(0, 64);
 
@@ -310,20 +327,6 @@ const crearOrden = async (req, res) => {
       .join(', ')
       .slice(0, 120);
 
-    const ordenFlow = await flowService.crearOrdenPago(
-      {
-        commerceOrder,
-        subject: `Minimarket - ${resumenProductos || 'Compra'}`,
-        currency: moneda,
-        amount: Number(montoDecimal),
-        email: emailPagadorFinal,
-        urlConfirmation,
-        urlReturn,
-      },
-      opcionesFlowDesdeRequest(req)
-    );
-
-    const checkoutUrl = `${ordenFlow.url}?token=${encodeURIComponent(ordenFlow.token)}`;
     const payloadVenta = {
       items: itemsCongelados,
       monto_total_centavos: montoTotalCentavos,
@@ -344,13 +347,10 @@ const crearOrden = async (req, res) => {
       factura_direccion: direccionFinal,
     };
 
-    const pagoCreado = await PagoFlow.create({
+    const datosPago = {
       usuario_id: req.usuario.id,
       turno_id: turnoActivo.id,
       commerce_order: commerceOrder,
-      flow_token: ordenFlow.token,
-      flow_order: Number.isInteger(Number(ordenFlow.flowOrder)) ? Number(ordenFlow.flowOrder) : null,
-      checkout_url: checkoutUrl,
       monto: montoDecimal,
       moneda,
       email_pagador: emailPagadorFinal,
@@ -359,7 +359,34 @@ const crearOrden = async (req, res) => {
       flow_status: flowService.STATUS_PENDIENTE,
       idempotency_key: idempotencyKey,
       payload_venta: payloadVenta,
-    });
+    };
+    let pagoCreado;
+    if (usarMercadoPago) {
+      const reserva = await sequelize.transaction(async t => {
+        const turno = await Turno.findByPk(turnoActivo.id, { transaction: t, lock: t.LOCK.UPDATE });
+        if (turno?.estado !== 'Abierto') throw { status: 409, mensaje: 'Abre el turno antes de iniciar el cobro.' };
+        const anterior = await PagoFlow.findOne({
+          where: { turno_id: turno.id, estado: { [Op.in]: ['Pendiente', 'Conflicto'] } },
+          transaction: t,
+        });
+        if (anterior) throw { status: 409, mensaje: 'Resuelve la orden digital abierta antes de generar otra.' };
+        const referencia = crypto.randomUUID();
+        return PagoFlow.create({
+          ...datosPago, commerce_order: referencia, proveedor_pago: 'MercadoPago',
+          flow_token: referencia, checkout_url: '',
+        }, { transaction: t });
+      });
+      pagoCreado = await enviarOrdenMercadoPago(reserva);
+    } else {
+      const orden = await flowService.crearOrdenPago({
+        commerceOrder, subject: `Minimarket - ${resumenProductos || 'Compra'}`,
+        currency: moneda, amount: Number(montoDecimal), email: emailPagadorFinal, urlConfirmation, urlReturn,
+      }, opcionesFlowDesdeRequest(req));
+      pagoCreado = await PagoFlow.create({
+        ...datosPago, flow_token: orden.token, flow_order: Number(orden.flowOrder) || null,
+        checkout_url: `${orden.url}?token=${encodeURIComponent(orden.token)}`,
+      });
+    }
 
     await registrarAuditoria({
       accion: 'flow_pago_iniciado',
@@ -400,6 +427,21 @@ const crearOrden = async (req, res) => {
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
   }
 };
+
+async function enviarOrdenMercadoPago(reserva) {
+  let orden;
+  try {
+    orden = await mercadoPago.crearOrden({
+      referencia: reserva.commerce_order, monto: String(reserva.monto), correo: reserva.email_pagador,
+    });
+  } catch (err) {
+    if (err.definitivo) {
+      await PagoFlow.update({ estado: 'Rechazado' }, { where: { id: reserva.id, mp_order_id: null } });
+    }
+    throw err;
+  }
+  return reserva.update({ mp_order_id: orden.id, checkout_url: orden.url });
+}
 
 // ─── Orquestador compartido server-side (webhook + botón confirmar/polling) ──
 const confirmarPagoFlowPorToken = async (token, { req = null, origen = 'pos' } = {}) => {
@@ -446,7 +488,9 @@ const confirmarPagoFlowPorToken = async (token, { req = null, origen = 'pos' } =
   }
 
   // Consultar estado oficial directamente a Flow API antes de tomar decisión
-  const flowStatus = await flowService.obtenerEstadoPago(token, {
+  const flowStatus = pagoInicial.proveedor_pago === 'MercadoPago'
+    ? mercadoPago.interpretarOrden(await mercadoPago.obtenerOrden(pagoInicial.mp_order_id), pagoInicial)
+    : await flowService.obtenerEstadoPago(token, {
     ...opcionesFlowDesdeRequest(req),
     pagoMeta: {
       monto: pagoInicial.monto,
@@ -758,6 +802,7 @@ const confirmarPagoFlowPorToken = async (token, { req = null, origen = 'pos' } =
         cliente_id:                clienteFinalId,
         turno_id:                  turno.id,
         metodo_pago:               'Flow',
+        proveedor_pago:            pago.proveedor_pago,
         monto_total:               montoTotalDecimal,
         monto_recibido:            null,
         monto_yape:                null,
@@ -806,7 +851,7 @@ const confirmarPagoFlowPorToken = async (token, { req = null, origen = 'pos' } =
       await MovimientoCaja.create({
         turno_id:    turno.id,
         tipo:        'Venta',
-        descripcion: `Venta #${nuevaVenta.id} (Flow)`,
+        descripcion: `Venta #${nuevaVenta.id} (${pago.proveedor_pago === 'MercadoPago' ? 'Mercado Pago' : 'Flow'})`,
         metodo:      'Flow',
         monto:       montoTotalDecimal,
         venta_id:    nuevaVenta.id,
@@ -1006,6 +1051,27 @@ const reembolsarConflicto = async (req, res) => {
       return res.status(400).json({ mensaje: 'Token Flow inválido' });
     }
 
+    const pago = await PagoFlow.findOne({ where: { flow_token: token } });
+    if (pago?.proveedor_pago === 'MercadoPago') {
+      if (pago.estado === 'Reembolsado') return res.status(200).json({ estado: pago.estado, pago: serializarPagoFlow(pago) });
+      if (pago.estado !== 'Conflicto' || pago.venta_id) {
+        return res.status(409).json({ mensaje: 'Este cobro requiere revisión antes de reembolsar.' });
+      }
+      let orden = await mercadoPago.obtenerOrden(pago.mp_order_id);
+      if (orden.status !== 'refunded') {
+        const estado = mercadoPago.interpretarOrden(orden, pago);
+        if (estado.status !== 2) return res.status(409).json({ mensaje: 'El pago requiere conciliación antes del reembolso.' });
+        await mercadoPago.reembolsarOrden(pago.mp_order_id, `refund-${pago.commerce_order}`);
+        orden = await mercadoPago.obtenerOrden(pago.mp_order_id);
+      }
+      if (orden.id !== pago.mp_order_id || orden.external_reference !== pago.commerce_order ||
+          orden.status !== 'refunded' || orden.status_detail !== 'refunded' ||
+          orden.currency !== 'PEN' || aCentavos(orden.total_amount) !== aCentavos(pago.monto)) {
+        return res.status(202).json({ estado: 'Conflicto', mensaje: 'El reembolso de Mercado Pago sigue pendiente de confirmación.' });
+      }
+      await pago.update({ estado: 'Reembolsado', flow_reembolso_estado: 'refunded' });
+      return res.status(200).json({ estado: pago.estado, pago: serializarPagoFlow(pago) });
+    }
     const reserva = await reembolsos.reservar({ flow_token: token }, 'Conflicto');
     if (!reserva.nueva) {
       return res.status(200).json({ estado: reserva.pago.estado, pago: serializarPagoFlow(reserva.pago), idempotente: true });
@@ -1042,6 +1108,39 @@ const reembolsarConflicto = async (req, res) => {
   }
 };
 
+async function cancelarMercadoPago(req, res) {
+  try {
+    const pago = await PagoFlow.findOne({ where: { proveedor_pago: 'MercadoPago', flow_token: req.params.token, usuario_id: req.usuario.id } });
+    if (!pago) return res.status(404).json({ mensaje: 'Orden de Mercado Pago no encontrada.' });
+    if (pago.estado !== 'Pendiente') return res.status(409).json({ mensaje: 'La orden ya no admite cancelación. Verifica su estado.' });
+    if (!pago.mp_order_id) await enviarOrdenMercadoPago(pago);
+    const orden = await mercadoPago.obtenerOrden(pago.mp_order_id);
+    if (mercadoPago.interpretarOrden(orden, pago).status !== 4) {
+      if (!['created', 'action_required'].includes(orden.status)) {
+        return res.status(409).json({ mensaje: 'El pago ya se está procesando. Verifica su estado en Mercado Pago.' });
+      }
+      await mercadoPago.cancelarOrden(pago.mp_order_id, `cancel-${pago.commerce_order}`);
+    }
+    const resultado = await confirmarPagoFlowPorToken(pago.flow_token, { req, origen: 'pos' });
+    return res.status(resultado.status).json(resultado.body);
+  } catch (err) {
+    return res.status(err.status || 500).json({ mensaje: err.mensaje || 'No se pudo cancelar la orden.' });
+  }
+}
+
+async function notificarMercadoPago(req, res) {
+  const id = req.query['data.id'];
+  if (typeof id !== 'string' || !mercadoPago.verificarNotificacion(req, id)) return res.sendStatus(401);
+  try {
+    const pago = await PagoFlow.findOne({ where: { proveedor_pago: 'MercadoPago', mp_order_id: id } });
+    if (!pago) return res.sendStatus(503);
+    const resultado = await confirmarPagoFlowPorToken(pago.flow_token, { req, origen: 'webhook' });
+    return resultado.status === 200 || resultado.body?.estado === 'Conflicto' ? res.sendStatus(200) : res.sendStatus(503);
+  } catch {
+    return res.sendStatus(503);
+  }
+}
+
 // ─── POST /api/pagos/flow/reembolso-callback ─────────────────────────────────
 const callbackReembolso = async (req, res) => {
   try {
@@ -1062,6 +1161,8 @@ const callbackReembolso = async (req, res) => {
 };
 
 module.exports = {
+  cancelarMercadoPago,
+  notificarMercadoPago,
   obtenerConfig,
   crearOrden,
   webhookConfirmacion,

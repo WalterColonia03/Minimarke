@@ -27,7 +27,7 @@ describe('Trazabilidad bidireccional del plan', () => {
     ['endpoint', '| 82, 83, 84, 85', '| 82, 84, 85', 'API 83'],
     ['regla', '4.17, INV-03, INV-08', '4.17, INV-08', 'Regla INV-03'],
     ['tabla', '| pagos_flow, ventas, turnos,', '| ventas, turnos,', 'Tabla pagos_flow'],
-    ['prueba', 'unit/flow-y-cierre.test.mjs, integration/invariantes-negocio.test.mjs, e2e/', 'unit/flow-y-cierre.test.mjs, e2e/', 'Suite integration/invariantes-negocio'],
+    ['prueba', 'unit/flow-y-cierre.test.mjs, integration/invariantes-negocio.test.mjs, integration/', 'unit/flow-y-cierre.test.mjs, integration/', 'Suite integration/invariantes-negocio'],
   ])('detecta un vínculo roto de %s aunque la referencia exista en otra fila', (_, original, cambio, error) => {
     const alterado = plan.replace(original, cambio);
     expect(alterado).not.toBe(plan);

@@ -1,6 +1,6 @@
 # Planificación Viva, Arquitectura de Invariantes y Trazabilidad Total — Minimarket
 
-> **Fuente viva única y autosuficiente de verdad:** este documento gobierna íntegramente las reglas de negocio, cumplimiento normativo peruano, invariantes transaccionales, integración con **Pasarela Digital Flow Perú**, trazabilidad estática descrita en la sección 5 y evidencia ejecutable del sistema Minimarket (`16` módulos de gestión + módulo pasarela Flow Perú · `19` rutas UI · `90` endpoints API · `17` tablas PostgreSQL · `5` roles).
+> **Fuente viva única y autosuficiente de verdad:** este documento gobierna íntegramente las reglas de negocio, cumplimiento normativo peruano, invariantes transaccionales, integración con **Pasarela Digital Flow Perú**, trazabilidad estática descrita en la sección 5 y evidencia ejecutable del sistema Minimarket (`16` módulos de gestión + módulo pasarela Flow Perú · `19` rutas UI · `92` endpoints API · `17` tablas PostgreSQL · `5` roles).
 > **Cadena de commits sellados (`fase-03-cicd`):** Base `b43dfc92abf482602233d80c0895ec31c27390c4` → Bloque 1 `6020ead266d761a6180c041483b6ac4f78f06da1` → Bloque 2 `50286d7387b7aba859b7bae3f9c8010c04c9f2bd` → Bloque 3 `66a8347a6862629d42c693a373ffad8d2da2a873` → Bloque 4 `228e59f9f065ee5ae424e5ed936e4c73753fc33b` (base `785fb75`) → Pasarela Flow Perú `39b4d88` → **Conciliación de reembolsos y trazabilidad `e008dcb`**.
 > **Verificación estática** · `node scripts/verify-plan-traceability.mjs` contrasta las tablas 5.2–5.6 con React, Express, las migraciones y el inventario de suites. La prueba del propio verificador se ejecuta con `npm run test:unit -- tests/unit/trazabilidad-plan.test.mjs`.
 > **Política de archivo histórico congelado:** `docs/Planificacion_Minimarket_Por_Modulos.xlsx` *(contiene errores e inconsistencias heredadas del proyecto original)*, `docs/ingenieria-inversa/`, `docs/revision/`, `docs/operaciones/`, `PROYECTO_CONTEXTO.md` y `binary-exploring-narwhal.md` se conservan intactos únicamente en modo lectura como archivo histórico y **no rigen el sistema actual**.
@@ -10,7 +10,7 @@
 ## 1. Arquitectura, Roles y Alcance Real del Sistema
 
 ### 1.1 Pila tecnológica y convenciones de estado
-- **Backend:** Express 5 (`server/app.js`, `X-Powered-By` deshabilitado, límite JSON `1 MB`, middleware global anti-500 en `server/middlewares/validacionHttp.middleware.js`), Sequelize ORM sobre **PostgreSQL** (`17` tablas, migraciones reversibles `0001`..`0008` en `scripts/db/migrations/`), autenticación JWT (`12h`, `session_version`), `bcryptjs`, consulta RENIEC/SUNAT (`server/services/consulta.service.js`), auditoría Ley N.° 29733 (`server/services/auditoria.service.js`) y pasarela digital Flow Perú (`server/services/flow.service.js`).
+- **Backend:** Express 5 (`server/app.js`, `X-Powered-By` deshabilitado, límite JSON `1 MB`, middleware global anti-500 en `server/middlewares/validacionHttp.middleware.js`), Sequelize ORM sobre **PostgreSQL** (`17` tablas, migraciones reversibles `0001`..`0009` en `scripts/db/migrations/`), autenticación JWT (`12h`, `session_version`), `bcryptjs`, consulta RENIEC/SUNAT (`server/services/consulta.service.js`), auditoría Ley N.° 29733 (`server/services/auditoria.service.js`) y pasarela digital Flow Perú (`server/services/flow.service.js`).
 - **Frontend:** React + Vite SPA (`client/dist`), enrutamiento en `client/src/App.jsx` (`19` rutas), generación de comprobantes internos con QR en `America/Lima` (`client/src/utils/comprobante.js`) y exportación PDF real (`jsPDF` + `jspdf-autotable`) y CSV UTF-8 con BOM `\uFEFF` (`client/src/modules/reportes/ReportesPage.jsx`).
 - **Marcadores de evolución:** **`[Base]`** (`b43dfc9`) · **`[Bloque 1 · 6020ead]`** · **`[Bloque 2 · 50286d7]`** · **`[Bloque 3 · 66a8347]`** · **`[Bloque 4 · 228e59f]`** · **`[Cierre Final · 39b4d88]`** · **`[Fuera de alcance]`**.
 
@@ -128,7 +128,7 @@ En backend (`verificarRol` en `server/middlewares/auth.middleware.js`) y fronten
 | 18 | `/clientes` | `ClientesPage` | `SuperAdmin`, `Administrador`, `Gerente` (sin email) | `GET /api/clientes`, `PUT /api/clientes/:id` | `E2E-B3-3`, `smoke-y-sin-turno` |
 | 19 | `*` | `HomeRedirect` (ruta comodín) | Público / Autenticado | Redirige rutas inexistentes a `/` (o `/login` si no autenticado) | `smoke-y-sin-turno` |
 
-### 5.3 Trazabilidad Inversa 100% de Endpoints API (`90/90` en `server/app.js` + `server/routes/*.js`)
+### 5.3 Trazabilidad Inversa 100% de Endpoints API (`92/92` en `server/app.js` + `server/routes/*.js`)
 
 | # | Endpoint exacto | Archivo de ruta | Roles permitidos | Regla / DB / Test principal |
 |---:|---|---|---|---|
@@ -223,6 +223,9 @@ En backend (`verificarRol` en `server/middlewares/auth.middleware.js`) y fronten
 | 89 | `GET /api/pagos/flow/:token/estado` | `flow.routes.js` | `Vendedor`, `Admin`, `Gerente` *(+SA)* | Lectura de orden `pagos_flow` asociada · `invariantes-negocio` |
 | 90 | `POST /api/pagos/flow/:token/reembolsar` | `flow.routes.js` | `Admin`, `Gerente` *(+SA)* | Ejecuta `refund/create` sobre orden en `'Conflicto'` · `invariantes-negocio` |
 
+| 91 | `POST /api/pagos/flow/mercadopago/notificacion` | `flow.routes.js` | Mercado Pago · firma del webhook | Consulta la orden con el Access Token del servidor · `mercado-pago-checkout.test.mjs` |
+| 92 | `POST /api/pagos/flow/mercadopago/:token/cancelar` | `flow.routes.js` | Vendedor o Administrador propietario | Cancela en Mercado Pago y vuelve a consultar el resultado |
+
 ### 5.4 Controles HTTP del cliente
 
 Cada número identifica el endpoint exacto de 5.3. El nombre anterior a `#` identifica el archivo relativo a `client/src/`. El resto identifica el componente, función o efecto donde se origina la operación. Las llamadas comunes de sesión y configuración figuran una vez. Los callbacks de Flow, los alias y las consultas exclusivas de API se conservan en 5.3 y 5.5 aunque carezcan de botón propio.
@@ -305,6 +308,7 @@ Cada número identifica el endpoint exacto de 5.3. El nombre anterior a `#` iden
 | `modules/ventas/VentasPage.jsx#VentasPage.buscarDni` | 43, 77 |
 | `modules/ventas/VentasPage.jsx#VentasPage.buscarRuc` | 78 |
 | `modules/ventas/VentasPage.jsx#VentasPage.realizarVenta` | 37 |
+| `modules/ventas/VentasPage.jsx#VentasPage.cancelarMercadoPago` | 92 |
 | `modules/ventas/VentasPage.jsx#VentasPage.confirmarOrdenFlow` | 88 |
 | `modules/ventas/VentasPage.jsx#VentasPage.crearOrdenFlow` | 87 |
 
@@ -329,7 +333,7 @@ Los identificadores de las reglas remiten a los módulos de 4, a los invariantes
 | CONFIG · Datos del negocio y series | 67, 68 | 4.16, NOR-RUC | configuracion, ventas | unit/bloque3-auth-cli-cfg.test.mjs, integration/bloque3-criticos.test.mjs |
 | CAJA · Apertura, movimientos, cierre y supervisión de turnos | 69, 70, 71, 72, 73, 74, 75, 76 | 4.12, 4.13, INV-02, INV-11 | turnos, movimientos_caja, configuracion | unit/caja.pu-caj-01.test.mjs, unit/bloque3-caja-ventas.test.mjs, integration/venta-conciliada.pi-ven-01.test.mjs, e2e/bloque3-demo.spec.mjs |
 | DATOS · Protección de datos y retención | 79, 80, 81 | 4.4, NOR-PRIV | logs_acceso, usuarios | unit/bloque4-auditoria.test.mjs, integration/bloque4-auditoria-hostil.test.mjs, e2e/bloque4-demo.spec.mjs |
-| FLOW · Checkout, verificación y reembolso | 82, 83, 84, 85, 86, 87, 88, 89, 90 | 4.17, INV-03, INV-08, INV-09, INV-10, INV-11, INV-12 | pagos_flow, ventas, turnos, movimientos_caja, entradas_mercaderia | unit/flow-y-cierre.test.mjs, integration/invariantes-negocio.test.mjs, e2e/cierre-flow-invariantes.spec.mjs |
+| FLOW · Checkout, verificación y reembolso | 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92 | 4.17, INV-03, INV-08, INV-09, INV-10, INV-11, INV-12 | pagos_flow, ventas, turnos, movimientos_caja, entradas_mercaderia | unit/flow-y-cierre.test.mjs, integration/invariantes-negocio.test.mjs, integration/mercado-pago-checkout.test.mjs, e2e/cierre-flow-invariantes.spec.mjs |
 
 ### 5.6 Índice inverso por operación
 
@@ -420,6 +424,9 @@ Los identificadores de operación corresponden a 5.5. Cada referencia de una fil
 | Suite | unit/bloque4-auditoria.test.mjs, integration/bloque4-auditoria-hostil.test.mjs | DATOS |
 | Suite | unit/flow-y-cierre.test.mjs | FLOW |
 
+| API | 91, 92 | FLOW |
+| Suite | integration/mercado-pago-checkout.test.mjs | FLOW |
+
 ---
 
 ## 6. Banco de Defensa ante QA Hostil (Exposición en Vivo)
@@ -480,3 +487,9 @@ Los identificadores de operación corresponden a 5.5. Cada referencia de una fil
 **Criterio operativo** · El correo del comprador es obligatorio para crear una orden Flow y se valida su formato. La titularidad del buzón requiere confirmación del comprador. Los registros anteriores a `0008` con correo de origen incierto requieren revisión antes de iniciar una devolución digital. Una salida antigua sin confirmación se conserva en la base y queda excluida del saldo hasta que Flow confirme la devolución.
 
 **Límites** · Flow se simuló en el servidor. Los resultados corresponden a datos sintéticos y consultas de estado simuladas. Si se pierde la respuesta del proveedor, el estado queda pendiente de conciliación. Si tampoco llega la notificación, se requiere revisión manual antes de tomar otra medida. El verificador contrasta referencias estáticas y relaciones declaradas por operación. La conducta funcional se demuestra al ejecutar las pruebas.
+
+### 7.4 Checkout Pro de Mercado Pago para pruebas
+
+El selector `MP_CHECKOUT_ENABLED=true` usa Checkout Pro con Orders API. El entorno inicial es `MP_ENVIRONMENT=test`. El backend requiere `MP_ACCESS_TOKEN` del mismo entorno y `MP_WEBHOOK_SECRET` de la configuración de Webhooks. El tema de notificación es `orders_v2` y la ruta es `POST /api/pagos/flow/mercadopago/notificacion`. El QR abre el checkout web. El servidor coteja orden, referencia externa, moneda PEN y monto acreditado. La migración `0009` identifica el proveedor y protege una orden Mercado Pago pendiente por turno. Las ventas conservan el canal contable digital existente y registran el proveedor.
+
+Este alcance cobra una venta completa con una orden. Quedan pendientes la custodia de pagos parciales, los pagos mixtos, Plin, la devolución de ventas ya emitidas y la conciliación bancaria. La devolución digital de órdenes en conflicto se inicia desde la API de reembolsos para supervisores. El uso productivo requiere validar el checkout y las notificaciones con una cuenta de prueba antes de configurar el entorno productivo.
