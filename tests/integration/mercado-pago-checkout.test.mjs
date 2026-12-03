@@ -90,6 +90,10 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
   expect((await consultar()).status).toBe(409);
   expect(await Venta.count()).toBe(0);
   orden.total_paid_amount = '25.00';
+  orden.transactions = { payments: [
+    { status: 'failed', status_detail: 'insufficient_amount', payment_method: { id: 'visa' } },
+    { status: 'processed', status_detail: 'accredited', paid_amount: '25.00', payment_method: { id: 'yape' } },
+  ] };
   vi.stubEnv('MP_WEBHOOK_SECRET', 'firma-sintetica');
   const fecha = String(Date.now());
   const urlPanel = '/api/pagos/flow/mercadopago/notificacion?data.id=123456';
@@ -113,7 +117,7 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
     consultar(),
   ]);
   expect(resultados.map(resultado => resultado.status)).toEqual([200, 200, 200]);
-  expect((await consultar()).body.venta).toMatchObject({ proveedor_pago: 'MercadoPago', monto_total: '25.00' });
+  expect((await consultar()).body.venta).toMatchObject({ proveedor_pago: 'MercadoPago', monto_total: '25.00', flow_medio_pago: 'yape' });
   expect(await Venta.count()).toBe(1);
   expect((await Producto.findByPk(producto.id)).stock).toBe(4);
   ordenPagada = { ...orden };
