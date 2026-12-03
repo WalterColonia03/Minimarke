@@ -6,8 +6,9 @@ const estadosPendientes = new Set(['created', 'processing', 'action_required']);
 const ausente = (mensaje, status = 503) => ({ status, mensaje });
 
 function configurado() {
-  return ['test', 'production'].includes(process.env.MP_ENVIRONMENT) &&
-    Boolean(process.env.MP_ACCESS_TOKEN?.trim()) && Boolean(process.env.MP_WEBHOOK_SECRET?.trim());
+  const entorno = process.env.MP_ENVIRONMENT;
+  return Boolean(process.env.MP_ACCESS_TOKEN?.trim()) &&
+    (entorno === 'test' || (entorno === 'production' && Boolean(process.env.MP_WEBHOOK_SECRET?.trim())));
 }
 
 async function consultarApi(path, { method = 'GET', idempotencia, body } = {}) {
@@ -54,7 +55,7 @@ async function crearOrden({ referencia, monto, correo }) {
       external_reference: referencia,
       expiration_time: 'PT30M',
       payer: { email: correo },
-      items: [{ title: 'Compra Minimarket', unit_price: monto, quantity: 1, unit_measure: 'unit', total_amount: monto }],
+      items: [{ title: 'Compra Minimarket', unit_price: monto, quantity: 1 }],
     },
   });
   let url;

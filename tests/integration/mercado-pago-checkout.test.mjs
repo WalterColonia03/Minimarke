@@ -12,7 +12,7 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
   vi.stubEnv('MP_CHECKOUT_ENABLED', 'true');
   vi.stubEnv('MP_ENVIRONMENT', 'test');
   vi.stubEnv('MP_ACCESS_TOKEN', 'token-sintetico');
-  vi.stubEnv('MP_WEBHOOK_SECRET', 'firma-sintetica');
+  vi.stubEnv('MP_WEBHOOK_SECRET', '');
   const app = createTestApp();
   const admin = await loginAs(app, 'CTA-ADM');
   const vendedor = await loginAs(app, 'CTA-VEN1');
@@ -28,6 +28,7 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
       const body = JSON.parse(options.body);
       expect(options.headers['X-Idempotency-Key']).toBe(body.external_reference);
       expect(body).toMatchObject({ type: 'online', processing_mode: 'manual', total_amount: '25.00' });
+      expect(body.items).toEqual([{ title: 'Compra Minimarket', unit_price: '25.00', quantity: 1 }]);
       creaciones.push(body.external_reference);
       if (perderSiguienteRespuesta) {
         perderSiguienteRespuesta = false;
@@ -70,6 +71,7 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
   expect((await consultar()).status).toBe(409);
   expect(await Venta.count()).toBe(0);
   orden.total_paid_amount = '25.00';
+  vi.stubEnv('MP_WEBHOOK_SECRET', 'firma-sintetica');
   const fecha = String(Date.now());
   const firma = createHmac('sha256', 'firma-sintetica')
     .update(`id:${id.toLowerCase()};request-id:ensayo;ts:${fecha};`).digest('hex');
