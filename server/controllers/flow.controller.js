@@ -25,6 +25,7 @@ const {
 } = require('../models');
 const flowService = require('../services/flow.service');
 const mercadoPago = require('../services/mercadoPago.service');
+const reembolsosMercadoPago = require('../services/reembolsoMercadoPago.service');
 const { consumirStockFIFO, calcularStockVigente } = require('../services/inventario.service');
 const { consultarRucSunat } = require('../services/consulta.service');
 const { validarIdentificacionAdquirenteBoleta } = require('../utils/caja');
@@ -1167,6 +1168,10 @@ async function notificarMercadoPago(req, res) {
   try {
     const pago = await PagoFlow.findOne({ where: { proveedor_pago: 'MercadoPago', mp_order_id: id } });
     if (!pago) return res.sendStatus(503);
+    if (pago.estado === 'ReembolsoPendiente' && pago.venta_id) {
+      await reembolsosMercadoPago.conciliar(pago);
+      return res.sendStatus(200);
+    }
     const resultado = await confirmarPagoFlowPorToken(pago.flow_token, { req, origen: 'webhook' });
     return resultado.status === 200 || resultado.body?.estado === 'Conflicto' ? res.sendStatus(200) : res.sendStatus(503);
   } catch {

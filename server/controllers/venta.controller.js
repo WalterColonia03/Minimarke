@@ -4,6 +4,7 @@ const { presentarVenta } = require('../presenters/venta.presenter');
 const { consumirStockFIFO, revertirConsumo, calcularStockVigente } = require('../services/inventario.service');
 const { consultarRucSunat } = require('../services/consulta.service');
 const reembolsos = require('../services/reembolsoFlow.service');
+const reembolsosMercadoPago = require('../services/reembolsoMercadoPago.service');
 const { inicioDiaPeru, finDiaPeruExclusivo } = require('../utils/fechas');
 const {
   calcularEfectivoDisponibleCentavos,
@@ -923,6 +924,15 @@ const anular = async (req, res) => {
     }
 
     const { motivo, detalles: decisiones, metodo_devolucion } = req.body;
+    const venta = await Venta.findByPk(ventaId, { include: [{ association: 'detalles' }] });
+    if (!venta) return res.status(404).json({ mensaje: 'Venta no encontrada' });
+    const esMercadoPago = venta.proveedor_pago === 'MercadoPago';
+    if (esMercadoPago && venta.estado === 'Anulada' && venta.metodo_devolucion === 'Reembolso_Flow') {
+      const pago = await PagoFlow.findOne({ where: { venta_id: venta.id, proveedor_pago: 'MercadoPago' } });
+      if (!pago) return res.status(409).json({ mensaje: 'La venta carece de una orden vinculada.' });
+      await reembolsosMercadoPago.conciliar(pago, { solicitar: true }).catch(() => {});
+      return res.status(200).json(serializarVenta(await Venta.findByPk(venta.id, { include: INCLUDE_VENTA })));
+    }
 
     if (typeof motivo !== 'string' || !motivo.trim()) {
       return res.status(400).json({ mensaje: 'El motivo de anulación es obligatorio' });
@@ -932,25 +942,21 @@ const anular = async (req, res) => {
       return res.status(400).json({ mensaje: 'El motivo de anulación no puede superar los 255 caracteres' });
     }
 
-    const venta = await Venta.findByPk(ventaId, {
-      include: [{ association: 'detalles' }],
-    });
-    if (!venta) {
-      return res.status(404).json({ mensaje: 'Venta no encontrada' });
-    }
     if (venta.estado === 'Anulada') {
       return res.status(400).json({ mensaje: 'La venta ya fue anulada' });
     }
 
-    if (venta.proveedor_pago === 'MercadoPago') {
-      return res.status(409).json({ mensaje: 'La devolución de esta venta requiere conciliación con Mercado Pago. No entregues efectivo desde este flujo.' });
-    }
 
     // Validación estricta de metodo_devolucion (DEC-VEN-03 / Flow Perú).
     const tieneMetodoDevolucion =
       metodo_devolucion !== undefined && metodo_devolucion !== null && metodo_devolucion !== '';
     let metodoDevolucionFinal;
-    if (venta.metodo_pago === 'Yape') {
+    if (esMercadoPago) {
+      if (tieneMetodoDevolucion && metodo_devolucion !== 'Reembolso_Flow') {
+        return res.status(400).json({ mensaje: 'La venta requiere un reembolso digital a través de Mercado Pago.' });
+      }
+      metodoDevolucionFinal = 'Reembolso_Flow';
+    } else if (venta.metodo_pago === 'Yape') {
       if (tieneMetodoDevolucion) {
         if (!METODOS_DEVOLUCION_YAPE.includes(metodo_devolucion)) {
           return res.status(400).json({
@@ -1012,7 +1018,10 @@ const anular = async (req, res) => {
 
     // Reservar antes de tomar los bloqueos de inventario evita pedir una segunda
     // conexión al pool mientras hay operadores esperando por el mismo turno.
-    if (metodoDevolucionFinal === 'Reembolso_Flow') {
+    if (esMercadoPago) {
+      const pago = await PagoFlow.findOne({ where: { venta_id: venta.id, proveedor_pago: 'MercadoPago' } });
+      await reembolsosMercadoPago.verificarInicio(pago);
+    } else if (metodoDevolucionFinal === 'Reembolso_Flow') {
       reserva = await reembolsos.reservar({ venta_id: venta.id }, 'Pagado', venta.monto_total);
       if (!reserva.nueva && !reserva.pago.flow_reembolso_id) {
         return res.status(409).json({ mensaje: 'Ya hay una solicitud Flow en curso o pendiente de conciliación.' });
@@ -1114,7 +1123,16 @@ const anular = async (req, res) => {
       ventaLock.anulado_en = new Date();
       await ventaLock.save({ transaction: t });
 
-      if (metodoMovimientoAnulacion === 'Flow') {
+      if (esMercadoPago) {
+        const pago = await PagoFlow.findOne({
+          where: { venta_id: venta.id, proveedor_pago: 'MercadoPago' }, transaction: t, lock: t.LOCK.UPDATE,
+        });
+        if (pago?.estado !== 'Pagado' || !pago.mp_order_id || aCentavos(pago.monto) !== aCentavos(ventaLock.monto_total)) {
+          throw { status: 409, mensaje: 'La venta requiere una orden de Mercado Pago acreditada por el mismo importe.' };
+        }
+        await pago.update({ estado: 'ReembolsoPendiente', flow_reembolso_estado: 'por_conciliar' }, { transaction: t });
+        await ventaLock.update({ flow_reembolso_estado: 'por_conciliar' }, { transaction: t });
+      } else if (metodoMovimientoAnulacion === 'Flow') {
         // Solo contactar con Flow después de validar el turno y todos los lotes.
         const id = reserva.nueva ? await reembolsos.enviar(reserva, req) : reserva.pago.flow_reembolso_id;
         const pago = await reembolsos.registrarSolicitud(reserva.pago.id, id, t);
@@ -1163,6 +1181,11 @@ const anular = async (req, res) => {
       });
     }
 
+    if (esMercadoPago) {
+      const pago = await PagoFlow.findOne({ where: { venta_id: venta.id, proveedor_pago: 'MercadoPago' } });
+      await reembolsosMercadoPago.conciliar(pago, { solicitar: true }).catch(() => {});
+      return res.status(200).json(serializarVenta(await Venta.findByPk(venta.id, { include: INCLUDE_VENTA })));
+    }
     return res.status(200).json(serializarVenta(ventaCompleta));
   } catch (err) {
     await reembolsos.liberarSiNoEnviada(reserva);

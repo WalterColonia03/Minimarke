@@ -263,7 +263,7 @@ export default function HistorialVentasPage() {
       mostrarError('Debes seleccionar cómo se gestionará el abono Yape');
       return;
     }
-    if (ventaAAnular.metodo_pago === 'Flow' && !metodoDevolucionFlow) {
+    if (ventaAAnular.metodo_pago === 'Flow' && ventaAAnular.proveedor_pago !== 'MercadoPago' && !metodoDevolucionFlow) {
       mostrarError('Debes seleccionar cómo se devolverá el pago Flow Perú');
       return;
     }
@@ -293,11 +293,11 @@ export default function HistorialVentasPage() {
           ventaAAnular.metodo_pago === 'Yape'
             ? metodoDevolucionYape
             : ventaAAnular.metodo_pago === 'Flow'
-              ? metodoDevolucionFlow
+              ? ventaAAnular.proveedor_pago === 'MercadoPago' ? 'Reembolso_Flow' : metodoDevolucionFlow
               : 'Efectivo',
       });
       const detalleFlow = anulada.metodo_devolucion === 'Reembolso_Flow'
-        ? ' · Flow · ' + estadoReembolsoFlow(anulada)
+        ? ' · ' + (anulada.proveedor_pago === 'MercadoPago' ? 'Mercado Pago' : 'Flow') + ' · ' + estadoReembolsoFlow(anulada)
         : '';
       mostrarExito(`Venta #${String(ventaAAnular.id).padStart(6, '0')} anulada${detalleFlow}`);
       cerrarModalAnular();
@@ -524,13 +524,34 @@ export default function HistorialVentasPage() {
                               Conciliar Yape
                             </button>
                           )}
-                          {puedeAnular && v.estado !== 'Anulada' && v.proveedor_pago !== 'MercadoPago' && (
+                          {puedeAnular && v.estado !== 'Anulada' && (
                             <button
                               onClick={() => abrirModalAnular(v)}
                               className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-red-600 transition-colors hover:bg-red-50"
                             >
                               <Ban className="h-3.5 w-3.5" />
                               Anular
+                            </button>
+                          )}
+                          {puedeAnular && v.estado === 'Anulada' && v.proveedor_pago === 'MercadoPago' &&
+                            v.flow_reembolso_estado === 'por_conciliar' && (
+                            <button type="button" disabled={anulando} onClick={async () => {
+                              if (anulandoRef.current) return;
+                              anulandoRef.current = true;
+                              setAnulando(true);
+                              try {
+                                const { data } = await api.patch(`/ventas/${v.id}/anular`, {});
+                                if (data.flow_reembolso_estado === 'refunded') mostrarExito('Mercado Pago confirmó el reembolso.');
+                                else mostrarError('Mercado Pago todavía no confirma el reembolso.');
+                                await cargarVentas();
+                              } catch (err) {
+                                mostrarError(err.response?.data?.mensaje || 'No se pudo consultar el reembolso.');
+                              } finally {
+                                anulandoRef.current = false;
+                                setAnulando(false);
+                              }
+                            }} className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-indigo-600">
+                              Resolver reembolso
                             </button>
                           )}
                         </div>
@@ -816,7 +837,10 @@ export default function HistorialVentasPage() {
             </p>
 
             {/* Selector explícito de opciones para ventas Flow Perú */}
-            {ventaAAnular.metodo_pago === 'Flow' && (
+            {ventaAAnular.proveedor_pago === 'MercadoPago' && (
+              <p className="mb-4 text-sm text-gray-600">Se solicita la devolución a Mercado Pago. El egreso digital se registra cuando la pasarela confirma el reembolso.</p>
+            )}
+            {ventaAAnular.metodo_pago === 'Flow' && ventaAAnular.proveedor_pago !== 'MercadoPago' && (
               <div className="mb-4 space-y-2">
                 <label className="block text-xs font-semibold uppercase tracking-wide text-gray-600">
                   Gestión de devolución Flow Perú <span className="text-red-500">*</span>

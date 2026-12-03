@@ -193,10 +193,11 @@ const aplicarCierre = (turno, movimientos, { monto_contado_efectivo, monto_conta
 // ─── Cerrar turno ──────────────────────────────────────────────────────────────
 async function comprobarOrdenesMercadoPago(turno, transaction) {
   const orden = await PagoFlow?.findOne({
-    where: { turno_id: turno.id, proveedor_pago: 'MercadoPago', estado: { [Op.in]: ['Pendiente', 'Conflicto'] } },
+    where: { turno_id: turno.id, proveedor_pago: 'MercadoPago',
+      estado: { [Op.in]: ['Pendiente', 'Conflicto', 'ReembolsoPendiente'] } },
     transaction,
   });
-  if (orden) throw { status: 409, mensaje: 'Hay una orden de Mercado Pago pendiente o en conflicto en este turno.' };
+  if (orden) throw { status: 409, mensaje: 'Resuelve el cobro o reembolso pendiente de Mercado Pago antes de cerrar el turno.' };
 }
 
 const cerrar = async (req, res) => {

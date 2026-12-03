@@ -21,6 +21,8 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
   const id = 'ORDTST01KS5AJ6HTK2HRQ3XJ3C2JCKP9';
   const idCancelado = 'ORDTST01KS5AJ6HTK2HRQ3XJ3C2JCKP8';
   let orden;
+  let ordenPagada;
+  let solicitudesReembolso = 0;
   let perderSiguienteRespuesta = false;
   const creaciones = [];
   const simular = vi.fn(async (url, options) => {
@@ -38,6 +40,12 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
         checkout_url: 'https://www.mercadopago.com.pe/checkout/v1/redirect' };
       return Response.json(orden, { status: 201 });
     }
+    if (url === `https://api.mercadopago.com/v1/orders/${id}/refund`) {
+      solicitudesReembolso += 1;
+      expect(options.headers['X-Idempotency-Key']).toBe(`refund-${ordenPagada.external_reference}`);
+      throw Error('La respuesta se perdió después de recibir la solicitud');
+    }
+    if (url === `https://api.mercadopago.com/v1/orders/${id}` && ordenPagada) return Response.json(ordenPagada);
     if (url === `https://api.mercadopago.com/v1/orders/${orden.id}`) return Response.json(orden);
     if (url === `https://api.mercadopago.com/v1/orders/${idCancelado}/cancel`) {
       orden.status = 'canceled';
@@ -94,6 +102,7 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
   expect((await consultar()).body.venta).toMatchObject({ proveedor_pago: 'MercadoPago', monto_total: '25.00' });
   expect(await Venta.count()).toBe(1);
   expect((await Producto.findByPk(producto.id)).stock).toBe(4);
+  ordenPagada = { ...orden };
   perderSiguienteRespuesta = true;
   expect((await iniciar('mercadopago-003')).status).toBe(503);
   expect((await cerrar()).status).toBe(409);
@@ -116,5 +125,29 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
     .set('Authorization', autorizacion);
   expect(cancelada.body.estado).toBe('Anulado');
   expect(await Venta.count()).toBe(1);
+
+  const venta = await Venta.findOne({ include: [{ association: 'detalles' }] });
+  const anular = (token, datos) => request(app).patch(`/api/ventas/${venta.id}/anular`)
+    .set('Authorization', `Bearer ${token}`).send(datos);
+  const devolucion = {
+    motivo: 'Devolución de producto en buen estado',
+    detalles: venta.detalles.map(detalle => ({ id: detalle.id, reponer_stock: true })),
+  };
+  expect((await anular(vendedor.token, devolucion)).status).toBe(403);
+  expect((await anular(admin.token, { ...devolucion, metodo_devolucion: 'Efectivo' })).status).toBe(400);
+  const pendiente = await anular(admin.token, devolucion);
+  expect(pendiente.status).toBe(200);
+  expect(pendiente.body).toMatchObject({ estado: 'Anulada', flow_reembolso_estado: 'por_conciliar' });
+  expect(solicitudesReembolso).toBe(1);
+  const { MovimientoCaja } = getModels();
+  const devoluciones = () => MovimientoCaja.unscoped().findAll({ where: { tipo: 'Anulacion' } });
+  expect(await devoluciones()).toHaveLength(0);
+  expect((await cerrar()).status).toBe(409);
+  ordenPagada = { ...ordenPagada, status: 'refunded', status_detail: 'refunded' };
+  const reenvios = await Promise.all([notificar(), notificar(), anular(admin.token, {})]);
+  expect(reenvios.map(resultado => resultado.status)).toEqual([200, 200, 200]);
+  expect((await devoluciones()).map(m => [m.metodo, m.monto])).toEqual([['Flow', '25.00']]);
+  expect(solicitudesReembolso).toBe(1);
+  expect((await Producto.findByPk(producto.id)).stock).toBe(5);
   expect((await cerrar()).status).toBe(200);
 });

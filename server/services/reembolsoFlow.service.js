@@ -89,7 +89,7 @@ async function registrarMovimientoConfirmado(venta, pago, t) {
   const [movimiento] = await MovimientoCaja.unscoped().findOrCreate({
     where: { venta_id: venta.id, metodo: 'Flow', tipo: 'Anulacion' },
     defaults: { turno_id: pago.turno_id, usuario_id: venta.anulado_por, monto: pago.monto,
-      descripcion: `Reembolso confirmado por Flow de la venta #${venta.id}` },
+      descripcion: `Reembolso confirmado por ${pago.proveedor_pago === 'MercadoPago' ? 'Mercado Pago' : 'Flow'} de la venta #${venta.id}` },
     transaction: t,
   });
   if (movimiento.flow_sin_confirmar) {
