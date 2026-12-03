@@ -90,10 +90,12 @@ function interpretarOrden(orden, pago) {
     throw ausente('La orden de Mercado Pago no coincide con la orden del Minimarket.', 409);
   }
   let estado = 1;
+  const intentos = orden.transactions?.payments ?? [];
+  const canceladaSinAbono = ['canceled', 'expired'].includes(orden.status) &&
+    (orden.total_paid_amount === undefined || ok(orden.total_paid_amount) === 0) &&
+    Array.isArray(intentos) && intentos.every(intento => ['failed', 'canceled'].includes(intento?.status));
   if (orden.status === 'processed' && orden.status_detail === 'accredited' && ok(orden.total_paid_amount) === ok(pago.monto)) estado = 2;
-  else if (['canceled', 'expired'].includes(orden.status) &&
-      (ok(orden.total_paid_amount) === 0 ||
-       (orden.total_paid_amount === undefined && !orden.transactions?.payments?.length))) estado = 4;
+  else if (canceladaSinAbono) estado = 4;
   else if (!estadosPendientes.has(orden.status) && orden.status !== 'failed') {
     throw ausente('La orden de Mercado Pago requiere conciliación antes de cerrar el cobro.', 409);
   }
@@ -102,6 +104,7 @@ function interpretarOrden(orden, pago) {
     commerceOrder: orden.external_reference,
     currency: orden.currency,
     amount: orden.total_paid_amount,
+    permiteReintento: orden.status === 'action_required' && orden.status_detail === 'waiting_retry',
     paymentData: { media: orden.transactions?.payments?.[0]?.payment_method?.id },
   };
 }

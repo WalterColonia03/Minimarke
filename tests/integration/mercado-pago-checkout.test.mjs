@@ -42,6 +42,7 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
     if (url === `https://api.mercadopago.com/v1/orders/${idCancelado}/cancel`) {
       orden.status = 'canceled';
       delete orden.total_paid_amount;
+      orden.transactions = { payments: [{ status: 'canceled' }] };
       return Response.json(orden);
     }
     throw Error('Solicitud fuera del simulador');
@@ -103,6 +104,14 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
     .set('Authorization', autorizacion);
   expect(recuperada.body.pago.checkout_url).toMatch(/^https:/);
   expect(creaciones[1]).toBe(creaciones[2]);
+  orden.status = 'action_required';
+  orden.status_detail = 'waiting_retry';
+  delete orden.total_paid_amount;
+  orden.transactions = { payments: [{ status: 'failed', status_detail: 'insufficient_amount' }] };
+  const rechazada = await request(app).post(`/api/pagos/flow/${reserva.flow_token}/confirmar`)
+    .set('Authorization', autorizacion);
+  expect(rechazada.body).toMatchObject({ estado: 'Pendiente', mensaje: expect.stringContaining('mismo QR') });
+  expect(await Venta.count()).toBe(1);
   const cancelada = await request(app).post(`/api/pagos/flow/mercadopago/${reserva.flow_token}/cancelar`)
     .set('Authorization', autorizacion);
   expect(cancelada.body.estado).toBe('Anulado');

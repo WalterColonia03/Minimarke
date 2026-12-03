@@ -589,6 +589,9 @@ const confirmarPagoFlowPorToken = async (token, { req = null, origen = 'pos' } =
         status: 200,
         body: {
           estado: 'Pendiente',
+          ...(flowStatus.permiteReintento && {
+            mensaje: 'Mercado Pago rechazó el intento. El cliente puede reintentar en el mismo QR o el vendedor puede cancelar la orden.',
+          }),
           pago: serializarPagoFlow(pago),
           venta: null,
         },

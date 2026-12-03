@@ -1187,7 +1187,7 @@ export default function VentasPage() {
         notificarCambioStock();
       } else if (data?.estado === 'Pendiente') {
         if (data.pago?.proveedor_pago === 'MercadoPago') setFlowOrden(data.pago);
-        setFlowMensajeEstado(`Pago aún pendiente en ${nombrePasarela}. Completa el pago en la pasarela y vuelve a verificar.`);
+        setFlowMensajeEstado(data.mensaje || `Pago aún pendiente en ${nombrePasarela}. Completa el pago en la pasarela y vuelve a verificar.`);
       } else if (['Rechazado', 'Anulado', 'Reembolsado'].includes(data?.estado)) {
         setFlowOrden(null);
         setQrGenerado(null);
