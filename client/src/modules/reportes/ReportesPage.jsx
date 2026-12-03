@@ -134,7 +134,7 @@ export function resumirDineroConfirmado(resumen = null) {
   const dineroDevueltoTotal = redondearMoneda(devueltoEfectivo + devueltoYapeExtorno + devueltoFlow);
   const cantidadDineroDevuelto = cantidadDevueltoEfectivo + cantidadDevueltoYapeExtorno + cantidadDevueltoFlow;
 
-  const tieneFlow = flowConfirmado > 0 || cantidadFlow > 0 || devueltoFlow > 0 || cantidadDevueltoFlow > 0;
+  const tieneFlow = r.devuelto_flow !== undefined || flowConfirmado > 0 || cantidadFlow > 0;
 
   const base = {
     ventas_registradas: ventasRegistradas,
@@ -367,10 +367,7 @@ export function construirCsvReportes({
   lineas.push('');
 
   // Resumen financiero (Ventas registradas vs Cobro confirmado vs Pendiente de verificar vs Dinero devuelto)
-  const hayFlow =
-    (dinero.flow_confirmado || 0) > 0 ||
-    (dinero.cantidad_flow || 0) > 0 ||
-    (dinero.devuelto_flow || 0) > 0;
+  const hayFlow = dinero.devuelto_flow !== undefined;
   lineas.push(lineaCsv(['RESUMEN FINANCIERO (VENTAS REGISTRADAS VS COBRO CONFIRMADO)']));
   lineas.push(lineaCsv(['Indicador', 'Cantidad', 'Monto']));
   lineas.push(lineaCsv(['Ventas registradas', dinero.cantidad_ventas, formatSoles(dinero.ventas_registradas)]));
@@ -388,10 +385,11 @@ export function construirCsvReportes({
   }
   lineas.push(lineaCsv(['Cobro confirmado: Yape conciliado', dinero.cantidad_yape_conciliado, formatSoles(dinero.yape_conciliado)]));
   lineas.push(lineaCsv(['Pendiente de verificar (Yape declarado)', dinero.cantidad_pendiente_verificar, formatSoles(dinero.pendiente_verificar)]));
+  lineas.push(lineaCsv(['Dinero devuelto', dinero.cantidad_dinero_devuelto, formatSoles(dinero.dinero_devuelto_total)]));
   lineas.push(lineaCsv(['Dinero devuelto: Devoluciones en efectivo (baja gaveta)', dinero.cantidad_devuelto_efectivo, formatSoles(dinero.devuelto_efectivo)]));
   lineas.push(lineaCsv(['Dinero devuelto: Extorno digital Yape (conserva gaveta)', dinero.cantidad_devuelto_yape_extorno, formatSoles(dinero.devuelto_yape_extorno)]));
   if (hayFlow) {
-    lineas.push(lineaCsv(['Dinero devuelto: Reembolso Flow Perú (conserva gaveta)', dinero.cantidad_devuelto_flow || 0, formatSoles(dinero.devuelto_flow || 0)]));
+    lineas.push(lineaCsv(['Dinero devuelto: Reembolsos confirmados por Flow', dinero.cantidad_devuelto_flow || 0, formatSoles(dinero.devuelto_flow || 0)]));
   }
   lineas.push(lineaCsv(['Abonos Yape vigentes (reutilizables)', dinero.cantidad_abono_yape_vigente, formatSoles(dinero.abono_yape_vigente)]));
   lineas.push('');
@@ -418,6 +416,8 @@ export function construirCsvReportes({
     'Devuelto extorno Yape',
     'Esperado efectivo',
     'Esperado Yape',
+    'Reembolsos confirmados por Flow',
+    'Esperado Flow',
   ]));
   for (const t of conciliacionTurnos) {
     const td = resumirDineroTurno(t);
@@ -444,6 +444,8 @@ export function construirCsvReportes({
       formatSoles(td.devuelto_yape_extorno),
       formatSoles(td.esperado_efectivo),
       formatSoles(td.esperado_yape),
+      formatSoles(td.devuelto_flow),
+      formatSoles(td.esperado_flow),
     ]));
   }
   lineas.push('');
@@ -471,6 +473,7 @@ export function construirCsvReportes({
     'Devuelto Efectivo',
     'Extorno Yape',
     'Abono Yape Vigente',
+    'Reembolsos confirmados por Flow',
   ]));
   for (const m of metodoPago) {
     lineas.push(lineaCsv([
@@ -482,6 +485,7 @@ export function construirCsvReportes({
       formatSoles(m.devuelto_efectivo),
       formatSoles(m.devuelto_yape_extorno),
       formatSoles(m.abono_yape_reutilizable),
+      formatSoles(m.devuelto_flow),
     ]));
   }
   lineas.push('');
@@ -632,10 +636,7 @@ export function generarDocumentoPdfReportes({
   y += 12;
 
   // ─── Resumen Financiero (Ventas registradas vs Cobro confirmado vs Pendiente vs Devuelto)
-  const hayFlowPdf =
-    (dinero.flow_confirmado || 0) > 0 ||
-    (dinero.cantidad_flow || 0) > 0 ||
-    (dinero.devuelto_flow || 0) > 0;
+  const hayFlowPdf = dinero.devuelto_flow !== undefined;
   doc.setTextColor(0);
   doc.setFontSize(12);
   doc.setFont('helvetica', 'bold');
@@ -657,10 +658,11 @@ export function generarDocumentoPdfReportes({
       : []),
     ['Yape conciliado', String(dinero.cantidad_yape_conciliado), formatSoles(dinero.yape_conciliado)],
     ['Pendiente de verificar (Yape declarado)', String(dinero.cantidad_pendiente_verificar), formatSoles(dinero.pendiente_verificar)],
+    ['Dinero devuelto', String(dinero.cantidad_dinero_devuelto), formatSoles(dinero.dinero_devuelto_total)],
     ['Dinero devuelto: Efectivo (baja gaveta)', String(dinero.cantidad_devuelto_efectivo), formatSoles(dinero.devuelto_efectivo)],
     ['Dinero devuelto: Extorno digital Yape (conserva gaveta)', String(dinero.cantidad_devuelto_yape_extorno), formatSoles(dinero.devuelto_yape_extorno)],
     ...(hayFlowPdf
-      ? [['Dinero devuelto: Reembolso Flow Perú (conserva gaveta)', String(dinero.cantidad_devuelto_flow || 0), formatSoles(dinero.devuelto_flow || 0)]]
+      ? [['Dinero devuelto: Reembolsos confirmados por Flow', String(dinero.cantidad_devuelto_flow || 0), formatSoles(dinero.devuelto_flow || 0)]]
       : []),
     ['Abonos Yape vigentes (reutilizables)', String(dinero.cantidad_abono_yape_vigente), formatSoles(dinero.abono_yape_vigente)],
   ];
@@ -1499,6 +1501,7 @@ export default function ReportesPage() {
               <p className="mt-1 text-3xl font-bold text-red-700">{formatSoles(dinero.dinero_devuelto_total)}</p>
               <p className="mt-1 text-xs text-gray-500">
                 Efec. {formatSoles(dinero.devuelto_efectivo)} · Extorno Yape {formatSoles(dinero.devuelto_yape_extorno)}
+                {dinero.devuelto_flow !== undefined && ` · Flow ${formatSoles(dinero.devuelto_flow)}`}
               </p>
             </div>
             <div className="flex h-10 w-10 items-center justify-center rounded-full bg-red-50">
@@ -1627,10 +1630,10 @@ export default function ReportesPage() {
               </div>
               <p className="text-lg font-bold text-indigo-700">{formatSoles(dinero.devuelto_yape_extorno)}</p>
             </div>
-            {(dinero.devuelto_flow || 0) > 0 && (
+            {dinero.devuelto_flow !== undefined && (
               <div className="flex items-center justify-between rounded-xl border border-sky-100 bg-sky-50/50 px-4 py-3">
                 <div>
-                  <p className="text-sm font-medium text-gray-700">Reembolso Flow Perú (conserva gaveta)</p>
+                  <p className="text-sm font-medium text-gray-700">Reembolsos confirmados por Flow</p>
                   <p className="text-xs text-sky-700">
                     {dinero.cantidad_devuelto_flow || 0} anulación(es)
                   </p>

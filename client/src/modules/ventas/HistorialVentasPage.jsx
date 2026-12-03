@@ -12,6 +12,19 @@ import { useStockSync } from '../../context/StockSyncContext';
 import { useConfiguracion } from '../../hooks/useConfiguracion';
 import { generarComprobantePDF, construirNumeroComprobante } from '../../utils/comprobante';
 
+const ESTADOS_REEMBOLSO_FLOW = {
+  created: 'Solicitud creada',
+  accepted: 'Solicitud aceptada, pendiente de devolución',
+  rejected: 'Rechazado por Flow',
+  canceled: 'Cancelado por Flow',
+  refunded: 'Dinero devuelto',
+  por_conciliar: 'Pendiente de conciliación',
+};
+
+function estadoReembolsoFlow(venta) {
+  return ESTADOS_REEMBOLSO_FLOW[venta.flow_reembolso_estado] || 'Pendiente de conciliación';
+}
+
 const MOTIVOS_PERDIDA = ['Vencido', 'Dañado', 'Robo o faltante', 'Consumo interno', 'Error de registro', 'Otro'];
 
 const OPCIONES_DEVOLUCION_FLOW = [
@@ -273,7 +286,7 @@ export default function HistorialVentasPage() {
           motivo_perdida_detalle: decision.reponer ? undefined : (decision.detalle.trim() || undefined),
         };
       });
-      await api.patch(`/ventas/${ventaAAnular.id}/anular`, {
+      const { data: anulada } = await api.patch(`/ventas/${ventaAAnular.id}/anular`, {
         motivo: motivoAnular.trim(),
         detalles: detallesPayload,
         metodo_devolucion:
@@ -283,7 +296,10 @@ export default function HistorialVentasPage() {
               ? metodoDevolucionFlow
               : 'Efectivo',
       });
-      mostrarExito(`Venta #${String(ventaAAnular.id).padStart(6, '0')} anulada`);
+      const detalleFlow = anulada.metodo_devolucion === 'Reembolso_Flow'
+        ? ' · Flow · ' + estadoReembolsoFlow(anulada)
+        : '';
+      mostrarExito(`Venta #${String(ventaAAnular.id).padStart(6, '0')} anulada${detalleFlow}`);
       cerrarModalAnular();
       cargarVentas();
       notificarCambioStock();
@@ -461,7 +477,7 @@ export default function HistorialVentasPage() {
                             </span>
                             {v.estado === 'Anulada' && v.metodo_devolucion === 'Reembolso_Flow' && (
                               <span className="inline-flex items-center rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-medium text-indigo-700">
-                                Reembolso Flow
+                                Reembolso Flow · {estadoReembolsoFlow(v)}
                               </span>
                             )}
                             {v.estado === 'Anulada' && v.metodo_devolucion === 'Efectivo' && (
@@ -709,6 +725,7 @@ export default function HistorialVentasPage() {
                       <p className="font-medium">
                         {detalleVenta.flow_medio_pago || 'Verificado en Flow'}
                         {detalleVenta.flow_reembolso_id ? ` · Reembolso #${detalleVenta.flow_reembolso_id}` : ''}
+                        {detalleVenta.metodo_devolucion === 'Reembolso_Flow' && ` · ${estadoReembolsoFlow(detalleVenta)}`}
                       </p>
                     </div>
                   </>

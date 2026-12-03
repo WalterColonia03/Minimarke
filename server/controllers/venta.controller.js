@@ -3,7 +3,7 @@ const { sequelize, Venta, DetalleVenta, Producto, Usuario, Cliente, Turno, Movim
 const { presentarVenta } = require('../presenters/venta.presenter');
 const { consumirStockFIFO, revertirConsumo, calcularStockVigente } = require('../services/inventario.service');
 const { consultarRucSunat } = require('../services/consulta.service');
-const flowService = require('../services/flow.service');
+const reembolsos = require('../services/reembolsoFlow.service');
 const { inicioDiaPeru, finDiaPeruExclusivo } = require('../utils/fechas');
 const {
   calcularEfectivoDisponibleCentavos,
@@ -908,6 +908,7 @@ const verificarYape = async (req, res) => {
 
 // ─── Anular venta / devolución (DEC-VEN-03) ──────────────────────────────────
 const anular = async (req, res) => {
+  let reserva;
   try {
     const ventaId = parsearIdPositivo(req.params.id);
     if (!ventaId) {
@@ -998,41 +999,13 @@ const anular = async (req, res) => {
       return res.status(400).json({ mensaje: 'No se puede anular: la venta no tiene un turno de caja asociado' });
     }
 
-    // Reembolso fail-closed en pasarela Flow ANTES de anular la venta en BD:
-    // verifica primero turno abierto, efectivo si aplica, y si es Reembolso_Flow llama a Flow API.
-    let reembolsoFlowResultado = null;
-    if (venta.metodo_pago === 'Flow' && metodoDevolucionFinal === 'Reembolso_Flow') {
-      const turnoPre = await Turno.findByPk(movimientoVenta.turno_id);
-      if (!turnoPre || turnoPre.estado !== 'Abierto') {
-        return res.status(400).json({ mensaje: 'Solo se pueden anular ventas del turno de caja actualmente abierto' });
+    // Reservar antes de tomar los bloqueos de inventario evita pedir una segunda
+    // conexión al pool mientras hay operadores esperando por el mismo turno.
+    if (metodoDevolucionFinal === 'Reembolso_Flow') {
+      reserva = await reembolsos.reservar({ venta_id: venta.id }, 'Pagado', venta.monto_total);
+      if (!reserva.nueva && !reserva.pago.flow_reembolso_id) {
+        return res.status(409).json({ mensaje: 'Ya hay una solicitud Flow en curso o pendiente de conciliación.' });
       }
-      const pagoFlowAsociado = PagoFlow
-        ? await PagoFlow.findOne({ where: { venta_id: venta.id } })
-        : null;
-      const receiverEmail =
-        pagoFlowAsociado?.email_pagador ||
-        process.env.FLOW_DEFAULT_EMAIL ||
-        req.usuario?.email ||
-        'pagos@minimarket.pe';
-      const urlCallBack =
-        process.env.FLOW_URL_REFUND_CALLBACK ||
-        (process.env.FLOW_URL_CONFIRMATION
-          ? process.env.FLOW_URL_CONFIRMATION.replace(/confirmacion\/?$/, 'reembolso-callback')
-          : 'https://minimarket.local/api/pagos/flow/reembolso-callback');
-      const opcionesFlow = process.env.NODE_ENV === 'test'
-        ? { mockMode: req.get('x-test-flow-mode') }
-        : {};
-      reembolsoFlowResultado = await flowService.crearReembolso(
-        {
-          refundCommerceOrder: `RFD-${venta.id}-${Date.now()}`,
-          receiverEmail,
-          amount: Number(venta.monto_total),
-          urlCallBack,
-          commerceTrxId: venta.flow_commerce_order || pagoFlowAsociado?.commerce_order || undefined,
-          flowTrxId: venta.flow_order || pagoFlowAsociado?.flow_order || undefined,
-        },
-        opcionesFlow
-      );
     }
 
     const descripcionAnulacion = `Anulación venta #${venta.id}: ${motivoLimpio}`.slice(0, 255);
@@ -1073,15 +1046,15 @@ const anular = async (req, res) => {
         }
       } else if (ventaLock.metodo_pago === 'Flow') {
         if (metodoDevolucionFinal === 'Efectivo') {
+          const pago = await PagoFlow.findOne({ where: { venta_id: venta.id }, transaction: t, lock: t.LOCK.UPDATE });
+          if (pago && reembolsos.estadosReembolso.includes(pago.estado)) {
+            throw { status: 409, mensaje: 'Esta venta ya tiene una solicitud de devolución en Flow.' };
+          }
           metodoMovimientoAnulacion = 'Efectivo';
           ventaLock.metodo_devolucion = 'Efectivo';
         } else {
           metodoMovimientoAnulacion = 'Flow';
           ventaLock.metodo_devolucion = 'Reembolso_Flow';
-          ventaLock.flow_reembolso_id = reembolsoFlowResultado?.flowRefundOrder
-            ? String(reembolsoFlowResultado.flowRefundOrder)
-            : null;
-          ventaLock.flow_reembolso_estado = reembolsoFlowResultado?.status || 'created';
         }
         ventaLock.estado_abono_yape = null;
       } else {
@@ -1130,29 +1103,26 @@ const anular = async (req, res) => {
       ventaLock.anulado_en = new Date();
       await ventaLock.save({ transaction: t });
 
-      if (ventaLock.metodo_pago === 'Flow' && metodoDevolucionFinal === 'Reembolso_Flow' && PagoFlow) {
-        const pagoFlowLock = await PagoFlow.findOne({
-          where: { venta_id: ventaLock.id },
-          transaction: t,
-          lock: t.LOCK.UPDATE,
-        });
-        if (pagoFlowLock) {
-          pagoFlowLock.estado = 'Reembolsado';
-          pagoFlowLock.flow_reembolso_id = ventaLock.flow_reembolso_id;
-          pagoFlowLock.flow_reembolso_estado = ventaLock.flow_reembolso_estado;
-          await pagoFlowLock.save({ transaction: t });
-        }
+      if (metodoMovimientoAnulacion === 'Flow') {
+        // Solo contactar con Flow después de validar el turno y todos los lotes.
+        const id = reserva.nueva ? await reembolsos.enviar(reserva, req) : reserva.pago.flow_reembolso_id;
+        const pago = await reembolsos.registrarSolicitud(reserva.pago.id, id, t);
+        await ventaLock.update({
+          flow_reembolso_id: pago.flow_reembolso_id,
+          flow_reembolso_estado: pago.flow_reembolso_estado,
+        }, { transaction: t });
+        await reembolsos.registrarMovimientoConfirmado(ventaLock, pago, t);
+      } else {
+        await MovimientoCaja.create({
+          turno_id: turnoLock.id,
+          tipo: 'Anulacion',
+          descripcion: descripcionAnulacion,
+          metodo: metodoMovimientoAnulacion,
+          monto: movimientoVenta.monto,
+          venta_id: venta.id,
+          usuario_id: req.usuario.id,
+        }, { transaction: t });
       }
-
-      await MovimientoCaja.create({
-        turno_id:    turnoLock.id,
-        tipo:        'Anulacion',
-        descripcion: descripcionAnulacion,
-        metodo:      metodoMovimientoAnulacion,
-        monto:       movimientoVenta.monto,
-        venta_id:    venta.id,
-        usuario_id:  req.usuario.id,
-      }, { transaction: t });
 
       return Venta.findByPk(venta.id, {
         include: INCLUDE_VENTA,
@@ -1184,6 +1154,7 @@ const anular = async (req, res) => {
 
     return res.status(200).json(serializarVenta(ventaCompleta));
   } catch (err) {
+    await reembolsos.liberarSiNoEnviada(reserva);
     if (err.status && err.mensaje) {
       return res.status(err.status).json({ mensaje: err.mensaje });
     }

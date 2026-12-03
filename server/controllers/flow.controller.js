@@ -47,7 +47,7 @@ const {
 
 const MAX_DECIMAL_10_2_CENTAVOS = aCentavos(MAX_DECIMAL_10_2);
 const REGEX_TOKEN_FLOW = /^[A-Za-z0-9_-]{8,128}$/;
-const REGEX_EMAIL_BASICO = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const reembolsos = require('../services/reembolsoFlow.service');
 
 const esTokenFlowValido = (token) => typeof token === 'string' && REGEX_TOKEN_FLOW.test(token.trim());
 
@@ -101,7 +101,12 @@ const obtenerConfig = async (req, res) => {
 // ─── POST /api/pagos/flow/crear ──────────────────────────────────────────────
 const crearOrden = async (req, res) => {
   let idempotencyKey = null;
+  const emailPagadorFinal = typeof req.body?.email_pagador === 'string' ? req.body.email_pagador.trim().toLowerCase() : '';
   try {
+    if (!reembolsos.correoValido(emailPagadorFinal)) {
+      return res.status(400).json({ mensaje: 'Ingresa el correo del comprador para el pago y las devoluciones de Flow.' });
+    }
+
     const idemp = extraerIdempotencyKey(req);
     if (!idemp.ok) {
       return res.status(400).json({ mensaje: idemp.error });
@@ -115,6 +120,9 @@ const crearOrden = async (req, res) => {
           return res.status(409).json({
             mensaje: 'La clave de idempotencia ya fue utilizada por otro usuario',
           });
+        }
+        if (!existente.email_pagador_explicito || existente.email_pagador !== emailPagadorFinal) {
+          return res.status(409).json({ mensaje: 'La orden existente tiene otro destinatario. Genera una nueva orden.' });
         }
         return res.status(200).json({
           ...serializarPagoFlow(existente),
@@ -134,7 +142,6 @@ const crearOrden = async (req, res) => {
       cliente_nombres,
       identificacion_solicitada,
       cliente_ruc,
-      email_pagador,
     } = req.body || {};
 
     if (!Array.isArray(items) || items.length === 0) {
@@ -173,18 +180,6 @@ const crearOrden = async (req, res) => {
     }
     if (tipoComprobanteFinal === 'Boleta' && rucPresente) {
       return res.status(400).json({ mensaje: 'Una Boleta no acepta RUC de cliente; selecciona Factura o envía DNI/CE/Pasaporte' });
-    }
-
-    let emailPagadorFinal =
-      (typeof process.env.FLOW_DEFAULT_EMAIL === 'string' && process.env.FLOW_DEFAULT_EMAIL.trim()) ||
-      (typeof req.usuario?.email === 'string' && req.usuario.email.trim()) ||
-      'pagos@minimarket.pe';
-    if (tieneValorTexto(email_pagador)) {
-      const emailCandidato = String(email_pagador).trim().toLowerCase();
-      if (!REGEX_EMAIL_BASICO.test(emailCandidato) || emailCandidato.length > 255) {
-        return res.status(400).json({ mensaje: 'El correo del pagador para Flow no es válido' });
-      }
-      emailPagadorFinal = emailCandidato;
     }
 
     const turnoActivo = await Turno.findOne({
@@ -359,6 +354,7 @@ const crearOrden = async (req, res) => {
       monto: montoDecimal,
       moneda,
       email_pagador: emailPagadorFinal,
+      email_pagador_explicito: true,
       estado: 'Pendiente',
       flow_status: flowService.STATUS_PENDIENTE,
       idempotency_key: idempotencyKey,
@@ -391,6 +387,9 @@ const crearOrden = async (req, res) => {
             mensaje: 'La clave de idempotencia ya fue utilizada por otro usuario',
           });
         }
+        if (!existente.email_pagador_explicito || existente.email_pagador !== emailPagadorFinal) {
+          return res.status(409).json({ mensaje: 'La orden existente tiene otro destinatario. Genera una nueva orden.' });
+        }
         return res.status(200).json({
           ...serializarPagoFlow(existente),
           idempotente: true,
@@ -422,7 +421,7 @@ const confirmarPagoFlowPorToken = async (token, { req = null, origen = 'pos' } =
     };
   }
 
-  if (['Rechazado', 'Anulado', 'Reembolsado'].includes(pagoInicial.estado)) {
+  if (['Rechazado', 'Anulado', ...reembolsos.estadosReembolso].includes(pagoInicial.estado)) {
     return {
       status: 200,
       body: {
@@ -480,7 +479,7 @@ const confirmarPagoFlowPorToken = async (token, { req = null, origen = 'pos' } =
       };
     }
 
-    if (['Rechazado', 'Anulado', 'Reembolsado'].includes(pago.estado)) {
+    if (['Rechazado', 'Anulado', ...reembolsos.estadosReembolso].includes(pago.estado)) {
       return {
         status: 200,
         body: {
@@ -1007,44 +1006,18 @@ const reembolsarConflicto = async (req, res) => {
       return res.status(400).json({ mensaje: 'Token Flow inválido' });
     }
 
-    const pago = await PagoFlow.findOne({ where: { flow_token: token } });
-    if (!pago) {
-      return res.status(404).json({ mensaje: 'Orden de pago Flow no encontrada' });
+    const reserva = await reembolsos.reservar({ flow_token: token }, 'Conflicto');
+    if (!reserva.nueva) {
+      return res.status(200).json({ estado: reserva.pago.estado, pago: serializarPagoFlow(reserva.pago), idempotente: true });
     }
-    if (pago.estado !== 'Conflicto') {
-      return res.status(400).json({
-        mensaje: 'Solo se puede reembolsar directamente por esta vía una orden Flow en estado Conflicto (sin venta emitida). Para ventas emitidas usa Anular venta.',
-      });
+    let actualizado;
+    try {
+      const id = await reembolsos.enviar(reserva, req);
+      actualizado = await sequelize.transaction(t => reembolsos.registrarSolicitud(reserva.pago.id, id, t));
+    } catch (err) {
+      await reembolsos.liberarSiNoEnviada(reserva);
+      throw err;
     }
-
-    const baseUrl = obtenerBaseUrlRequest(req);
-    const urlCallBack =
-      process.env.FLOW_URL_REFUND_CALLBACK || `${baseUrl}/api/pagos/flow/reembolso-callback`;
-
-    const refundResp = await flowService.crearReembolso(
-      {
-        refundCommerceOrder: `RFC-${pago.id}-${Date.now()}`,
-        receiverEmail: pago.email_pagador,
-        amount: Number(pago.monto),
-        urlCallBack,
-        commerceTrxId: pago.commerce_order,
-        flowTrxId: pago.flow_order || undefined,
-      },
-      opcionesFlowDesdeRequest(req)
-    );
-
-    const actualizado = await sequelize.transaction(async (t) => {
-      const pagoLock = await PagoFlow.findByPk(pago.id, { transaction: t, lock: t.LOCK.UPDATE });
-      if (!pagoLock) throw { status: 404, mensaje: 'Orden Flow no encontrada' };
-      if (pagoLock.estado !== 'Conflicto') {
-        throw { status: 409, mensaje: 'La orden Flow cambió de estado antes de completar el reembolso' };
-      }
-      pagoLock.estado = 'Reembolsado';
-      pagoLock.flow_reembolso_id = refundResp?.flowRefundOrder ? String(refundResp.flowRefundOrder) : null;
-      pagoLock.flow_reembolso_estado = refundResp?.status || 'created';
-      await pagoLock.save({ transaction: t });
-      return pagoLock;
-    });
 
     await registrarAuditoria({
       accion: 'flow_reembolso_solicitado',
@@ -1077,26 +1050,8 @@ const callbackReembolso = async (req, res) => {
       return res.status(400).json({ mensaje: 'Token de reembolso Flow inválido' });
     }
 
-    const estadoReembolso = await flowService.obtenerEstadoReembolso(token, opcionesFlowDesdeRequest(req));
-    const flowRefundOrder = estadoReembolso?.flowRefundOrder ? String(estadoReembolso.flowRefundOrder) : null;
-    const statusStr = typeof estadoReembolso?.status === 'string' ? estadoReembolso.status.slice(0, 30) : null;
-
-    if (flowRefundOrder && statusStr) {
-      await PagoFlow.update(
-        { flow_reembolso_estado: statusStr },
-        { where: { flow_reembolso_id: flowRefundOrder } }
-      );
-      await Venta.update(
-        { flow_reembolso_estado: statusStr },
-        { where: { flow_reembolso_id: flowRefundOrder } }
-      );
-    }
-
-    return res.status(200).json({
-      ok: true,
-      flowRefundOrder,
-      status: statusStr,
-    });
+    const resultado = await reembolsos.conciliar(token, req.query.solicitud, req);
+    return res.status(200).json(resultado);
   } catch (err) {
     if (err?.status && err?.mensaje) {
       return res.status(err.status).json({ mensaje: err.mensaje });

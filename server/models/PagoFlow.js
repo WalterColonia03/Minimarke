@@ -62,6 +62,15 @@ const PagoFlow = sequelize.define('PagoFlow', {
     type: DataTypes.STRING(255),
     allowNull: false,
   },
+  email_pagador_explicito: {
+    type: DataTypes.BOOLEAN,
+    allowNull: false,
+    defaultValue: false,
+  },
+  flow_reembolso_clave: {
+    type: DataTypes.UUID,
+    unique: true,
+  },
   estado: {
     type: DataTypes.STRING(30),
     allowNull: false,

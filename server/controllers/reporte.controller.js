@@ -82,6 +82,7 @@ const resumenVentas = async (req, res) => {
         [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Completada' AND "metodo_pago" = 'Efectivo')`), 'cantidad_efectivo'],
         [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Completada' AND "metodo_pago" = 'Flow' THEN "monto_total" ELSE 0 END), 0)`), 'flow_total'],
         [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Completada' AND "metodo_pago" = 'Flow')`), 'cantidad_flow'],
+        [sequelize.literal(`COUNT(*) FILTER (WHERE "metodo_pago" = 'Flow')`), 'operaciones_flow'],
         [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Completada' AND "metodo_pago" = 'Yape' THEN "monto_total" ELSE 0 END), 0)`), 'yape_total'],
         [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Completada' AND "metodo_pago" = 'Yape')`), 'cantidad_yape'],
         [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Completada' AND "metodo_pago" = 'Yape' AND "yape_verificado" = true THEN "monto_total" ELSE 0 END), 0)`), 'yape_conciliado'],
@@ -92,8 +93,8 @@ const resumenVentas = async (req, res) => {
         [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Anulada' AND ("metodo_pago" = 'Efectivo' OR "metodo_devolucion" = 'Efectivo'))`), 'cantidad_devuelto_efectivo'],
         [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Anulada' AND "metodo_pago" = 'Yape' AND "metodo_devolucion" = 'Extorno_Yape' THEN "monto_total" ELSE 0 END), 0)`), 'devuelto_yape_extorno'],
         [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Anulada' AND "metodo_pago" = 'Yape' AND "metodo_devolucion" = 'Extorno_Yape')`), 'cantidad_devuelto_yape_extorno'],
-        [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Anulada' AND "metodo_pago" = 'Flow' AND "metodo_devolucion" = 'Reembolso_Flow' THEN "monto_total" ELSE 0 END), 0)`), 'devuelto_flow'],
-        [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Anulada' AND "metodo_pago" = 'Flow' AND "metodo_devolucion" = 'Reembolso_Flow')`), 'cantidad_devuelto_flow'],
+        [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Anulada' AND "metodo_pago" = 'Flow' AND "metodo_devolucion" = 'Reembolso_Flow' AND "flow_reembolso_estado" = 'refunded' THEN "monto_total" ELSE 0 END), 0)`), 'devuelto_flow'],
+        [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Anulada' AND "metodo_pago" = 'Flow' AND "metodo_devolucion" = 'Reembolso_Flow' AND "flow_reembolso_estado" = 'refunded')`), 'cantidad_devuelto_flow'],
         [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Anulada' AND "metodo_pago" = 'Yape' AND "estado_abono_yape" = 'vigente' THEN "monto_total" ELSE 0 END), 0)`), 'abono_yape_reutilizable'],
         [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Anulada' AND "metodo_pago" = 'Yape' AND "estado_abono_yape" = 'vigente')`), 'cantidad_abono_yape_reutilizable'],
       ],
@@ -125,7 +126,7 @@ const resumenVentas = async (req, res) => {
       cantidad_abono_yape_reutilizable: parseInt(row.cantidad_abono_yape_reutilizable, 10) || 0,
     };
 
-    if (flowTotal > 0 || cantidadFlow > 0 || devueltoFlow > 0 || cantidadDevueltoFlow > 0) {
+    if (Number(row.operaciones_flow) > 0) {
       respuesta.flow_total = flowTotal;
       respuesta.cantidad_flow = cantidadFlow;
       respuesta.devuelto_flow = devueltoFlow;
@@ -238,8 +239,8 @@ const ventasPorMetodoPago = async (req, res) => {
         [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Anulada' AND ("metodo_pago" = 'Efectivo' OR "metodo_devolucion" = 'Efectivo'))`), 'cantidad_devuelto_efectivo'],
         [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Anulada' AND "metodo_pago" = 'Yape' AND "metodo_devolucion" = 'Extorno_Yape' THEN "monto_total" ELSE 0 END), 0)`), 'devuelto_yape_extorno'],
         [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Anulada' AND "metodo_pago" = 'Yape' AND "metodo_devolucion" = 'Extorno_Yape')`), 'cantidad_devuelto_yape_extorno'],
-        [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Anulada' AND "metodo_pago" = 'Flow' AND "metodo_devolucion" = 'Reembolso_Flow' THEN "monto_total" ELSE 0 END), 0)`), 'devuelto_flow'],
-        [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Anulada' AND "metodo_pago" = 'Flow' AND "metodo_devolucion" = 'Reembolso_Flow')`), 'cantidad_devuelto_flow'],
+        [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Anulada' AND "metodo_pago" = 'Flow' AND "metodo_devolucion" = 'Reembolso_Flow' AND "flow_reembolso_estado" = 'refunded' THEN "monto_total" ELSE 0 END), 0)`), 'devuelto_flow'],
+        [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Anulada' AND "metodo_pago" = 'Flow' AND "metodo_devolucion" = 'Reembolso_Flow' AND "flow_reembolso_estado" = 'refunded')`), 'cantidad_devuelto_flow'],
         [sequelize.literal(`COALESCE(SUM(CASE WHEN "estado" = 'Anulada' AND "metodo_pago" = 'Yape' AND "estado_abono_yape" = 'vigente' THEN "monto_total" ELSE 0 END), 0)`), 'abono_yape_reutilizable'],
         [sequelize.literal(`COUNT(*) FILTER (WHERE "estado" = 'Anulada' AND "metodo_pago" = 'Yape' AND "estado_abono_yape" = 'vigente')`), 'cantidad_abono_yape_reutilizable'],
       ],
@@ -389,7 +390,7 @@ const conciliacionTurnos = async (req, res) => {
         CAST(COUNT(*) FILTER (WHERE v.estado = 'Completada' AND v.metodo_pago = 'Yape' AND COALESCE(v.yape_verificado, false) = false) AS INTEGER) AS cantidad_yape_pendiente,
         ROUND(COALESCE(SUM(CASE WHEN v.estado = 'Anulada' AND (v.metodo_pago = 'Efectivo' OR v.metodo_devolucion = 'Efectivo') THEN v.monto_total ELSE 0 END), 0), 2) AS devuelto_efectivo,
         ROUND(COALESCE(SUM(CASE WHEN v.estado = 'Anulada' AND v.metodo_pago = 'Yape' AND v.metodo_devolucion = 'Extorno_Yape' THEN v.monto_total ELSE 0 END), 0), 2) AS devuelto_yape_extorno,
-        ROUND(COALESCE(SUM(CASE WHEN v.estado = 'Anulada' AND v.metodo_pago = 'Flow' AND v.metodo_devolucion = 'Reembolso_Flow' THEN v.monto_total ELSE 0 END), 0), 2) AS devuelto_flow,
+        ROUND(COALESCE(SUM(CASE WHEN v.estado = 'Anulada' AND v.metodo_pago = 'Flow' AND v.metodo_devolucion = 'Reembolso_Flow' AND v.flow_reembolso_estado = 'refunded' THEN v.monto_total ELSE 0 END), 0), 2) AS devuelto_flow,
         ROUND(COALESCE(SUM(CASE WHEN v.estado = 'Anulada' AND v.metodo_pago = 'Yape' AND v.estado_abono_yape = 'vigente' THEN v.monto_total ELSE 0 END), 0), 2) AS abono_yape_reutilizable
       FROM ventas v
       WHERE v.turno_id IN (:turnoIds)
@@ -418,7 +419,7 @@ const conciliacionTurnos = async (req, res) => {
         END), 0), 2) AS esperado_flow_mov,
         CAST(COUNT(m.id) AS INTEGER) AS cantidad_movimientos
       FROM movimientos_caja m
-      WHERE m.turno_id IN (:turnoIds)
+      WHERE m.turno_id IN (:turnoIds) AND NOT m.flow_sin_confirmar
       GROUP BY m.turno_id
     `;
 

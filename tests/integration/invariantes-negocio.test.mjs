@@ -35,6 +35,7 @@ const {
 } = require('../../server/services/flow.service.js');
 
 const buildValidRuc = (first10) => `${first10}${calcularDigitoVerificadorRuc(first10)}`;
+const correoComprador = 'comprador.sintetico@ejemplo.test';
 
 describe('[Cierre Final] Invariantes de Negocio + 7 Huecos + Pasarela Flow Perú (PostgreSQL Real)', () => {
   let app;
@@ -56,6 +57,142 @@ describe('[Cierre Final] Invariantes de Negocio + 7 Huecos + Pasarela Flow Perú
     setSunatMockResolverForTest(null);
     setFlowMockResolverForTest(null);
     resetFlowMockStateForTest();
+  });
+
+  async function prepararCobroFlow() {
+    const admin = await loginAs(app, 'CTA-ADM');
+    const vendedor = await loginAs(app, 'CTA-VEN1');
+    const { producto, entrada } = await createProductWithStock(app, admin.token, { precio: 25, cantidad: 1 });
+    const turno = await request(app).post('/api/caja/abrir')
+      .set('Authorization', `Bearer ${vendedor.token}`).send({ monto_apertura: 100 });
+    expect(turno.status).toBe(201);
+    const crearOrden = (correo) => request(app).post('/api/pagos/flow/crear')
+      .set('Authorization', `Bearer ${vendedor.token}`).set('x-test-flow-mode', 'pagado')
+      .send({ items: [{ producto_id: producto.id, cantidad: 1 }], tipo_comprobante: 'Boleta', email_pagador: correo });
+    return { crearOrden, admin, entrada };
+  }
+
+  it('[FLOW-DESTINO] Exige el correo del comprador antes de enviar la orden al proveedor', async () => {
+    const { crearOrden } = await prepararCobroFlow();
+    const solicitudes = [];
+    setFlowMockResolverForTest(async (operacion) => {
+      solicitudes.push(operacion);
+      throw { status: 503, mensaje: 'El simulador recibió una orden sin destinatario' };
+    });
+    for (const correo of [undefined, '   ', 'correo-invalido']) {
+      const respuesta = await crearOrden(correo);
+      expect(respuesta.status).toBe(400);
+    }
+    expect(solicitudes).toEqual([]);
+    expect(await models.PagoFlow.count()).toBe(0);
+  });
+
+  it('[FLOW-FEFO] Valida el lote antes de solicitar el reembolso y conserva una única solicitud al reintentar la merma', async () => {
+    const { crearOrden, admin, entrada } = await prepararCobroFlow();
+    const orden = await crearOrden(correoComprador);
+    expect(orden.status).toBe(201);
+    const confirmacion = await request(app).post('/api/pagos/flow/confirmacion')
+      .set('x-test-flow-mode', 'pagado').send({ token: orden.body.flow_token });
+    expect(confirmacion.status).toBe(200);
+    const { venta } = confirmacion.body;
+    await models.EntradaMercaderia.update({ fecha_vencimiento: hoyPeru() }, { where: { id: entrada.id } });
+
+    const solicitudes = [];
+    setFlowMockResolverForTest(async (operacion, payload) => {
+      if (operacion !== 'refund/create') throw new Error('Operación inesperada en el simulador');
+      solicitudes.push(payload);
+      return { token: 'RFL800001', flowRefundOrder: '800001', status: 'created', amount: '25.00' };
+    });
+    const anular = (reponer) => request(app).patch(`/api/ventas/${venta.id}/anular`)
+      .set('Authorization', `Bearer ${admin.token}`).send({
+        motivo: 'Devolución por vencimiento', metodo_devolucion: 'Reembolso_Flow',
+        detalles: [{ id: venta.detalles[0].id, reponer_stock: reponer, motivo_perdida: 'Vencido' }],
+      });
+    const reposicion = await anular(true);
+    expect(reposicion.status).toBe(400);
+    expect(solicitudes).toHaveLength(0);
+    expect((await models.Venta.findByPk(venta.id)).estado).toBe('Completada');
+
+    const [primera, segunda] = await Promise.all([anular(false), anular(false)]);
+    expect([primera.status, segunda.status]).toContain(200);
+    await anular(false);
+    expect(solicitudes).toHaveLength(1);
+    expect(solicitudes[0]).toMatchObject({ amount: 25, receiverEmail: correoComprador });
+    const pago = await models.PagoFlow.findOne({ where: { venta_id: venta.id } });
+    expect(pago.estado).toBe('ReembolsoPendiente');
+    expect(pago.flow_reembolso_id).toBe('800001');
+    expect((await models.Venta.findByPk(venta.id)).estado).toBe('Anulada');
+    expect((await models.EntradaMercaderia.findByPk(entrada.id)).cantidad_restante).toBe(0);
+  });
+
+  it('[FLOW-CONCILIACION] Una respuesta perdida se recupera sin reenviar ni duplicar el asiento digital', async () => {
+    const { crearOrden, admin } = await prepararCobroFlow();
+    const orden = await crearOrden(correoComprador);
+    const confirmar = () => request(app).post('/api/pagos/flow/confirmacion')
+      .set('x-test-flow-mode', 'pagado').send({ token: orden.body.flow_token });
+    const { venta } = (await confirmar()).body;
+    let url;
+    let envios = 0;
+    let estado = 'accepted';
+    let monto = '25.01';
+    setFlowMockResolverForTest(async (operacion, payload) => {
+      if (operacion === 'refund/create') {
+        envios++;
+        url = new URL(payload.urlCallBack);
+        throw { status: 503, mensaje: 'Respuesta perdida después de enviar' };
+      }
+      if (operacion !== 'refund/getStatus') throw new Error('Consulta inesperada al proveedor');
+      return { token: payload.token, flowRefundOrder: '810022', status: estado, amount: monto };
+    });
+    const anular = () => request(app).patch(`/api/ventas/${venta.id}/anular`)
+      .set('Authorization', `Bearer ${admin.token}`).send({
+        motivo: 'Cambio de compra', metodo_devolucion: 'Reembolso_Flow',
+        detalles: [{ id: venta.detalles[0].id, reponer_stock: true }],
+      });
+    const inicial = await anular();
+    expect(inicial.body.flow_reembolso_estado).toBe('por_conciliar');
+    expect((await anular()).status).toBe(400);
+    expect((await confirmar()).body.estado).toBe('ReembolsoPendiente');
+    expect(envios).toBe(1);
+    const notificar = () => request(app).post(url.pathname + url.search).send({ token: 'RFL810022' });
+    const movimientos = () => models.MovimientoCaja.count({ where: { tipo: 'Anulacion', venta_id: venta.id } });
+    expect((await notificar()).status).toBe(409);
+    monto = '25.00';
+    expect((await notificar()).body.status).toBe('accepted');
+    expect(await movimientos()).toBe(0);
+    estado = 'refunded';
+    const entregas = await Promise.all([notificar(), notificar()]);
+    expect(entregas.map(r => r.status)).toEqual([200, 200]);
+    estado = 'created';
+    expect((await notificar()).body.status).toBe('refunded');
+    expect(await movimientos()).toBe(1);
+    expect(await models.Venta.count()).toBe(1);
+    expect((await models.Venta.findByPk(venta.id)).flow_reembolso_estado).toBe('refunded');
+  });
+
+  it('[FLOW-HISTORICO] Un correo heredado de origen desconocido nunca es destinatario automático', async () => {
+    const { crearOrden, admin } = await prepararCobroFlow();
+    const orden = await crearOrden(correoComprador);
+    expect(orden.status).toBe(201);
+    const confirmacion = await request(app).post('/api/pagos/flow/confirmacion')
+      .set('x-test-flow-mode', 'pagado').send({ token: orden.body.flow_token });
+    expect(confirmacion.status).toBe(200);
+    const { venta } = confirmacion.body;
+    await models.PagoFlow.update({ email_pagador_explicito: false }, { where: { venta_id: venta.id } });
+    let llamadas = 0;
+    setFlowMockResolverForTest(async () => {
+      llamadas++;
+      throw new Error('El correo heredado llegó a la pasarela');
+    });
+    const resultado = await request(app).patch(`/api/ventas/${venta.id}/anular`)
+      .set('Authorization', `Bearer ${admin.token}`).send({
+        motivo: 'Devolución histórica', metodo_devolucion: 'Reembolso_Flow',
+        detalles: [{ id: venta.detalles[0].id, reponer_stock: true }],
+      });
+    expect([400, 409, 422]).toContain(resultado.status);
+    expect(resultado.body.mensaje).toMatch(/correo|destinatario/i);
+    expect(llamadas).toBe(0);
+    expect((await models.Venta.findByPk(venta.id)).estado).toBe('Completada');
   });
 
   it('[Huecos #1..#4] Reutilizar_Abono exige monto+turno; gaveta nunca negativa; rechaza items duplicados; Factura exige RUC Módulo 11 + ACTIVO/HABIDO', async () => {
@@ -449,7 +586,7 @@ describe('[Cierre Final] Invariantes de Negocio + 7 Huecos + Pasarela Flow Perú
       .post('/api/pagos/flow/crear')
       .set('Authorization', `Bearer ${ven1.token}`)
       .set('x-test-flow-mode', 'no_disponible')
-      .send({ tipo_comprobante: 'Boleta', items: [{ producto_id: prod.id, cantidad: 2 }] });
+      .send({ email_pagador: correoComprador, tipo_comprobante: 'Boleta', items: [{ producto_id: prod.id, cantidad: 2 }] });
     expect(create503.status).toBe(503);
     expect(await models.Venta.count()).toBe(0);
     expect((await models.Producto.findByPk(prod.id)).stock).toBe(6);
@@ -459,7 +596,7 @@ describe('[Cierre Final] Invariantes de Negocio + 7 Huecos + Pasarela Flow Perú
       .post('/api/pagos/flow/crear')
       .set('Authorization', `Bearer ${ven1.token}`)
       .set('x-test-flow-mode', 'pagado')
-      .send({ tipo_comprobante: 'Boleta', items: [{ producto_id: prod.id, cantidad: 1 }] });
+      .send({ email_pagador: correoComprador, tipo_comprobante: 'Boleta', items: [{ producto_id: prod.id, cantidad: 1 }] });
     expect(ordenRech.status).toBe(201);
 
     const confRech = await request(app)
@@ -477,7 +614,7 @@ describe('[Cierre Final] Invariantes de Negocio + 7 Huecos + Pasarela Flow Perú
       .post('/api/pagos/flow/crear')
       .set('Authorization', `Bearer ${ven1.token}`)
       .set('x-test-flow-mode', 'pagado')
-      .send({ tipo_comprobante: 'Boleta', items: [{ producto_id: prod.id, cantidad: 1 }] });
+      .send({ email_pagador: correoComprador, tipo_comprobante: 'Boleta', items: [{ producto_id: prod.id, cantidad: 1 }] });
     expect(ordenFraude.status).toBe(201);
 
     const confFraude = await request(app)
@@ -548,7 +685,7 @@ describe('[Cierre Final] Invariantes de Negocio + 7 Huecos + Pasarela Flow Perú
       .post('/api/pagos/flow/crear')
       .set('Authorization', `Bearer ${ven1.token}`)
       .set('x-test-flow-mode', 'pagado')
-      .send({ tipo_comprobante: 'Boleta', items: [{ producto_id: prod.id, cantidad: 3 }] });
+      .send({ email_pagador: correoComprador, tipo_comprobante: 'Boleta', items: [{ producto_id: prod.id, cantidad: 3 }] });
     expect(ordenCarrera.status).toBe(201);
 
     // Venta Efectivo simultánea se lleva las 4 unidades restantes (stock = 0)
@@ -584,7 +721,14 @@ describe('[Cierre Final] Invariantes de Negocio + 7 Huecos + Pasarela Flow Perú
       .set('Authorization', `Bearer ${ger.token}`)
       .set('x-test-flow-mode', 'pagado');
     expect(gerReemb.status).toBe(200);
-    expect(gerReemb.body.estado).toBe('Reembolsado');
+    expect(gerReemb.body.estado).toBe('ReembolsoPendiente');
+    const reembolsoRechazado = await request(app).post('/api/pagos/flow/reembolso-callback')
+      .set('x-test-flow-mode', 'reembolso_rejected')
+      .send({ token: `RFL${gerReemb.body.pago.flow_reembolso_id}` });
+    expect(reembolsoRechazado.status).toBe(200);
+    const pagoRechazado = await models.PagoFlow.findOne({ where: { flow_token: ordenCarrera.body.flow_token } });
+    expect(pagoRechazado.estado).toBe('ReembolsoRechazado');
+    expect(pagoRechazado.flow_reembolso_estado).toBe('rejected');
 
     // 7. Anular venta Flow con Reembolso_Flow: falla 503 fail-closed sin anular, luego éxito conserva gaveta
     const ventaFlowId = r1.body.venta.id;
@@ -613,6 +757,10 @@ describe('[Cierre Final] Invariantes de Negocio + 7 Huecos + Pasarela Flow Perú
     expect(anulOk.status).toBe(200);
     expect(anulOk.body.metodo_devolucion).toBe('Reembolso_Flow');
     expect(anulOk.body.flow_reembolso_id).toBeTruthy();
+    const callbackConfirmado = await request(app).post('/api/pagos/flow/reembolso-callback')
+      .set('x-test-flow-mode', 'reembolso_refunded')
+      .send({ token: `RFL${anulOk.body.flow_reembolso_id}` });
+    expect(callbackConfirmado.status).toBe(200);
 
     // Efectivo físico en caja: apertura 100 + venta Efectivo 80 = 180.00 (intacto por Flow!)
     const turnoDetalle = await request(app).get(`/api/caja/${t1.body.id}`).set('Authorization', `Bearer ${adm.token}`);

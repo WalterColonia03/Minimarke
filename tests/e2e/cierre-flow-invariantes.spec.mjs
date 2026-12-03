@@ -33,6 +33,7 @@ const SCREENSHOT_DIR =
   process.env.E2E_SCREENSHOT_DIR || path.join(process.cwd(), 'reports', 'e2e', 'screenshots');
 
 const buildValidRuc = (first10) => `${first10}${calcularDigitoVerificadorRuc(first10)}`;
+const correoComprador = 'comprador@ejemplo.test';
 
 const saveScreenshot = async (page, filename) => {
   fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
@@ -63,6 +64,42 @@ async function uiLogin(page, email) {
   await page.locator('input[type="email"]').fill(email);
   await page.locator('input[type="password"]').fill(TEST_PASSWORD);
   await page.locator('button[type="submit"]').click();
+}
+
+async function prepararOrdenFlow(request, precio) {
+  const adm = await apiLogin(request, ACTORS.ADM);
+  const ven = await apiLogin(request, ACTORS.VEN1);
+  const adminHeaders = { Authorization: `Bearer ${adm.token}` };
+  const ventaHeaders = { Authorization: `Bearer ${ven.token}`, 'x-test-flow-mode': 'pagado' };
+  const config = await request.put('/api/configuracion', {
+    headers: adminHeaders,
+    data: {
+      nombre_empresa: 'Minimarket Prueba Flow SAC', ruc: buildValidRuc('2060777111'),
+      direccion: 'Jr. Retorno 123, Lima', telefono: '01-5552020', igv: 18,
+    },
+  });
+  expect(config.status()).toBe(200);
+  const catRes = await request.post('/api/categorias', { headers: adminHeaders, data: { nombre: 'CatRetorno' } });
+  expect(catRes.status()).toBe(201);
+  const categoria = await catRes.json();
+  const prodRes = await request.post('/api/productos', {
+    headers: adminHeaders,
+    data: { nombre: 'Prod Retorno', marca: 'FlowTest', precio, categoria_id: categoria.id, maneja_vencimiento: false },
+  });
+  expect(prodRes.status()).toBe(201);
+  const prod = await prodRes.json();
+  const entrada = await request.post('/api/inventario/entradas', {
+    headers: adminHeaders, data: { producto_id: prod.id, cantidad: 5 },
+  });
+  expect(entrada.status()).toBe(201);
+  const turno = await request.post('/api/caja/abrir', { headers: ventaHeaders, data: { monto_apertura: 100 } });
+  expect(turno.status()).toBe(201);
+  const orden = await request.post('/api/pagos/flow/crear', {
+    headers: ventaHeaders,
+    data: { email_pagador: correoComprador, tipo_comprobante: 'Boleta', items: [{ producto_id: prod.id, cantidad: 1 }] },
+  });
+  expect(orden.status()).toBe(201);
+  return { orden: await orden.json(), adminHeaders };
 }
 
 test.describe.serial('[Cierre Final] E2E Pasarela Flow Perú + Copia Anulada + Gaveta Intacta', () => {
@@ -130,8 +167,10 @@ test.describe.serial('[Cierre Final] E2E Pasarela Flow Perú + Copia Anulada + G
     expect(openRes.status()).toBe(201);
 
     // Simular respuesta Flow Perú: 1.ª confirmación pendiente, 2.ª pagada
-    let flowMode = 'pendiente_luego_pagado';
+    const flowMode = 'pendiente_luego_pagado';
+    const solicitudesDeCobro = [];
     await page.route('**/api/pagos/flow/**', async (route) => {
+      if (route.request().url().endsWith('/crear')) solicitudesDeCobro.push(route.request().postDataJSON());
       await route.continue({
         headers: { ...route.request().headers(), 'x-test-flow-mode': flowMode },
       });
@@ -147,7 +186,13 @@ test.describe.serial('[Cierre Final] E2E Pasarela Flow Perú + Copia Anulada + G
     await metodoSelect.selectOption('Flow');
 
     await page.getByRole('button', { name: /generar cobro en flow perú/i }).click();
+    await expect(page.getByText(/ingresa el correo válido del comprador/i)).toBeVisible();
+    expect(solicitudesDeCobro).toEqual([]);
+    await page.getByLabel(/correo del comprador/i).fill(correoComprador);
+    await page.getByRole('button', { name: /generar cobro en flow perú/i }).click();
     await expect(page.locator('img[alt="QR de cobro Flow Perú"]')).toBeVisible();
+    expect(solicitudesDeCobro).toHaveLength(1);
+    expect(solicitudesDeCobro[0].email_pagador).toBe(correoComprador);
     await expect(page.getByText(/Orden Flow #/i)).toBeVisible();
     await saveScreenshot(page, 'e2e-c1a-flow-qr-pendiente.png');
 
@@ -231,47 +276,7 @@ test.describe.serial('[Cierre Final] E2E Pasarela Flow Perú + Copia Anulada + G
     page,
     request,
   }) => {
-    const adm = await apiLogin(request, ACTORS.ADM);
-    const ven = await apiLogin(request, ACTORS.VEN1);
-
-    await request.put('/api/configuracion', {
-      headers: { Authorization: `Bearer ${adm.token}` },
-      data: {
-        nombre_empresa: 'Minimarket Retorno Flow SAC',
-        ruc: buildValidRuc('2060777111'),
-        direccion: 'Jr. Retorno 123, Lima',
-        telefono: '01-5552020',
-        igv: 18,
-      },
-    });
-    const catRes = await request.post('/api/categorias', {
-      headers: { Authorization: `Bearer ${adm.token}` },
-      data: { nombre: 'CatRetorno' },
-    });
-    const cat = await catRes.json();
-    const prodRes = await request.post('/api/productos', {
-      headers: { Authorization: `Bearer ${adm.token}` },
-      data: { nombre: 'Prod Retorno', marca: 'FlowTest', precio: 30.0, categoria_id: cat.id, maneja_vencimiento: false },
-    });
-    const prod = await prodRes.json();
-    await request.post('/api/inventario/entradas', {
-      headers: { Authorization: `Bearer ${adm.token}` },
-      data: { producto_id: prod.id, cantidad: 5 },
-    });
-    await request.post('/api/caja/abrir', {
-      headers: { Authorization: `Bearer ${ven.token}` },
-      data: { monto_apertura: 100 },
-    });
-
-    const ordenRes = await request.post('/api/pagos/flow/crear', {
-      headers: {
-        Authorization: `Bearer ${ven.token}`,
-        'x-test-flow-mode': 'pagado',
-      },
-      data: { tipo_comprobante: 'Boleta', items: [{ producto_id: prod.id, cantidad: 1 }] },
-    });
-    expect(ordenRes.status()).toBe(201);
-    const orden = await ordenRes.json();
+    const { orden } = await prepararOrdenFlow(request, 30);
 
     await page.route('**/api/pagos/flow/**', async (route) => {
       await route.continue({
@@ -290,4 +295,72 @@ test.describe.serial('[Cierre Final] E2E Pasarela Flow Perú + Copia Anulada + G
     await expect(modalComp).toContainText('Pago verificado por Flow Perú');
     await expect(modalComp).toContainText('S/ 30.00');
   });
+
+  const casosReembolso = [
+    ['created', 'Solicitud creada'],
+    ['accepted', 'Solicitud aceptada, pendiente de devolución'],
+    ['rejected', 'Rechazado por Flow'],
+    ['canceled', 'Cancelado por Flow'],
+    ['refunded', 'Dinero devuelto'],
+  ];
+  for (const [estado, etiqueta] of casosReembolso) {
+    test(`[E2E-C3][Flow Perú] Reembolso de S/ 25 en estado ${estado} en historial, gaveta, reporte, PDF y CSV`, async ({ page, request }) => {
+      const { orden, adminHeaders } = await prepararOrdenFlow(request, 25);
+      const cobro = await request.post('/api/pagos/flow/confirmacion', {
+        headers: { 'x-test-flow-mode': 'pagado' }, data: { token: orden.flow_token },
+      });
+      expect(cobro.status()).toBe(200);
+      const { venta } = await cobro.json();
+      const anulacion = await request.patch(`/api/ventas/${venta.id}/anular`, {
+        headers: { ...adminHeaders, 'x-test-flow-mode': 'pagado' },
+        data: {
+          motivo: 'Devolución sintética', metodo_devolucion: 'Reembolso_Flow',
+          detalles: [{ id: venta.detalles[0].id, reponer_stock: true }],
+        },
+      });
+      expect(anulacion.status()).toBe(200);
+      const { flow_reembolso_id } = await anulacion.json();
+      expect(flow_reembolso_id).toBeTruthy();
+      // Dos entregas de la misma notificación deben conservar un único movimiento contable.
+      for (let entrega = 0; entrega < 2; entrega++) {
+        const callback = await request.post('/api/pagos/flow/reembolso-callback', {
+          headers: { 'x-test-flow-mode': `reembolso_${estado}` }, data: { token: `RFL${flow_reembolso_id}` },
+        });
+        expect(callback.status()).toBe(200);
+      }
+
+      await uiLogin(page, ACTORS.VEN1);
+      await expect(page).toHaveURL(/\/ventas$/);
+      await page.goto('/caja');
+      const saldoDigital = estado === 'refunded' ? 'S/ 0.00' : 'S/ 25.00';
+      await expect(page.getByText('Efectivo acumulado', { exact: true }).locator('..').locator('p').last()).toHaveText('S/ 100.00');
+      await expect(page.getByText('Total Flow Perú (pasarela)', { exact: true }).locator('..').locator('p').last()).toHaveText(saldoDigital);
+
+      await uiLogin(page, ACTORS.GER);
+      await expect(page).toHaveURL(/\/dashboard$/);
+      await page.goto('/ventas/historial');
+      await expect(page.getByText(`Reembolso Flow · ${etiqueta}`, { exact: true })).toBeVisible();
+      await page.goto('/reportes');
+      const monto = estado === 'refunded' ? 'S/ 25.00' : 'S/ 0.00';
+      const cantidad = estado === 'refunded' ? '1' : '0';
+      const tarjetaDevuelto = page.locator('p').filter({ hasText: /^Dinero devuelto$/ }).locator('..');
+      await expect(tarjetaDevuelto.locator('p.text-3xl')).toHaveText(monto);
+      const filaFlow = page.getByText('Reembolsos confirmados por Flow', { exact: true }).locator('../..');
+      await expect(filaFlow.locator('p.text-lg')).toHaveText(monto);
+
+      const descargar = async (boton) => {
+        const descarga = page.waitForEvent('download');
+        await page.getByRole('button', { name: boton }).click();
+        return fs.readFileSync(await (await descarga).path());
+      };
+      const etiquetas = ['Dinero devuelto', 'Dinero devuelto: Reembolsos confirmados por Flow'];
+      const csv = (await descargar(/exportar csv/i)).toString('utf8').split(/\r?\n/);
+      const filasPdf = extraerFilasTextoPdf(await descargar(/descargar reporte pdf/i))
+        .map((fila) => fila.split('|').map((celda) => celda.trim()));
+      for (const titulo of etiquetas) {
+        expect(csv).toContain([titulo, cantidad, monto].join(','));
+        expect(filasPdf).toContainEqual([titulo, cantidad, monto]);
+      }
+    });
+  }
 });

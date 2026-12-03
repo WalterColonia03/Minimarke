@@ -1228,8 +1228,8 @@ export default function VentasPage() {
         return;
       }
       const emailTrim = flowEmailPagador.trim();
-      if (emailTrim && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrim)) {
-        setError('Ingresa un correo válido para enviar el recibo de Flow Perú o déjalo vacío.');
+      if (emailTrim.length > 255 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrim)) {
+        setError('Ingresa el correo válido del comprador para el recibo y los reembolsos de Flow.');
         return;
       }
       if (!carrito.length) {
@@ -1246,7 +1246,7 @@ export default function VentasPage() {
           '/pagos/flow/crear',
           {
             ...construirPayloadVentaBase(),
-            ...(emailTrim ? { email_pagador: emailTrim } : {}),
+            email_pagador: emailTrim,
           },
           { headers: { 'Idempotency-Key': idempotencyKeyRef.current } }
         );
@@ -1924,11 +1924,14 @@ export default function VentasPage() {
                       Genera un link/QR oficial en <strong>Flow Perú</strong> por <strong>S/ {total.toFixed(2)}</strong>. La venta se registra únicamente cuando Flow confirma el pago.
                     </p>
                     <div>
-                      <label className="mb-1 block text-xs font-medium text-gray-600">
-                        Correo del cliente para recibo Flow (opcional)
+                      <label htmlFor="correo-comprador-flow" className="mb-1 block text-xs font-medium text-gray-600">
+                        Correo del comprador para recibo y reembolso Flow (obligatorio)
                       </label>
                       <input
+                        id="correo-comprador-flow"
                         type="email"
+                        required
+                        maxLength={255}
                         value={flowEmailPagador}
                         onChange={(e) => setFlowEmailPagador(e.target.value)}
                         placeholder="cliente@ejemplo.pe"

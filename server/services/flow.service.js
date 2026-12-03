@@ -22,6 +22,7 @@ const STATUS_ANULADO = 4;
 
 let mockFlowResolver = null;
 const mockPendienteLuegoPagadoCounts = new Map();
+const reembolsosSimulados = new Map();
 
 const obtenerApiUrl = () => {
   const raw = typeof process.env.FLOW_API_URL === 'string' ? process.env.FLOW_API_URL.trim() : '';
@@ -79,6 +80,7 @@ const setFlowMockResolverForTest = (resolver) => {
 const resetFlowMockStateForTest = () => {
   if (process.env.NODE_ENV !== 'test') return;
   mockPendienteLuegoPagadoCounts.clear();
+  reembolsosSimulados.clear();
 };
 
 /**
@@ -356,16 +358,22 @@ const ejecutarMockSiTest = async (operacion, payload = {}, opciones = {}) => {
       throw {
         status: 503,
         codigo: 'FLOW_REEMBOLSO_FALLIDO',
-        mensaje: 'Flow no pudo procesar el reembolso en este momento. Intenta nuevamente o gestiona devolución en efectivo.',
+        definitivo: modo === 'reembolso_fallido',
+        mensaje: 'Flow no confirmó la creación de la solicitud de reembolso.',
       };
     }
-    return {
-      token: `RFL${String(payload.refundCommerceOrder || '000').slice(-12)}`,
-      flowRefundOrder: '7001234',
+    const digest = crypto.createHash('sha256').update(payload.refundCommerceOrder).digest();
+    const flowRefundOrder = String(digest.readUIntBE(0, 6));
+    const token = `RFL${flowRefundOrder}`;
+    const reembolso = {
+      token,
+      flowRefundOrder,
       date: '2026-12-02 20:55:00',
       status: 'created',
       amount: String(payload.amount),
     };
+    reembolsosSimulados.set(token, reembolso);
+    return reembolso;
   }
 
   if (operacion === 'refund/getStatus') {
@@ -376,11 +384,10 @@ const ejecutarMockSiTest = async (operacion, payload = {}, opciones = {}) => {
         mensaje: 'No se pudo consultar el estado del reembolso en Flow.',
       };
     }
-    return {
-      token: String(payload.token || ''),
-      flowRefundOrder: '7001234',
-      status: 'refunded',
-    };
+    const reembolso = reembolsosSimulados.get(payload.token);
+    if (!reembolso) throw { status: 404, mensaje: 'Solicitud de reembolso desconocida en el simulador' };
+    const estado = /^reembolso_(created|accepted|rejected|canceled|refunded)$/.exec(modo);
+    return { ...reembolso, status: estado ? estado[1] : reembolso.status };
   }
 
   return null;
@@ -393,6 +400,7 @@ const obtenerCredencialesFlow = () => {
     throw {
       status: 503,
       codigo: 'FLOW_NO_CONFIGURADO',
+      definitivo: true,
       mensaje: 'La pasarela Flow no está configurada en este servidor.',
     };
   }
@@ -439,6 +447,14 @@ const ejecutarPeticionFlow = async ({ endpoint, method, params, timeoutMs }) => 
 
   if (!response.ok) {
     console.error(`Error HTTP de Flow (${endpoint}): status=${response.status}`);
+    if (endpoint === 'refund/create' && [400, 401].includes(response.status) && data?.code != null) {
+      throw {
+        status: 400,
+        codigo: 'FLOW_REEMBOLSO_RECHAZADO',
+        definitivo: true,
+        mensaje: 'Flow rechazó la solicitud de reembolso. Revisa la operación antes de reintentar.',
+      };
+    }
     if (response.status >= 400 && response.status < 500 && response.status !== 401 && response.status !== 403 && response.status !== 429) {
       const detalleFlow = typeof data?.message === 'string' ? data.message.trim() : '';
       throw {

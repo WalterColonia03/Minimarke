@@ -1,8 +1,8 @@
 # Planificación Viva, Arquitectura de Invariantes y Trazabilidad Total — Minimarket
 
-> **Fuente viva única y autosuficiente de verdad:** este documento gobierna íntegramente las reglas de negocio, cumplimiento normativo peruano, invariantes transaccionales, integración con **Pasarela Digital Flow Perú**, trazabilidad bidireccional `100%` sin huérfanos y evidencia ejecutable del sistema Minimarket (`16` módulos de gestión + módulo pasarela Flow Perú · `19` rutas UI · `90` endpoints API · `17` tablas PostgreSQL · `5` roles).
+> **Fuente viva única y autosuficiente de verdad:** este documento gobierna íntegramente las reglas de negocio, cumplimiento normativo peruano, invariantes transaccionales, integración con **Pasarela Digital Flow Perú**, trazabilidad estática descrita en la sección 5 y evidencia ejecutable del sistema Minimarket (`16` módulos de gestión + módulo pasarela Flow Perú · `19` rutas UI · `90` endpoints API · `17` tablas PostgreSQL · `5` roles).
 > **Cadena de commits sellados (`fase-03-cicd`):** Base `b43dfc92abf482602233d80c0895ec31c27390c4` → Bloque 1 `6020ead266d761a6180c041483b6ac4f78f06da1` → Bloque 2 `50286d7387b7aba859b7bae3f9c8010c04c9f2bd` → Bloque 3 `66a8347a6862629d42c693a373ffad8d2da2a873` → Bloque 4 `228e59f9f065ee5ae424e5ed936e4c73753fc33b` (base `785fb75`) → **Cierre Final + Pasarela Flow Perú `39b4d882423101392793d4684a89f5669528b80c` (`39b4d88`)**.
-> **Verificación automática sin huérfanos:** ejecutada mediante `node scripts/verify-plan-traceability.mjs` sobre el código base real (`server/app.js`, `server/routes/*.js`, `client/src/App.jsx`).
+> **Verificación estática:** `node scripts/verify-plan-traceability.mjs` contrasta las tablas 5.2–5.6 con React, Express, las migraciones y el inventario de suites. La prueba del propio verificador se ejecuta con `npm run test:unit -- tests/unit/trazabilidad-plan.test.mjs`.
 > **Política de archivo histórico congelado:** `docs/Planificacion_Minimarket_Por_Modulos.xlsx` *(contiene errores e inconsistencias heredadas del proyecto original)*, `docs/ingenieria-inversa/`, `docs/revision/`, `docs/operaciones/`, `PROYECTO_CONTEXTO.md` y `binary-exploring-narwhal.md` se conservan intactos únicamente en modo lectura como archivo histórico y **no rigen el sistema actual**.
 
 ---
@@ -10,7 +10,7 @@
 ## 1. Arquitectura, Roles y Alcance Real del Sistema
 
 ### 1.1 Pila tecnológica y convenciones de estado
-- **Backend:** Express 5 (`server/app.js`, `X-Powered-By` deshabilitado, límite JSON `1 MB`, middleware global anti-500 en `server/middlewares/validacionHttp.middleware.js`), Sequelize ORM sobre **PostgreSQL** (`17` tablas, migraciones reversibles `0001`..`0007` en `scripts/db/migrations/`), autenticación JWT (`12h`, `session_version`), `bcryptjs`, consulta RENIEC/SUNAT (`server/services/consulta.service.js`), auditoría Ley N.° 29733 (`server/services/auditoria.service.js`) y pasarela digital Flow Perú (`server/services/flow.service.js`).
+- **Backend:** Express 5 (`server/app.js`, `X-Powered-By` deshabilitado, límite JSON `1 MB`, middleware global anti-500 en `server/middlewares/validacionHttp.middleware.js`), Sequelize ORM sobre **PostgreSQL** (`17` tablas, migraciones reversibles `0001`..`0008` en `scripts/db/migrations/`), autenticación JWT (`12h`, `session_version`), `bcryptjs`, consulta RENIEC/SUNAT (`server/services/consulta.service.js`), auditoría Ley N.° 29733 (`server/services/auditoria.service.js`) y pasarela digital Flow Perú (`server/services/flow.service.js`).
 - **Frontend:** React + Vite SPA (`client/dist`), enrutamiento en `client/src/App.jsx` (`19` rutas), generación de comprobantes internos con QR en `America/Lima` (`client/src/utils/comprobante.js`) y exportación PDF real (`jsPDF` + `jspdf-autotable`) y CSV UTF-8 con BOM `\uFEFF` (`client/src/modules/reportes/ReportesPage.jsx`).
 - **Marcadores de evolución:** **`[Base]`** (`b43dfc9`) · **`[Bloque 1 · 6020ead]`** · **`[Bloque 2 · 50286d7]`** · **`[Bloque 3 · 66a8347]`** · **`[Bloque 4 · 228e59f]`** · **`[Cierre Final · 39b4d88]`** · **`[Fuera de alcance]`**.
 
@@ -38,14 +38,14 @@ En backend (`verificarRol` en `server/middlewares/auth.middleware.js`) y fronten
 ## 2. Cumplimiento Normativo Peruano y Aclaración `HU-VEN-03`
 
 ### 2.1 Marco normativo implementado en UI, API y PostgreSQL
-- **Moneda oficial `S/` (Ley N.° 30381 / BCRP):** cero apariciones de `S/.` o `S./` en pantalla, PDF ni CSV. Cálculos monetarios ejecutados en **centavos enteros** (`server/utils/dinero.js`, `client/src/utils/format.js` y `client/src/utils/comprobante.js`), garantizando `gravadaCentavos + igvCentavos === totalCentavos`.
-- **Comprobante interno vs. Art. 8, numeral 3.10 R.S. N.° 007-99/SUNAT:** boletas `> S/ 700.00` (ej. `S/ 700.01`) **o** de cualquier monto menor cuando el comprador solicita identificación (`identificacion_solicitada = true`, ej. `S/ 50.00`) exigen obligatoriamente **`apellidos`**, **`nombres`**, **`tipo_documento`** (`DNI` | `CE` | `Pasaporte`) y **`numero_documento`** (`400` si falta alguno); boletas `<= S/ 700.00` sin solicitud emiten sin datos de adquirente. Toda copia de venta `Anulada` lleva sello rojo **`COMPROBANTE ANULADO — SIN VALOR`**, motivo/fecha y prefijo de archivo `ANULADO_`.
-- **Validación SUNAT RUC `10` / `20`:** dígito verificador **Módulo 11** (`server/utils/ruc.js`), bloqueo total sin bypass ante estados desfavorables (`BAJA DE OFICIO`, `NO HABIDO`, suspensión) en Proveedores y exigencia estricta de **`estado === 'ACTIVO'` y `condicion === 'HABIDO'`** en Facturas (`INV-04`), respetando bloqueo NRUS (`emite_factura = false`).
-- **Protección de Datos Personales (Ley N.° 29733 y Art. 46.3 D.S. N.° 016-2024-JUS):** retención diferenciada (`datos_personales_art46_3` **>= 2 años** UTC con consulta inmediata exclusiva `SuperAdmin` vs. `operativo_comercial` **180 días** con `ip = NULL`); clasificación dinámica y bloqueo **fail-closed (`503`)** en `POST /api/logs-acceso/exportacion`; eliminación de `email` en JSON/búsqueda de Clientes para `Gerente`; cero contraseñas, códigos, JWT, DNI/RUC ni llaves `FLOW_*` en logs o respuestas.
-- **Zona horaria oficial `America/Lima` (`UTC-5`):** cortes diarios `[>= inicio, < finExclusivo)` en reportes, historial y auditoría (`server/utils/fechas.js`), regla sanitaria FEFO **`fecha_vencimiento <= hoyPeru()` = Vencido** (no vendible, no ingresable y no reponible al anular), y estampado de fecha QR en hora peruana.
+- **[NOR-MONEDA] Moneda oficial `S/` (Ley N.° 30381 / BCRP):** cero apariciones de `S/.` o `S./` en pantalla, PDF ni CSV. Cálculos monetarios ejecutados en **centavos enteros** (`server/utils/dinero.js`, `client/src/utils/format.js` y `client/src/utils/comprobante.js`), garantizando `gravadaCentavos + igvCentavos === totalCentavos`.
+- **[NOR-BOLETA] Comprobante interno vs. Art. 8, numeral 3.10 R.S. N.° 007-99/SUNAT:** boletas `> S/ 700.00` (ej. `S/ 700.01`) **o** de cualquier monto menor cuando el comprador solicita identificación (`identificacion_solicitada = true`, ej. `S/ 50.00`) exigen obligatoriamente **`apellidos`**, **`nombres`**, **`tipo_documento`** (`DNI` | `CE` | `Pasaporte`) y **`numero_documento`** (`400` si falta alguno); boletas `<= S/ 700.00` sin solicitud emiten sin datos de adquirente. Toda copia de venta `Anulada` lleva sello rojo **`COMPROBANTE ANULADO — SIN VALOR`**, motivo/fecha y prefijo de archivo `ANULADO_`.
+- **[NOR-RUC] Validación SUNAT RUC `10` / `20`:** dígito verificador **Módulo 11** (`server/utils/ruc.js`), bloqueo total sin bypass ante estados desfavorables (`BAJA DE OFICIO`, `NO HABIDO`, suspensión) en Proveedores y exigencia estricta de **`estado === 'ACTIVO'` y `condicion === 'HABIDO'`** en Facturas (`INV-04`), respetando bloqueo NRUS (`emite_factura = false`).
+- **[NOR-PRIV] Protección de Datos Personales (Ley N.° 29733 y Art. 46.3 D.S. N.° 016-2024-JUS):** retención diferenciada (`datos_personales_art46_3` **>= 2 años** UTC con consulta inmediata exclusiva `SuperAdmin` vs. `operativo_comercial` **180 días** con `ip = NULL`); clasificación dinámica y bloqueo **fail-closed (`503`)** en `POST /api/logs-acceso/exportacion`; eliminación de `email` en JSON/búsqueda de Clientes para `Gerente`; cero contraseñas, códigos, JWT, DNI/RUC ni llaves `FLOW_*` en logs o respuestas.
+- **[NOR-FECHA] Zona horaria oficial `America/Lima` (`UTC-5`):** cortes diarios `[>= inicio, < finExclusivo)` en reportes, historial y auditoría (`server/utils/fechas.js`), regla sanitaria FEFO **`fecha_vencimiento <= hoyPeru()` = Vencido** (no vendible, no ingresable y no reponible al anular), y estampado de fecha QR en hora peruana.
 
 ### 2.2 Nota histórica única de desambiguación (`HU-VEN-03`)
-- En la prueba vigente [`tests/historias/HU-VEN-03.test.mjs`](../tests/historias/HU-VEN-03.test.mjs) (`6/6 PASSED`), **`HU-VEN-03` corresponde a Cobro en Efectivo** (validación de monto recibido, vuelto exacto en centavos, control de efectivo disponible en caja, descuento FEFO y emisión de Boleta). En archivos históricos congelados de Fase 01/02 el código `HU-VEN-03` designaba Yape; en el sistema vivo **Cobro en Efectivo = `HU-VEN-03`**, **Cobro con Yape manual = `HU-VEN-04`** y **Cobro digital = Pasarela Flow Perú (`FLOW`)**.
+- En la prueba local histórica [`tests/historias/HU-VEN-03.test.mjs`](../tests/historias/HU-VEN-03.test.mjs) (`6/6 PASSED`), **`HU-VEN-03` corresponde a Cobro en Efectivo** (validación de monto recibido, vuelto exacto en centavos, control de efectivo disponible en caja, descuento FEFO y emisión de Boleta). En archivos históricos congelados de Fase 01/02 el código `HU-VEN-03` designaba Yape; en el sistema vivo **Cobro en Efectivo = `HU-VEN-03`**, **Cobro con Yape manual = `HU-VEN-04`** y **Cobro digital = Pasarela Flow Perú (`FLOW`)**.
 
 ---
 
@@ -64,7 +64,7 @@ En backend (`verificarRol` en `server/middlewares/auth.middleware.js`) y fronten
 | **`INV-09`** *(Flow Anti-Spoof)* | **Bloqueo directo en `/api/ventas`:** `POST /api/ventas` rechaza con `400` cualquier intento de crear venta con `metodo_pago = 'Flow'`. Toda venta Flow nace exclusivamente desde `/api/pagos/flow/*` tras confirmación server-to-server `getStatus` (`status === 2`). | `venta.controller.js` (`registrar`), `flow.controller.js` (`confirmarPagoFlowPorToken`) | `tests/integration/invariantes-negocio.test.mjs` (`Flow Perú`) |
 | **`INV-10`** *(Flow Concurrencia)* | **Confirmación idempotente con `FOR UPDATE` + `SAVEPOINT sp_flow_venta`:** webhooks paralelos (`Promise.all`) y retorno del usuario se serializan con `FOR UPDATE` sobre `PagoFlow` + índice único parcial `ventas_flow_order_completada_unique`, creando exactamente 1 venta (`[200, 200]`). Si durante el checkout se agota/vence el stock o se cierra el turno, hace `ROLLBACK TO SAVEPOINT sp_flow_venta`, conserva la transacción y persiste `PagoFlow.estado = 'Conflicto'` con motivo técnico, habilitando **`POST /api/pagos/flow/:token/reembolsar`** (`refund/create`). | `flow.controller.js`, `pagos_flow` (`0007`) | `tests/integration/invariantes-negocio.test.mjs` (`Flow Perú`) |
 | **`INV-11`** *(Flow Contable)* | **Canal Flow separado de gaveta y en `Cobro confirmado`:** pagos Flow incrementan `Cobro confirmado` (junto a Efectivo y Yape conciliado) en Reportes (pantalla, CSV y filas visuales PDF) sin alterar `monto_esperado_efectivo` ni `monto_esperado_yape` ni `esperado_caja` cuando Flow=0. | `reporte.controller.js`, `caja.service.js`, `utils/caja.js`, `ReportesPage.jsx`, `CajaPage.jsx` | `tests/unit/flow-y-cierre.test.mjs` + `tests/e2e/cierre-flow-invariantes.spec.mjs` (`E2E-C1`) |
-| **`INV-12`** *(Flow Anulación)* | **Anulación Flow fail-closed:** anular venta `Flow` exige `metodo_devolucion` en `['Reembolso_Flow', 'Efectivo']`; `'Reembolso_Flow'` ejecuta reembolso en Flow antes de anular (si falla o rechaza Flow, aborta sin anular) y preserva la gaveta física intacta; `'Efectivo'` valida saldo disponible en gaveta (`INV-02`). | `venta.controller.js` (`anular`), `HistorialVentasPage.jsx` | `tests/integration/invariantes-negocio.test.mjs` (`Flow Perú`) + `E2E-C1` |
+| **`INV-12`** (Flow) | Se valida turno, venta y FEFO antes del envío. Cada orden tiene una reserva durable. La anulación comercial y la devolución digital son estados distintos. Solo refunded confirmado por refund/getStatus genera un movimiento Flow y cuenta en Dinero devuelto. Una respuesta incierta queda por conciliar. El efectivo exige saldo y ausencia de reembolso digital iniciado. | venta.controller.js, reembolsoFlow.service.js, HistorialVentasPage.jsx, pagos_flow, ventas, movimientos_caja (0008) | tests/integration/invariantes-negocio.test.mjs y E2E-C3 |
 
 ---
 
@@ -88,11 +88,11 @@ En backend (`verificarRol` en `server/middlewares/auth.middleware.js`) y fronten
 - **4.14 Reportes (`/reportes` · `/api/reportes/*`):** métricas separadas **`Ventas registradas`**, **`Cobro confirmado`** (`Efectivo + Yape conciliado + Flow confirmado`), **`Pendiente de verificar (Yape declarado)`** y **`Dinero devuelto`** (`Efectivo`, `Extorno digital Yape`, `Reembolso Flow`); margen bruto parcial por unidades con costo (`DEC-REP-01`) con CTE multilote; `stockCritico` sobre `stock_vigente` con `umbral=0` real; **conciliación por turno nocturno (`Cruza medianoche`)**; exportación PDF binario y CSV UTF-8 BOM atada estrictamente a `filtroAplicado` (con aviso si los inputs cambian sin pulsar «Aplicar filtros») y **auditoría dinámica fail-closed** vía `POST /api/logs-acceso/exportacion`.
 - **4.15 Clientes (`/clientes` · `/api/clientes*`):** alta automática al emitir comprobante (DNI, RUC `10`/`20`, CE, Pasaporte + `apellidos`/`nombres`); conteo SQL exclusivo de ventas `Completada`; enlace en menú lateral para `SuperAdmin`/`Admin`/`Gerente`; **Ley N.° 29733**: para `Gerente`, la API omite totalmente la llave `email` y su búsqueda, y `PUT /api/clientes/:id` responde `403`.
 - **4.16 Datos del Negocio (`/configuracion` · `/api/configuracion`):** ficha única `id=1` para `SuperAdmin`/`Administrador` (todos leen `GET`), RUC `10`/`20` Módulo 11, `igv` entero `[0..100]`, régimen `NRUS` fuerza `emite_factura = false`, bloqueo de cambio de series si existen ventas emitidas, `monto_minimo_apertura >= 0`, y propagación entre pestañas sin sobreescribir snapshots históricos.
-- **4.17 Pasarela Digital Flow Perú (`pagos_flow` · `/api/pagos/flow/*`):** ciclo completo checkout Flow (`Pendiente` → `Pagado` | `Rechazado` | `Anulado` | `Conflicto` | `Reembolsado`), `GET /api/pagos/flow/config`, creación de orden/QR con `Idempotency-Key`, webhooks públicos (`confirmacion`, `reembolso-callback`) verificados consultando `getStatus` firmado HMAC-SHA256, retorno navegador (`GET`/`POST /retorno` → `/ventas?flow_token=...`), confirmación idempotente `/:token/confirmar`, consulta `/:token/estado`, y reembolso de conflictos `/:token/reembolsar`.
+- **4.17 Pasarela Digital Flow Perú (`pagos_flow` · `/api/pagos/flow/*`):** checkout Flow con correo explícito del comprador (`Pendiente` → `Pagado` | `Rechazado` | `Anulado` | `Conflicto` | `ReembolsoPendiente, ReembolsoRechazado, Reembolsado`), `GET /api/pagos/flow/config`, creación de orden/QR con `Idempotency-Key`, webhooks públicos (`confirmacion`, `reembolso-callback`) verificados consultando `getStatus` firmado HMAC-SHA256, retorno navegador (`GET`/`POST /retorno` → `/ventas?flow_token=...`), confirmación idempotente `/:token/confirmar`, consulta `/:token/estado`, y reembolso de conflictos `/:token/reembolsar`.
 
 ---
 
-## 5. Trazabilidad Bidireccional 100% Verificada (`0` Huérfanos)
+## 5. Trazabilidad entre controles, rutas, reglas, tablas y pruebas
 
 ### 5.1 Trazabilidad Adelante (Invariantes / Módulos → UI → API → BD → Pruebas)
 
@@ -108,7 +108,7 @@ En backend (`verificarRol` en `server/middlewares/auth.middleware.js`) y fronten
 
 | # | Ruta UI | Componente / Acceso | Roles permitidos | Endpoints principales | Cobertura E2E / Unit |
 |---:|---|---|---|---|---|
-| 1 | `/` | Redirección por rol (`PrivateRoute`) | Autenticado (todos) | `GET /api/auth/me` | `smoke-y-sin-turno` |
+| 1 | `/` | `HomeRedirect` (redirección por rol) | Autenticado (todos) | `GET /api/auth/me` | `smoke-y-sin-turno` |
 | 2 | `/login` | `LoginPage` | Público | `POST /api/auth/login` | `E2E-4`, `E2E-B3-4`, `smoke-y-sin-turno` |
 | 3 | `/reset-password` | `ResetPasswordPage` | Público | `POST /api/auth/forgot-password`, `POST /api/auth/reset-password` | `bloque3-auth-cli-cfg` |
 | 4 | `/dashboard` | `DashboardPage` | `SuperAdmin`, `Administrador`, `Gerente` | `GET /api/reportes/*`, `GET /api/productos`, `GET /api/caja/historial`, `GET /api/inventario/solicitudes` | `E2E-B2-1`, `E2E-B3-3` |
@@ -126,7 +126,7 @@ En backend (`verificarRol` en `server/middlewares/auth.middleware.js`) y fronten
 | 16 | `/caja` | `CajaPage` | `SuperAdmin`, `Administrador`, `Vendedor` | `GET /api/caja/activo`, `POST /api/caja/{abrir,cerrar,movimientos}` | `E2E-B3-1`, `E2E-C1` |
 | 17 | `/caja/historial` | `HistorialCajaPage` | `SuperAdmin`, `Administrador`, `Gerente` | `GET /api/caja/{historial,:id}`, `PATCH /api/caja/:id/{aprobar,cerrar-forzado}`, `POST /api/caja/movimientos` | `E2E-2`, `E2E-3` |
 | 18 | `/clientes` | `ClientesPage` | `SuperAdmin`, `Administrador`, `Gerente` (sin email) | `GET /api/clientes`, `PUT /api/clientes/:id` | `E2E-B3-3`, `smoke-y-sin-turno` |
-| 19 | `*` | Fallback catch-all (`PrivateRoute` / redirect) | Público / Autenticado | Redirige rutas inexistentes a `/` (o `/login` si no autenticado) | `smoke-y-sin-turno` |
+| 19 | `*` | `HomeRedirect` (ruta comodín) | Público / Autenticado | Redirige rutas inexistentes a `/` (o `/login` si no autenticado) | `smoke-y-sin-turno` |
 
 ### 5.3 Trazabilidad Inversa 100% de Endpoints API (`90/90` en `server/app.js` + `server/routes/*.js`)
 
@@ -222,6 +222,203 @@ En backend (`verificarRol` en `server/middlewares/auth.middleware.js`) y fronten
 | 88 | `POST /api/pagos/flow/:token/confirmar` | `flow.routes.js` | `Vendedor`, `Admin`, `Gerente` *(+SA)* | Verifica estado real en Flow (`Pendiente` \| `Pagado` \| `Conflicto` \| `Rechazado`) · `E2E-C1`, `E2E-C2` |
 | 89 | `GET /api/pagos/flow/:token/estado` | `flow.routes.js` | `Vendedor`, `Admin`, `Gerente` *(+SA)* | Lectura de orden `pagos_flow` asociada · `invariantes-negocio` |
 | 90 | `POST /api/pagos/flow/:token/reembolsar` | `flow.routes.js` | `Admin`, `Gerente` *(+SA)* | Ejecuta `refund/create` sobre orden en `'Conflicto'` · `invariantes-negocio` |
+
+### 5.4 Controles HTTP del cliente
+
+Cada número identifica el endpoint exacto de 5.3. El nombre anterior a `#` identifica el archivo relativo a `client/src/`. El resto identifica el componente, función o efecto donde se origina la operación. Las llamadas comunes de sesión y configuración figuran una vez. Los callbacks de Flow, los alias y las consultas exclusivas de API se conservan en 5.3 y 5.5 aunque carezcan de botón propio.
+
+| Control o efecto | Endpoints de 5.3 |
+|---|---|
+| `components/MainLayout.jsx#ModalCambiarPassword.handleSubmit` | 13 |
+| `components/MainLayout.jsx#MainLayout.handleLogout` | 71 |
+| `context/AuthContext.jsx#AuthProvider.intervalo` | 4 |
+| `context/AuthContext.jsx#AuthProvider.logout` | 3 |
+| `hooks/useConfiguracion.js#useConfiguracion.recargar` | 67 |
+| `hooks/useConfiguracion.js#useConfiguracion.actualizarConfiguracion` | 68 |
+| `modules/auth/LoginPage.jsx#LoginPage.handleSubmit` | 2 |
+| `modules/auth/ResetPasswordPage.jsx#ResetPasswordPage.handleSolicitar` | 5 |
+| `modules/auth/ResetPasswordPage.jsx#ResetPasswordPage.handleReenviar` | 5 |
+| `modules/auth/ResetPasswordPage.jsx#ResetPasswordPage.handleConfirmar` | 6 |
+| `modules/caja/CajaPage.jsx#CajaPage.cargarTurno` | 71 |
+| `modules/caja/CajaPage.jsx#CajaPage.handleAbrir` | 69 |
+| `modules/caja/CajaPage.jsx#CajaPage.handleRegistrarMovimiento` | 72 |
+| `modules/caja/CajaPage.jsx#CajaPage.handleCerrar` | 70 |
+| `modules/caja/HistorialCajaPage.jsx#ModalCerrarForzado.handleSubmit` | 76 |
+| `modules/caja/HistorialCajaPage.jsx#ModalEgresoTurno.handleSubmit` | 72 |
+| `modules/caja/HistorialCajaPage.jsx#FilaTurno.cargarDetalle` | 74 |
+| `modules/caja/HistorialCajaPage.jsx#FilaTurno.handleAprobar` | 75 |
+| `modules/caja/HistorialCajaPage.jsx#HistorialCajaPage.cargar` | 73 |
+| `modules/caja/HistorialCajaPage.jsx#HistorialCajaPage.limpiarFiltros` | 73 |
+| `modules/categorias/CategoriasPage.jsx#ModalCategoria.handleSubmit` | 18, 19 |
+| `modules/categorias/CategoriasPage.jsx#CategoriasPage.cargarCategorias` | 17 |
+| `modules/categorias/CategoriasPage.jsx#CategoriasPage.handleEliminar` | 20 |
+| `modules/clientes/ClientesPage.jsx#ClientesPage.cargar` | 42 |
+| `modules/clientes/ClientesPage.jsx#ClientesPage.guardarEmail` | 44 |
+| `modules/configuracion/ConfiguracionPage.jsx#ConfiguracionPage.buscarRuc` | 78 |
+| `modules/dashboard/DashboardPage.jsx#DashboardPage.fetchData` | 57, 58, 59, 63, 64, 73 |
+| `modules/dashboard/DashboardPage.jsx#DashboardPage.cargarDetalleActivo` | 22, 38, 53, 60 |
+| `modules/inventario/InventarioPage.jsx#InventarioPage.cargarDatos` | 22, 31, 47, 49, 51 |
+| `modules/inventario/InventarioPage.jsx#InventarioPage` | 47 |
+| `modules/inventario/InventarioPage.jsx#InventarioPage.filtrarEntradas` | 47 |
+| `modules/inventario/InventarioPage.jsx#InventarioPage.limpiarFiltrosEntradas` | 47 |
+| `modules/inventario/InventarioPage.jsx#InventarioPage.filtrarBajas` | 49 |
+| `modules/inventario/InventarioPage.jsx#InventarioPage.limpiarFiltrosBajas` | 49 |
+| `modules/inventario/InventarioPage.jsx#InventarioPage.filtrarAjustes` | 51 |
+| `modules/inventario/InventarioPage.jsx#InventarioPage.limpiarFiltrosAjustes` | 51 |
+| `modules/inventario/InventarioPage.jsx#InventarioPage.registrarEntrada` | 22, 45, 47 |
+| `modules/inventario/InventarioPage.jsx#InventarioPage.guardarCostoEntrada` | 46, 47 |
+| `modules/inventario/InventarioPage.jsx#InventarioPage.registrarBaja` | 22, 48, 49 |
+| `modules/inventario/InventarioPage.jsx#InventarioPage.registrarAjuste` | 22, 50, 51 |
+| `modules/logs/LogsAccesoPage.jsx#LogsAccesoPage.cargarLogs` | 79 |
+| `modules/productos/ProductosPage.jsx#ModalProducto.handleBuscarCodigo` | 25 |
+| `modules/productos/ProductosPage.jsx#ModalProducto.handleSubmit` | 27, 28 |
+| `modules/productos/ProductosPage.jsx#ModalLotes` | 47 |
+| `modules/productos/ProductosPage.jsx#ModalSolicitud.handleSubmit` | 52 |
+| `modules/productos/ProductosPage.jsx#ModalBaja` | 47 |
+| `modules/productos/ProductosPage.jsx#ModalBaja.handleSubmit` | 48 |
+| `modules/productos/ProductosPage.jsx#ProductosPage.cargarDatos` | 17, 21, 23, 31 |
+| `modules/productos/ProductosPage.jsx#ProductosPage.toggleEstado` | 29, 30 |
+| `modules/proveedores/ProveedoresPage.jsx#ModalProveedor.verificarRuc` | 78 |
+| `modules/proveedores/ProveedoresPage.jsx#ModalProveedor.handleSubmit` | 33, 34 |
+| `modules/proveedores/ProveedoresPage.jsx#ProveedoresPage.cargarProveedores` | 31 |
+| `modules/proveedores/ProveedoresPage.jsx#ProveedoresPage.toggleEstado` | 35, 36 |
+| `modules/reportes/ReportesPage.jsx#registrarAuditoriaExportacion` | 81 |
+| `modules/reportes/ReportesPage.jsx#ReportesPage.cargarDatos` | 57, 58, 59, 60, 62, 65, 66 |
+| `modules/reportes/ReportesPage.jsx#ReportesPage.cargarStockCritico` | 63 |
+| `modules/solicitudes/SolicitudesPage.jsx#ModalCrearSolicitud.handleSubmit` | 52 |
+| `modules/solicitudes/SolicitudesPage.jsx#ModalAprobar.handleSubmit` | 54 |
+| `modules/solicitudes/SolicitudesPage.jsx#ModalRechazar.handleSubmit` | 55 |
+| `modules/solicitudes/SolicitudesPage.jsx#ModalCompletar.handleSubmit` | 56 |
+| `modules/solicitudes/SolicitudesPage.jsx#SolicitudesPage.cargarDatos` | 22, 31, 53 |
+| `modules/usuarios/UsuariosPage.jsx#ModalUsuario.handleSubmit` | 11, 12 |
+| `modules/usuarios/UsuariosPage.jsx#UsuariosPage.cargarUsuarios` | 9 |
+| `modules/usuarios/UsuariosPage.jsx#UsuariosPage.toggleEstado` | 15, 16 |
+| `modules/usuarios/UsuariosPage.jsx#UsuariosPage.forzarCierreSesion` | 14 |
+| `modules/ventas/HistorialVentasPage.jsx#HistorialVentasPage.cargarVentas` | 38 |
+| `modules/ventas/HistorialVentasPage.jsx#HistorialVentasPage.verDetalle` | 39 |
+| `modules/ventas/HistorialVentasPage.jsx#HistorialVentasPage.conciliarYape` | 40 |
+| `modules/ventas/HistorialVentasPage.jsx#HistorialVentasPage.confirmarAnular` | 41 |
+| `modules/ventas/VentasPage.jsx#VentasPage.cargarProductos` | 22 |
+| `modules/ventas/VentasPage.jsx#VentasPage.cargarTurno` | 71 |
+| `modules/ventas/VentasPage.jsx#VentasPage` | 86 |
+| `modules/ventas/VentasPage.jsx#VentasPage.buscarPorCodigo` | 24 |
+| `modules/ventas/VentasPage.jsx#VentasPage.buscarDni` | 43, 77 |
+| `modules/ventas/VentasPage.jsx#VentasPage.buscarRuc` | 78 |
+| `modules/ventas/VentasPage.jsx#VentasPage.realizarVenta` | 37 |
+| `modules/ventas/VentasPage.jsx#VentasPage.confirmarOrdenFlow` | 88 |
+| `modules/ventas/VentasPage.jsx#VentasPage.crearOrdenFlow` | 87 |
+
+### 5.5 Reglas, persistencia y evidencia por operación
+
+Los identificadores de las reglas remiten a los módulos de 4, a los invariantes de 3 y al catálogo normativo de 2.1. Las rutas de las suites se expresan desde `tests/`. Son conjuntos de evidencia por operación funcional. La verificación estática comprueba referencias y cobertura de inventario. El resultado de negocio, el alcance de cada aserción, la interpretación jurídica y el estado efectivo de PostgreSQL requieren revisar o ejecutar la prueba correspondiente.
+
+| Operación | Endpoints de 5.3 | Reglas | Tablas de aplicación | Suites relacionadas |
+|---|---|---|---|---|
+| ARRANQUE · Guardia de arranque y estado del servicio | 1 | 4.1 | usuarios | integration/health-boot.pi-tec-01.test.mjs, unit/db-guard.pu-tec-01.test.mjs, unit/trazabilidad-plan.test.mjs |
+| SESION · Sesión, perfil y recuperación | 2, 3, 4, 5, 6, 7, 8, 13 | 4.1, NOR-PRIV | usuarios, logs_acceso | unit/auth-sessions.block1.test.mjs, unit/auth-rbac.pu-aut-01.test.mjs, unit/bloque3-auth-cli-cfg.test.mjs, integration/rbac-roles.pi-aut-01.test.mjs, e2e/smoke-y-sin-turno.uat-ven-01.spec.mjs |
+| CUENTAS · Gobierno de cuentas | 9, 10, 11, 12, 14, 15, 16 | 4.3, NOR-PRIV | usuarios, logs_acceso | unit/usuario-presenter.pu-usu-01.test.mjs, integration/bloque1-criticos.test.mjs, integration/bloque3-criticos.test.mjs, e2e/bloque3-demo.spec.mjs |
+| CATEGORIAS · Categorías y protección de catálogo | 17, 18, 19, 20 | 4.5 | categorias, productos | unit/bloque2-catalogo-prov.test.mjs, integration/bloque2-criticos.test.mjs |
+| PRODUCTOS · Catálogo y stock vendible | 21, 22, 23, 24, 25, 26, 27, 28, 29, 30 | 4.7, INV-07, NOR-FECHA | productos, entradas_mercaderia, categorias | unit/bloque2-catalogo-prov.test.mjs, unit/bloque4-hardening.test.mjs, integration/invariantes-negocio.test.mjs, e2e/bloque2-demo.spec.mjs |
+| PROVEEDORES · Proveedor, consulta y auditoría | 31, 32, 33, 34, 35, 36, 78 | 4.6, NOR-RUC | proveedores, logs_acceso | unit/bloque2-catalogo-prov.test.mjs, integration/bloque2-criticos.test.mjs |
+| VENTA · Cobro, comprobante y consulta del adquirente | 37, 38, 39, 43, 77, 78 | 4.10, INV-01, INV-03, INV-04, INV-05, INV-09, NOR-MONEDA, NOR-BOLETA, NOR-RUC | ventas, detalle_ventas, consumos_lote, movimientos_caja, clientes, configuracion | unit/ventas-caja.block1.test.mjs, integration/venta-conciliada.pi-ven-01.test.mjs, integration/ventas-sin-turno.pi-ven-02.test.mjs, integration/invariantes-negocio.test.mjs, e2e/bloque1-demo.spec.mjs |
+| ANULACION · Anulación, abono y lote devuelto | 40, 41, 83, 90 | 4.11, INV-01, INV-02, INV-05, INV-06, INV-12 | ventas, pagos_flow, productos, entradas_mercaderia, consumos_lote, bajas_inventario, movimientos_caja | unit/bloque3-caja-ventas.test.mjs, integration/invariantes-negocio.test.mjs, e2e/cierre-flow-invariantes.spec.mjs |
+| CLIENTES · Consulta y edición de clientes | 42, 43, 44 | 4.15, NOR-PRIV | clientes, ventas, logs_acceso | integration/bloque3-criticos.test.mjs, unit/bloque3-auth-cli-cfg.test.mjs |
+| INVENTARIO · Entradas, bajas y conteos | 45, 46, 47, 48, 49, 50, 51 | 4.8, NOR-FECHA | productos, entradas_mercaderia, bajas_inventario, ajustes_inventario | unit/bloque2-inventario-sol.test.mjs, integration/bloque2-criticos.test.mjs |
+| SOLICITUDES · Solicitudes y recepción parcial | 52, 53, 54, 55, 56 | 4.9 | solicitudes_reposicion, entradas_mercaderia, productos | unit/bloque2-inventario-sol.test.mjs, integration/bloque2-criticos.test.mjs, e2e/bloque2-demo.spec.mjs |
+| REPORTES · Indicadores, márgenes, conciliación y exportación | 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 81 | 4.2, 4.14, INV-11, NOR-FECHA, NOR-MONEDA, NOR-PRIV | ventas, detalle_ventas, consumos_lote, entradas_mercaderia, productos, bajas_inventario, turnos, movimientos_caja, logs_acceso | unit/reportes-fechas.block1.test.mjs, unit/bloque2-margen-dash.test.mjs, unit/bloque3-reportes-qa.test.mjs, unit/bloque4-reportes-dinero.test.mjs, e2e/bloque4-demo.spec.mjs, e2e/cierre-flow-invariantes.spec.mjs |
+| CONFIG · Datos del negocio y series | 67, 68 | 4.16, NOR-RUC | configuracion, ventas | unit/bloque3-auth-cli-cfg.test.mjs, integration/bloque3-criticos.test.mjs |
+| CAJA · Apertura, movimientos, cierre y supervisión de turnos | 69, 70, 71, 72, 73, 74, 75, 76 | 4.12, 4.13, INV-02, INV-11 | turnos, movimientos_caja, configuracion | unit/caja.pu-caj-01.test.mjs, unit/bloque3-caja-ventas.test.mjs, integration/venta-conciliada.pi-ven-01.test.mjs, e2e/bloque3-demo.spec.mjs |
+| DATOS · Protección de datos y retención | 79, 80, 81 | 4.4, NOR-PRIV | logs_acceso, usuarios | unit/bloque4-auditoria.test.mjs, integration/bloque4-auditoria-hostil.test.mjs, e2e/bloque4-demo.spec.mjs |
+| FLOW · Checkout, verificación y reembolso | 82, 83, 84, 85, 86, 87, 88, 89, 90 | 4.17, INV-03, INV-08, INV-09, INV-10, INV-11, INV-12 | pagos_flow, ventas, turnos, movimientos_caja, entradas_mercaderia | unit/flow-y-cierre.test.mjs, integration/invariantes-negocio.test.mjs, e2e/cierre-flow-invariantes.spec.mjs |
+
+### 5.6 Índice inverso por operación
+
+Los identificadores de operación corresponden a 5.5. Cada referencia de una fila se vincula a todas las operaciones de esa fila. Las dos direcciones deben coincidir incluso cuando varias operaciones comparten una tabla, regla o suite.
+
+| Tipo | Referencias | Operaciones |
+|---|---|---|
+| API | 1 | ARRANQUE |
+| API | 2, 3, 4, 5, 6, 7, 8, 13 | SESION |
+| API | 9, 10, 11, 12, 14, 15, 16 | CUENTAS |
+| API | 17, 18, 19, 20 | CATEGORIAS |
+| API | 21, 22, 23, 24, 25, 26, 27, 28, 29, 30 | PRODUCTOS |
+| API | 31, 32, 33, 34, 35, 36 | PROVEEDORES |
+| API | 78 | PROVEEDORES, VENTA |
+| API | 37, 38, 39, 77 | VENTA |
+| API | 43 | VENTA, CLIENTES |
+| API | 40, 41 | ANULACION |
+| API | 83, 90 | ANULACION, FLOW |
+| API | 42, 44 | CLIENTES |
+| API | 45, 46, 47, 48, 49, 50, 51 | INVENTARIO |
+| API | 52, 53, 54, 55, 56 | SOLICITUDES |
+| API | 57, 58, 59, 60, 61, 62, 63, 64, 65, 66 | REPORTES |
+| API | 81 | REPORTES, DATOS |
+| API | 67, 68 | CONFIG |
+| API | 69, 70, 71, 72, 73, 74, 75, 76 | CAJA |
+| API | 79, 80 | DATOS |
+| API | 82, 84, 85, 86, 87, 88, 89 | FLOW |
+| Regla | 4.1 | ARRANQUE, SESION |
+| Regla | NOR-PRIV | SESION, CUENTAS, CLIENTES, REPORTES, DATOS |
+| Regla | 4.3 | CUENTAS |
+| Regla | 4.5 | CATEGORIAS |
+| Regla | 4.7, INV-07 | PRODUCTOS |
+| Regla | NOR-FECHA | PRODUCTOS, INVENTARIO, REPORTES |
+| Regla | 4.6 | PROVEEDORES |
+| Regla | NOR-RUC | PROVEEDORES, VENTA, CONFIG |
+| Regla | 4.10, INV-04, NOR-BOLETA | VENTA |
+| Regla | INV-01, INV-05 | VENTA, ANULACION |
+| Regla | INV-03, INV-09 | VENTA, FLOW |
+| Regla | NOR-MONEDA | VENTA, REPORTES |
+| Regla | 4.11, INV-06 | ANULACION |
+| Regla | INV-02 | ANULACION, CAJA |
+| Regla | INV-12 | ANULACION, FLOW |
+| Regla | 4.15 | CLIENTES |
+| Regla | 4.8 | INVENTARIO |
+| Regla | 4.9 | SOLICITUDES |
+| Regla | 4.2, 4.14 | REPORTES |
+| Regla | INV-11 | REPORTES, CAJA, FLOW |
+| Regla | 4.16 | CONFIG |
+| Regla | 4.12, 4.13 | CAJA |
+| Regla | 4.4 | DATOS |
+| Regla | 4.17, INV-08, INV-10 | FLOW |
+| Tabla | usuarios | ARRANQUE, SESION, CUENTAS, DATOS |
+| Tabla | logs_acceso | SESION, CUENTAS, PROVEEDORES, CLIENTES, REPORTES, DATOS |
+| Tabla | categorias | CATEGORIAS, PRODUCTOS |
+| Tabla | productos | CATEGORIAS, PRODUCTOS, ANULACION, INVENTARIO, SOLICITUDES, REPORTES |
+| Tabla | entradas_mercaderia | PRODUCTOS, ANULACION, INVENTARIO, SOLICITUDES, REPORTES, FLOW |
+| Tabla | proveedores | PROVEEDORES |
+| Tabla | ventas | VENTA, ANULACION, CLIENTES, REPORTES, CONFIG, FLOW |
+| Tabla | detalle_ventas | VENTA, REPORTES |
+| Tabla | consumos_lote | VENTA, ANULACION, REPORTES |
+| Tabla | movimientos_caja | VENTA, ANULACION, REPORTES, CAJA, FLOW |
+| Tabla | clientes | VENTA, CLIENTES |
+| Tabla | configuracion | VENTA, CONFIG, CAJA |
+| Tabla | pagos_flow | ANULACION, FLOW |
+| Tabla | bajas_inventario | ANULACION, INVENTARIO, REPORTES |
+| Tabla | ajustes_inventario | INVENTARIO |
+| Tabla | solicitudes_reposicion | SOLICITUDES |
+| Tabla | turnos | REPORTES, CAJA, FLOW |
+| Suite | integration/health-boot.pi-tec-01.test.mjs, unit/db-guard.pu-tec-01.test.mjs, unit/trazabilidad-plan.test.mjs | ARRANQUE |
+| Suite | unit/auth-sessions.block1.test.mjs, unit/auth-rbac.pu-aut-01.test.mjs, integration/rbac-roles.pi-aut-01.test.mjs, e2e/smoke-y-sin-turno.uat-ven-01.spec.mjs | SESION |
+| Suite | unit/bloque3-auth-cli-cfg.test.mjs | SESION, CLIENTES, CONFIG |
+| Suite | unit/usuario-presenter.pu-usu-01.test.mjs, integration/bloque1-criticos.test.mjs | CUENTAS |
+| Suite | integration/bloque3-criticos.test.mjs | CUENTAS, CLIENTES, CONFIG |
+| Suite | e2e/bloque3-demo.spec.mjs | CUENTAS, CAJA |
+| Suite | unit/bloque2-catalogo-prov.test.mjs | CATEGORIAS, PRODUCTOS, PROVEEDORES |
+| Suite | integration/bloque2-criticos.test.mjs | CATEGORIAS, PROVEEDORES, INVENTARIO, SOLICITUDES |
+| Suite | unit/bloque4-hardening.test.mjs | PRODUCTOS |
+| Suite | integration/invariantes-negocio.test.mjs | PRODUCTOS, VENTA, ANULACION, FLOW |
+| Suite | e2e/bloque2-demo.spec.mjs | PRODUCTOS, SOLICITUDES |
+| Suite | unit/ventas-caja.block1.test.mjs, integration/ventas-sin-turno.pi-ven-02.test.mjs, e2e/bloque1-demo.spec.mjs | VENTA |
+| Suite | integration/venta-conciliada.pi-ven-01.test.mjs | VENTA, CAJA |
+| Suite | unit/bloque3-caja-ventas.test.mjs | ANULACION, CAJA |
+| Suite | e2e/cierre-flow-invariantes.spec.mjs | ANULACION, REPORTES, FLOW |
+| Suite | unit/bloque2-inventario-sol.test.mjs | INVENTARIO, SOLICITUDES |
+| Suite | unit/reportes-fechas.block1.test.mjs, unit/bloque2-margen-dash.test.mjs, unit/bloque3-reportes-qa.test.mjs, unit/bloque4-reportes-dinero.test.mjs | REPORTES |
+| Suite | e2e/bloque4-demo.spec.mjs | REPORTES, DATOS |
+| Suite | unit/caja.pu-caj-01.test.mjs | CAJA |
+| Suite | unit/bloque4-auditoria.test.mjs, integration/bloque4-auditoria-hostil.test.mjs | DATOS |
+| Suite | unit/flow-y-cierre.test.mjs | FLOW |
 
 ---
 
