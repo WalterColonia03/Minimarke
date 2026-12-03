@@ -1,6 +1,10 @@
 import { test, expect } from '@playwright/test';
 import { createTestApp, loginAs, prepareCleanDatabase, createProductWithStock, getModels } from '../integration/helpers.mjs';
 
+test.afterAll(async () => {
+  await prepareCleanDatabase();
+});
+
 test('Historial separa envase dañado y botella apta al devolver una venta completa', async ({ page, request }) => {
   await prepareCleanDatabase();
   const app = createTestApp();
