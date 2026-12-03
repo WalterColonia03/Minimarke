@@ -536,6 +536,8 @@ Verificación local del cierre de caja y devoluciones. Compilación aprobada, 19
 
 **Reintento con otro medio (d67c38c).** El comprador primero intenta con Visa, recibe un rechazo y paga por Yape desde el mismo checkout. El vendedor espera una sola venta y el medio del intento efectivamente acreditado. La prueba de [Checkout Pro](../tests/integration/mercado-pago-checkout.test.mjs), con Orders simulado y PostgreSQL, reprodujo la etiqueta incorrecta Visa y verificó que con la corrección se registra Yape, una sola venta y un solo descuento de stock. Pasaron las 39 pruebas de integración. La caja local recibió la corrección y su URL pública respondió 200 al ensayo firmado.
 
+**Aislamiento de ensayos (ac36f31).** La prueba de devolución dejaba abierto un turno sintético y alteraba la prueba siguiente de vendedor sin turno. Tras limpiar la base desechable al terminar la prueba, pasaron los 26 escenarios de Chromium sobre el frontend compilado y PostgreSQL.
+
 ### Catálogo peruano y ensayo de devoluciones del 3 de diciembre de 2026
 
 La [lista de 23 presentaciones](../scripts/db/datos/catalogo-peru-2026-12-03.json) conserva el precio web de Tottus en céntimos, la página consultada y el precio de venta en soles enteros. Se usa el precio anunciado por una presentación completa, con redondeo al sol más cercano y medio sol hacia arriba. Las ofertas por cantidad se excluyen. Las fuentes son referencias minoristas que pueden cambiar según local y promoción. El costo del lote se toma del comprobante de compra cuando se recibe mercadería. En la caja real quedaron 23 fichas, cinco categorías y cero existencias iniciales. El entorno de ensayo dispone de tres unidades sintéticas por ficha. La segunda ejecución del importador en ensayo creó cero duplicados.
