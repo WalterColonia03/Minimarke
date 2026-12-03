@@ -21,11 +21,18 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
   const id = 'ORDTST01KS5AJ6HTK2HRQ3XJ3C2JCKP9';
   const idCancelado = 'ORDTST01KS5AJ6HTK2HRQ3XJ3C2JCKP8';
   let orden;
+  let perderSiguienteRespuesta = false;
+  const creaciones = [];
   const simular = vi.fn(async (url, options) => {
     if (url === 'https://api.mercadopago.com/v1/orders' && options.method === 'POST') {
       const body = JSON.parse(options.body);
       expect(options.headers['X-Idempotency-Key']).toBe(body.external_reference);
       expect(body).toMatchObject({ type: 'online', processing_mode: 'manual', total_amount: '25.00' });
+      creaciones.push(body.external_reference);
+      if (perderSiguienteRespuesta) {
+        perderSiguienteRespuesta = false;
+        throw Error('Se perdió la respuesta de creación');
+      }
       orden = { ...body, id: orden ? idCancelado : id, currency: 'PEN', total_paid_amount: '0.00', status: 'created',
         checkout_url: 'https://www.mercadopago.com.pe/checkout/v1/redirect' };
       return Response.json(orden, { status: 201 });
@@ -72,9 +79,17 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
   expect((await consultar()).body.venta).toMatchObject({ proveedor_pago: 'MercadoPago', monto_total: '25.00' });
   expect(await Venta.count()).toBe(1);
   expect((await Producto.findByPk(producto.id)).stock).toBe(4);
-  const siguiente = await iniciar('mercadopago-003');
-  expect(siguiente.status).toBe(201);
-  const cancelada = await request(app).post(`/api/pagos/flow/mercadopago/${siguiente.body.flow_token}/cancelar`)
+  perderSiguienteRespuesta = true;
+  expect((await iniciar('mercadopago-003')).status).toBe(503);
+  expect((await cerrar()).status).toBe(409);
+  const config = await request(app).get('/api/pagos/flow/config').set('Authorization', autorizacion);
+  const reserva = config.body.orden_abierta;
+  expect(reserva).toMatchObject({ checkout_url: '', estado: 'Pendiente' });
+  const recuperada = await request(app).post(`/api/pagos/flow/${reserva.flow_token}/confirmar`)
+    .set('Authorization', autorizacion);
+  expect(recuperada.body.pago.checkout_url).toMatch(/^https:/);
+  expect(creaciones[1]).toBe(creaciones[2]);
+  const cancelada = await request(app).post(`/api/pagos/flow/mercadopago/${reserva.flow_token}/cancelar`)
     .set('Authorization', autorizacion);
   expect(cancelada.body.estado).toBe('Anulado');
   expect(await Venta.count()).toBe(1);

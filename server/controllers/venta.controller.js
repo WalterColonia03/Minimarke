@@ -441,7 +441,10 @@ const registrar = async (req, res) => {
         throw { status: 400, mensaje: MSG_SIN_TURNO };
       }
 
-      if (await PagoFlow?.findOne({ where: { turno_id: turno.id, proveedor_pago: 'MercadoPago', estado: 'Pendiente' }, transaction: t })) {
+      if (await PagoFlow?.findOne({
+        where: { turno_id: turno.id, proveedor_pago: 'MercadoPago', estado: { [Op.in]: ['Pendiente', 'Conflicto'] } },
+        transaction: t,
+      })) {
         throw { status: 409, mensaje: 'Resuelve la orden pendiente de Mercado Pago antes de cobrar otra venta.' };
       }
       let montoTotalCentavos = 0;

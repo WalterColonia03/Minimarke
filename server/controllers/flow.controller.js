@@ -93,11 +93,11 @@ const serializarPagoFlow = (pago) => ({
 const obtenerConfig = async (req, res) => {
   try {
     const info = flowService.obtenerConfigPublicaFlow(opcionesFlowDesdeRequest(req));
-    if (process.env.MP_CHECKOUT_ENABLED !== 'true') return res.status(200).json(info);
-    const turno = await Turno.findOne({ where: { usuario_id: req.usuario.id, estado: 'Abierto' } });
-    const pendiente = turno && await PagoFlow.findOne({
-      where: { turno_id: turno.id, proveedor_pago: 'MercadoPago', estado: { [Op.in]: ['Pendiente', 'Conflicto'] } },
+    const pendiente = await PagoFlow.findOne({
+      where: { usuario_id: req.usuario.id, proveedor_pago: 'MercadoPago', estado: { [Op.in]: ['Pendiente', 'Conflicto'] } },
+      order: [['id', 'DESC']],
     });
+    if (!pendiente && process.env.MP_CHECKOUT_ENABLED !== 'true') return res.status(200).json(info);
     return res.status(200).json({
       habilitado: mercadoPago.configurado(), moneda: 'PEN', proveedor_pago: 'MercadoPago',
       orden_abierta: pendiente ? serializarPagoFlow(pendiente) : null,
@@ -993,6 +993,9 @@ const confirmarPago = async (req, res) => {
       return res.status(403).json({ mensaje: 'No tienes acceso a esta orden de pago Flow' });
     }
 
+    if (pagoPre.proveedor_pago === 'MercadoPago' && pagoPre.estado === 'Pendiente' && !pagoPre.mp_order_id) {
+      await enviarOrdenMercadoPago(pagoPre);
+    }
     const resultado = await confirmarPagoFlowPorToken(token, { req, origen: 'pos' });
     return res.status(resultado.status).json(resultado.body);
   } catch (err) {

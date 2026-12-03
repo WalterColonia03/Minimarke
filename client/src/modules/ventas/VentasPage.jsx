@@ -401,6 +401,7 @@ export default function VentasPage() {
   const nombrePasarela = esMercadoPago ? 'Mercado Pago' : 'Flow Perú';
   const [flowEmailPagador, setFlowEmailPagador] = useState('');
   const [flowOrden, setFlowOrden] = useState(null);
+  const cobroMercadoPagoAbierto = flowOrden?.proveedor_pago === 'MercadoPago';
   const [flowQrDataUrl, setFlowQrDataUrl] = useState('');
   const [verificandoFlow, setVerificandoFlow] = useState(false);
   const [flowMensajeEstado, setFlowMensajeEstado] = useState('');
@@ -709,6 +710,7 @@ export default function VentasPage() {
   }, [carrito, carritoStorageKey, esSoloLectura]);
 
   const agregarAlCarrito = (producto) => {
+    if (cobroMercadoPagoAbierto) return;
     const max = stockVendible(producto);
     if (max <= 0) {
       setError(
@@ -732,6 +734,7 @@ export default function VentasPage() {
   };
 
   const cambiarCantidad = (id, nuevaCantidad) => {
+    if (cobroMercadoPagoAbierto) return;
     const prod = productos.find((p) => p.id === id);
     const itemActual = carrito.find((i) => i.id === id);
     const stockActual = prod ? stockVendible(prod) : stockVendible(itemActual);
@@ -750,6 +753,7 @@ export default function VentasPage() {
   };
 
   const eliminarDelCarrito = (id) => {
+    if (cobroMercadoPagoAbierto) return;
     setCarrito((prev) => prev.filter((item) => item.id !== id));
   };
 
@@ -1181,16 +1185,18 @@ export default function VentasPage() {
         cargarTurno();
         notificarCambioStock();
       } else if (data?.estado === 'Pendiente') {
+        if (data.pago?.proveedor_pago === 'MercadoPago') setFlowOrden(data.pago);
         setFlowMensajeEstado(`Pago aún pendiente en ${nombrePasarela}. Completa el pago en la pasarela y vuelve a verificar.`);
-      } else if (data?.estado === 'Rechazado' || data?.estado === 'Anulado') {
+      } else if (['Rechazado', 'Anulado', 'Reembolsado'].includes(data?.estado)) {
         setFlowOrden(null);
         setFlowQrDataUrl('');
-        setFlowMensajeEstado('');
-        setError(`El pago en Flow fue ${data.estado.toLowerCase()}. No se emitió ninguna venta ni se descontó stock.`);
+        setFlowMensajeEstado(data.estado === 'Reembolsado' ? 'La pasarela confirmó la devolución.' : '');
+        if (data.estado !== 'Reembolsado') setError(`El pago en ${nombrePasarela} fue ${data.estado.toLowerCase()}.`);
       }
     } catch (err) {
       if (err.response?.status === 409 && err.response?.data?.estado === 'Conflicto') {
-        setFlowOrden(null);
+        const pago = err.response.data.pago;
+        setFlowOrden(pago?.proveedor_pago === 'MercadoPago' ? pago : null);
         setFlowQrDataUrl('');
         setError(
           err.response?.data?.mensaje ||
@@ -1487,6 +1493,7 @@ export default function VentasPage() {
                         <button
                           type="button"
                           onClick={() => cambiarCantidad(item.id, item.cantidad - 1)}
+                          disabled={cobroMercadoPagoAbierto}
                           className="rounded-lg p-1 text-gray-500 hover:bg-gray-100"
                         >
                           <Minus className="h-4 w-4" />
@@ -1496,6 +1503,7 @@ export default function VentasPage() {
                           value={item.cantidad}
                           min={1}
                           max={stockVendible(item)}
+                          disabled={cobroMercadoPagoAbierto}
                           onChange={(e) =>
                             cambiarCantidad(item.id, parseInt(e.target.value, 10) || 1)
                           }
@@ -1504,6 +1512,7 @@ export default function VentasPage() {
                         <button
                           type="button"
                           onClick={() => cambiarCantidad(item.id, item.cantidad + 1)}
+                          disabled={cobroMercadoPagoAbierto}
                           className="rounded-lg p-1 text-gray-500 hover:bg-gray-100"
                         >
                           <Plus className="h-4 w-4" />
@@ -1517,6 +1526,7 @@ export default function VentasPage() {
                       <button
                         type="button"
                         onClick={() => eliminarDelCarrito(item.id)}
+                        disabled={cobroMercadoPagoAbierto}
                         className="rounded-lg p-1.5 text-red-500 transition-colors hover:bg-red-50"
                       >
                         <Trash2 className="h-4 w-4" />
@@ -1529,7 +1539,7 @@ export default function VentasPage() {
           </table>
         </div>
 
-        {carrito.length > 0 && (
+        {carrito.length > 0 && !cobroMercadoPagoAbierto && (
           <div className="text-right text-xl font-bold text-gray-800">
             Total: S/ {total.toFixed(2)}
           </div>
@@ -1909,7 +1919,7 @@ export default function VentasPage() {
 
             <select
               value={metodoPago}
-              disabled={flowOrden?.proveedor_pago === 'MercadoPago'}
+              disabled={cobroMercadoPagoAbierto}
               onChange={(e) => {
                 setMetodoPago(e.target.value);
                 setYapeConfirmado(false);
@@ -1987,10 +1997,10 @@ export default function VentasPage() {
                 ) : (
                   <div className="space-y-3 rounded-xl border border-sky-200 bg-sky-50/80 p-4">
                     <div className="flex items-center justify-between text-xs font-semibold text-sky-800">
-                      <span>Orden {esMercadoPago ? 'Mercado Pago' : 'Flow'} #{flowOrden.flow_order || flowOrden.id} · S/ {Number(flowOrden.monto).toFixed(2)}</span>
+                      <span>Orden {esMercadoPago ? 'Mercado Pago' : 'Flow'} #{flowOrden.flow_order || flowOrden.id}</span>
                       <span>S/ {Number(flowOrden.monto || total).toFixed(2)}</span>
                     </div>
-                    {flowQrDataUrl && (
+                    {flowQrDataUrl && flowOrden.estado === 'Pendiente' && (
                       <div className="flex justify-center rounded-lg bg-white p-2">
                         <img src={flowQrDataUrl} alt={`QR de cobro ${nombrePasarela}`} className="h-36 w-36" />
                       </div>
@@ -2000,7 +2010,7 @@ export default function VentasPage() {
                         {flowMensajeEstado}
                       </p>
                     )}
-                    <a
+                    {flowOrden.checkout_url && flowOrden.estado === 'Pendiente' && <a
                       href={flowOrden.checkout_url}
                       target="_blank"
                       rel="noopener noreferrer"
@@ -2008,7 +2018,13 @@ export default function VentasPage() {
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
                       Abrir pasarela {esMercadoPago ? 'Mercado Pago' : 'Flow'}
-                    </a>
+                    </a>}
+                    {!flowOrden.checkout_url && (
+                      <p className="text-xs text-sky-900">La orden está guardada. Pulsa «Verificar pago» para recuperar el enlace.</p>
+                    )}
+                    {flowOrden.estado === 'Conflicto' && (
+                      <p className="text-xs text-sky-900">Este cobro requiere conciliación. Después de que el supervisor lo resuelva, verifica el estado.</p>
+                    )}
                     <button
                       type="button"
                       onClick={() => confirmarOrdenFlow(flowOrden.flow_token)}
@@ -2018,7 +2034,7 @@ export default function VentasPage() {
                       {verificandoFlow ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
                       {verificandoFlow ? `Verificando con ${nombrePasarela}...` : `Verificar pago en ${esMercadoPago ? 'Mercado Pago' : 'Flow'}`}
                     </button>
-                    <button
+                    {flowOrden.estado === 'Pendiente' && <button
                       type="button"
                       onClick={() => {
                         if (esMercadoPago) return cancelarMercadoPago();
@@ -2029,7 +2045,7 @@ export default function VentasPage() {
                       className="w-full rounded-lg border border-gray-200 bg-white py-1.5 text-xs text-gray-600 hover:bg-gray-50"
                     >
                       Cancelar orden actual
-                    </button>
+                    </button>}
                   </div>
                 )}
               </div>
@@ -2208,6 +2224,7 @@ export default function VentasPage() {
             <button
               type="button"
               onClick={resetear}
+              disabled={cobroMercadoPagoAbierto}
               className="mt-2 w-full rounded-lg border border-gray-200 py-2 text-sm text-gray-600 transition-colors hover:bg-gray-50"
             >
               Vaciar carrito
