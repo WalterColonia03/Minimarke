@@ -3,8 +3,8 @@
  *
  * Bloque 4 · Criterios 3 y 4 de Reportes:
  * - Criterio 3: Dinero declarado vs Dinero confirmado (Ventas registradas,
- *   Cobro confirmado, Pendiente de verificar [Yape declarado] y Dinero devuelto),
- *   eliminando por completo cualquier etiqueta "Entró" para Yape pendiente.
+ *   Cobro confirmado, Pendiente de verificar [Yape/Plin declarado] y Dinero devuelto),
+ *   eliminando por completo cualquier etiqueta "Entró" para Yape/Plin pendiente.
  * - Criterio 4: Fidelidad real de exportación PDF y CSV leyendo exclusivamente de
  *   filtroAplicado (nunca de inputs sin aplicar), texto Latin-1 seguro para jsPDF
  *   Helvetica, conciliación nocturna 80 + 50 = 130 y auditoría no bloqueante.
@@ -77,8 +77,8 @@ function extraerTextoPdfLatin1(doc) {
   return { raw, texto: fragmentos.join('\n') };
 }
 
-describe('[Bloque 4][Criterio 3] resumirDineroConfirmado — escenario exacto S/ 25 Yape pendiente vs conciliado', () => {
-  it('con 1 venta Yape pendiente de S/ 25.00: Ventas registradas S/ 25.00 (1), Cobro confirmado S/ 0.00, Pendiente S/ 25.00', () => {
+describe('[Bloque 4][Criterio 3] resumirDineroConfirmado — escenario exacto S/ 25 Yape/Plin pendiente vs conciliado', () => {
+  it('con 1 venta Yape/Plin pendiente de S/ 25.00: Ventas registradas S/ 25.00 (1), Cobro confirmado S/ 0.00, Pendiente S/ 25.00', () => {
     const res = resumirDineroConfirmado({
       total_ventas: 1,
       monto_total: 25,
@@ -122,7 +122,7 @@ describe('[Bloque 4][Criterio 3] resumirDineroConfirmado — escenario exacto S/
     });
   });
 
-  it('tras conciliar esa misma venta Yape de S/ 25.00: Cobro confirmado sube a S/ 25.00 y Pendiente baja a S/ 0.00', () => {
+  it('tras conciliar esa misma venta Yape/Plin de S/ 25.00: Cobro confirmado sube a S/ 25.00 y Pendiente baja a S/ 0.00', () => {
     const res = resumirDineroConfirmado({
       total_ventas: 1,
       monto_total: 25,
@@ -153,7 +153,7 @@ describe('[Bloque 4][Criterio 3] resumirDineroConfirmado — escenario exacto S/
     expect(res.cantidad_pendiente_verificar).toBe(0);
   });
 
-  it('tolera null/undefined sin NaN y suma Efectivo + Yape conciliado sin contar Yape pendiente ni abonos', () => {
+  it('tolera null/undefined sin NaN y suma Efectivo + Yape/Plin conciliado sin contar Yape/Plin pendiente ni abonos', () => {
     const vacio = resumirDineroConfirmado(null);
     expect(vacio.ventas_registradas).toBe(0);
     expect(vacio.cobro_confirmado).toBe(0);
@@ -206,10 +206,10 @@ describe('[Bloque 4][Criterio 3 & 4] construirCsvReportes — S/ 25 antes/despu�
 
     expect(csvPendiente.startsWith('\uFEFF')).toBe(true);
     expect(csvPendiente).toContain('Ventas registradas,1,S/ 25.00');
-    expect(csvPendiente).toContain('Cobro confirmado (Efectivo + Yape conciliado),0,S/ 0.00');
+    expect(csvPendiente).toContain('Cobro confirmado (Efectivo + Yape/Plin conciliado),0,S/ 0.00');
     expect(csvPendiente).toContain('Cobro confirmado: Efectivo,0,S/ 0.00');
-    expect(csvPendiente).toContain('Cobro confirmado: Yape conciliado,0,S/ 0.00');
-    expect(csvPendiente).toContain('Pendiente de verificar (Yape declarado),1,S/ 25.00');
+    expect(csvPendiente).toContain('Cobro confirmado: Yape/Plin conciliado,0,S/ 0.00');
+    expect(csvPendiente).toContain('Pendiente de verificar (Yape/Plin declarado),1,S/ 25.00');
     expect(csvPendiente).not.toMatch(/Entr[óo]/i);
     expect(csvPendiente).not.toContain('S./');
     expect(csvPendiente).not.toContain('S/.');
@@ -232,13 +232,13 @@ describe('[Bloque 4][Criterio 3 & 4] construirCsvReportes — S/ 25 antes/despu�
     });
 
     expect(csvConciliado).toContain('Ventas registradas,1,S/ 25.00');
-    expect(csvConciliado).toContain('Cobro confirmado (Efectivo + Yape conciliado),1,S/ 25.00');
-    expect(csvConciliado).toContain('Cobro confirmado: Yape conciliado,1,S/ 25.00');
-    expect(csvConciliado).toContain('Pendiente de verificar (Yape declarado),0,S/ 0.00');
+    expect(csvConciliado).toContain('Cobro confirmado (Efectivo + Yape/Plin conciliado),1,S/ 25.00');
+    expect(csvConciliado).toContain('Cobro confirmado: Yape/Plin conciliado,1,S/ 25.00');
+    expect(csvConciliado).toContain('Pendiente de verificar (Yape/Plin declarado),0,S/ 0.00');
     expect(csvConciliado).not.toMatch(/Entr[óo]/i);
   });
 
-  it('exporta turno nocturno 80 + 50 = 130 con devoluciones, Yape pendiente y período aplicado exacto 2026-06-15 al 2026-06-16', () => {
+  it('exporta turno nocturno 80 + 50 = 130 con devoluciones, Yape/Plin pendiente y período aplicado exacto 2026-06-15 al 2026-06-16', () => {
     const csv = construirCsvReportes({
       nombreEmpresa: 'Minimarket El Sol SAC',
       filtroAplicado: { desde: '2026-06-15', hasta: '2026-06-16' },
@@ -293,8 +293,8 @@ describe('[Bloque 4][Criterio 3 & 4] construirCsvReportes — S/ 25 antes/despu�
       '#99,Rosa Quispe,Vendedor,Cerrado,2026-06-15T22:30:00-05:00,2026-06-16T01:15:00-05:00,Sí,S/ 130.00,2026-06-15: S/ 80.00 | 2026-06-16: S/ 50.00,S/ 100.00,S/ 80.00,S/ 20.00,S/ 30.00'
     );
     expect(csv).toContain('Dinero devuelto: Devoluciones en efectivo (baja gaveta),1,S/ 15.00');
-    expect(csv).toContain('Dinero devuelto: Extorno digital Yape (conserva gaveta),1,S/ 25.00');
-    expect(csv).toContain('Abonos Yape vigentes (reutilizables),1,S/ 10.00');
+    expect(csv).toContain('Dinero devuelto: Extorno digital Yape/Plin (conserva gaveta),1,S/ 25.00');
+    expect(csv).toContain('Abonos Yape/Plin vigentes (reutilizables),1,S/ 10.00');
   });
 });
 
@@ -396,10 +396,10 @@ describe('[Bloque 4][Criterio 4] generarDocumentoPdfReportes — PDF real jsPDF 
 
     // Bloque financiero (S/ 25 pendiente -> Cobro confirmado S/ 0.00, Pendiente S/ 25.00)
     expect(texto).toContain('Ventas registradas');
-    expect(texto).toContain('Cobro confirmado (Efectivo + Yape conciliado)');
-    expect(texto).toContain('Pendiente de verificar (Yape declarado)');
+    expect(texto).toContain('Cobro confirmado (Efectivo + Yape/Plin conciliado)');
+    expect(texto).toContain('Pendiente de verificar (Yape/Plin declarado)');
     expect(texto).toContain('Dinero devuelto: Efectivo (baja gaveta)');
-    expect(texto).toContain('Dinero devuelto: Extorno digital Yape (conserva gaveta)');
+    expect(texto).toContain('Dinero devuelto: Extorno digital Yape/Plin (conserva gaveta)');
     expect(texto).toContain('S/ 25.00');
     expect(texto).toContain('S/ 0.00');
     expect(texto).not.toMatch(/Entr[óo]/i);
@@ -415,7 +415,7 @@ describe('[Bloque 4][Criterio 4] generarDocumentoPdfReportes — PDF real jsPDF 
     expect(texto).toContain('Confirmado: S/ 100.00');
     expect(texto).toContain('Pend. verificar: S/ 30.00');
     expect(texto).toContain('Efectivo: S/ 15.00');
-    expect(texto).toContain('Extorno Yape: S/ 25.00');
+    expect(texto).toContain('Extorno Yape/Plin: S/ 25.00');
 
     // Margen por Producto (con exclusión sin costo) y Stock Crítico
     expect(texto).toContain('Margen por Producto');
@@ -423,7 +423,7 @@ describe('[Bloque 4][Criterio 4] generarDocumentoPdfReportes — PDF real jsPDF 
     expect(texto).toContain('Stock Crítico (umbral global: 5)');
     expect(texto).toContain('Leche Fresca');
 
-    // Verificación estricta POR FILA VISUAL del PDF S/ 25 pendiente (Yape sin conciliar)
+    // Verificación estricta POR FILA VISUAL del PDF S/ 25 pendiente (Yape/Plin sin conciliar)
     const filasPendiente = extraerFilasTextoPdf(Buffer.from(docPendiente.output('arraybuffer')));
     const resumenFilasPendiente = verificarFilasPdfDinero(filasPendiente, {
       ventasRegistradas: 'S/ 25.00',
@@ -466,8 +466,8 @@ describe('[Bloque 4][Criterio 4] generarDocumentoPdfReportes — PDF real jsPDF 
     });
     const { texto: textoConc } = extraerTextoPdfLatin1(docConciliado);
     expect(textoConc).toContain('Período aplicado: Todo el historial');
-    expect(textoConc).toContain('Cobro confirmado (Efectivo + Yape conciliado)\n1\nS/ 25.00');
-    expect(textoConc).toContain('Pendiente de verificar (Yape declarado)\n0\nS/ 0.00');
+    expect(textoConc).toContain('Cobro confirmado (Efectivo + Yape/Plin conciliado)\n1\nS/ 25.00');
+    expect(textoConc).toContain('Pendiente de verificar (Yape/Plin declarado)\n0\nS/ 0.00');
     expect(textoConc).not.toMatch(/Entr[óo]/i);
     expect(construirEtiquetaPeriodo({ desde: '', hasta: '' }, '2026-06-16')).toContain('Todo el historial');
 
@@ -493,7 +493,7 @@ describe('[Bloque 4][Criterio 4] generarDocumentoPdfReportes — PDF real jsPDF 
 
     // Mutación directa sobre la fila de Pendiente de verificar -> también DEBE FALLAR
     const filasMutadasPendiente = filasConciliado.map((f) =>
-      f.startsWith('Pendiente de verificar') ? 'Pendiente de verificar (Yape declarado) | 1 | S/ 25.00' : f
+      f.startsWith('Pendiente de verificar') ? 'Pendiente de verificar (Yape/Plin declarado) | 1 | S/ 25.00' : f
     );
     expect(() =>
       verificarFilasPdfDinero(filasMutadasPendiente, {
@@ -711,7 +711,7 @@ describe('[Bloque 4] Verificación estática de ReportesPage.jsx (cero "Entró",
     'utf8'
   );
 
-  it('elimina por completo "Entró: Yape pendiente", cualquier etiqueta "Entró" y el .catch(() => {}) silencioso', () => {
+  it('elimina por completo "Entró: Yape/Plin pendiente", cualquier etiqueta "Entró" y el .catch(() => {}) silencioso', () => {
     expect(src).not.toMatch(/Entr[óo]:/i);
     expect(src).not.toMatch(/Qué dinero entr[óo]/i);
     expect(src).not.toMatch(/S\.\//);

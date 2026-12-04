@@ -182,14 +182,14 @@ describe('[Bloque 3][DEC-REP-03] construirCsvReportes — UTF-8 BOM, totales exa
     expect(csv).toContain('Del 10 de Mayo del 2026 al 11 de Mayo del 2026');
     // Resumen transparente: Ventas registradas vs Cobro confirmado vs Pendiente de verificar vs Dinero devuelto
     expect(csv).toContain('Ventas registradas,2,S/ 130.00');
-    expect(csv).toContain('Cobro confirmado (Efectivo + Yape conciliado),2,S/ 100.00');
+    expect(csv).toContain('Cobro confirmado (Efectivo + Yape/Plin conciliado),2,S/ 100.00');
     expect(csv).toContain('Cobro confirmado: Efectivo,1,S/ 80.00');
-    expect(csv).toContain('Cobro confirmado: Yape conciliado,1,S/ 20.00');
-    expect(csv).toContain('Pendiente de verificar (Yape declarado),1,S/ 30.00');
+    expect(csv).toContain('Cobro confirmado: Yape/Plin conciliado,1,S/ 20.00');
+    expect(csv).toContain('Pendiente de verificar (Yape/Plin declarado),1,S/ 30.00');
     expect(csv).not.toContain('Entró:');
     expect(csv).toContain('Dinero devuelto: Devoluciones en efectivo (baja gaveta),1,S/ 15.00');
-    expect(csv).toContain('Dinero devuelto: Extorno digital Yape (conserva gaveta),1,S/ 25.00');
-    expect(csv).toContain('Abonos Yape vigentes (reutilizables),1,S/ 10.00');
+    expect(csv).toContain('Dinero devuelto: Extorno digital Yape/Plin (conserva gaveta),1,S/ 25.00');
+    expect(csv).toContain('Abonos Yape/Plin vigentes (reutilizables),1,S/ 10.00');
     // Conciliación por Turno 80 + 50 = 130 con cruce de medianoche y Cobro confirmado S/ 100.00
     expect(csv).toContain('#42,María Quispe,Vendedor,Cerrado');
     expect(csv).toContain(',Sí,S/ 130.00,2026-05-10: S/ 80.00 | 2026-05-11: S/ 50.00,S/ 100.00,S/ 80.00,S/ 20.00,S/ 30.00');
@@ -326,12 +326,12 @@ describe('[Bloque 3][DEC-QA-01][CHG-11] barcodeService 3 estados y producto.cont
   });
 });
 
-describe('[Bloque 3][DEC-REP-02] reporte.controller.js — Yape conciliado/pendiente, devoluciones y conciliacionTurnos', () => {
+describe('[Bloque 3][DEC-REP-02] reporte.controller.js — Yape/Plin conciliado/pendiente, devoluciones y conciliacionTurnos', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
   });
 
-  it('resumenVentas y ventasPorMetodoPago aceptan desde/hasta y devuelven desglose Yape y devoluciones retrocompatible', async () => {
+  it('resumenVentas y ventasPorMetodoPago aceptan desde/hasta y devuelven desglose Yape/Plin y devoluciones retrocompatible', async () => {
     const spyVenta = vi.spyOn(models.Venta, 'findAll').mockResolvedValueOnce([
       {
         total_ventas: '2',

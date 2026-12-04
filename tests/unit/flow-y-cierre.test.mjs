@@ -246,9 +246,9 @@ describe('[Reportes Flow + Yape] Coexistencia de Cobro confirmado (Flow S/ 40) y
         { metodo_pago: 'Yape', total_ventas: 1, monto_total: 25, yape_conciliado: 0, yape_pendiente: 25, devuelto_efectivo: 0, devuelto_yape_extorno: 0, abono_yape_reutilizable: 0 },
       ],
     });
-    expect(csv).toContain('Cobro confirmado (Efectivo + Flow + Yape conciliado),1,S/ 40.00');
+    expect(csv).toContain('Cobro confirmado (Efectivo + Flow + Yape/Plin conciliado),1,S/ 40.00');
     expect(csv).toContain('Cobro confirmado: Pasarelas digitales,1,S/ 40.00');
-    expect(csv).toContain('Pendiente de verificar (Yape declarado),1,S/ 25.00');
+    expect(csv).toContain('Pendiente de verificar (Yape/Plin declarado),1,S/ 25.00');
 
     const { RealJsPDF, realAutoTable } = cargarJsPdfReal();
     const doc = generarDocumentoPdfReportes({

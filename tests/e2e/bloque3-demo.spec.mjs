@@ -8,7 +8,7 @@
  *    preserva carrito + Reintentar restaura cobro; S/ 700.01 bloqueado sin ID;
  *    S/ 50.00 con identificacion_solicitada (CE + apellidos + nombres) exitoso;
  *    503 en /api/configuracion bloquea emisión con Reintentar y cero "EMPRESA DE PRUEBA".
- *  - E2E-B3-2 (Vendedor + Administrador): Yape "002501" S/ 25 (editar carrito
+ *  - E2E-B3-2 (Vendedor + Administrador): Yape "00002501-A" S/ 25 (editar carrito
  *    obliga reconfirmar, nace Pendiente de verificar); Admin anula con Efectivo
  *    (baja gaveta S/ 25, devuelto), "002502" con Extorno_Yape (conserva gaveta),
  *    "002503" con Reutilizar_Abono vincula venta reemplazo; cambio de nombre en
@@ -311,8 +311,8 @@ test.describe('[BLOQUE-3-E2E] Demostraciones críticas en navegador real + Postg
     await expect(page.getByRole('button', { name: /realizar venta/i })).toBeEnabled();
   });
 
-  // ─── E2E-B3-2: Yape 002501/002502/002503 + 3 devoluciones + snapshot emisor ─
-  test('[E2E-B3-2][DEC-VEN-01][DEC-VEN-03][DEC-DOC-01] Yape 002501/002502/002503 (reconfirmar carrito, 3 devoluciones S/ 25) y snapshot inmutable tras cambiar Configuración', async ({
+  // ─── E2E-B3-2: Yape 00002501-A/002502/002503 + 3 devoluciones + snapshot emisor ─
+  test('[E2E-B3-2][DEC-VEN-01][DEC-VEN-03][DEC-DOC-01] Yape 00002501-A/002502/002503 (reconfirmar carrito, 3 devoluciones S/ 25) y snapshot inmutable tras cambiar Configuración', async ({
     page,
     request,
   }) => {
@@ -350,7 +350,7 @@ test.describe('[BLOQUE-3-E2E] Demostraciones críticas en navegador real + Postg
     expect(openRes.status()).toBe(201);
     const turnoVen = await openRes.json();
 
-    // Vendedor UI: Yape "002501" S/ 25 -> editar carrito invalida confirmación -> reconfirmar -> emitir
+    // Vendedor UI: Yape "00002501-A" S/ 25 -> editar carrito invalida confirmación -> reconfirmar -> emitir
     await uiLogin(page, ACTORS.VEN1);
     await expect(page).toHaveURL(/\/ventas$/);
     await page.getByRole('button', { name: /mostrar lista de productos/i }).click();
@@ -361,7 +361,7 @@ test.describe('[BLOQUE-3-E2E] Demostraciones críticas en navegador real + Postg
     await expect(metodoSelect.locator('option')).toHaveText(['Efectivo', 'Yape / Plin (QR del comercio)']);
     await page.getByLabel('Referencia de la operación').fill('INVÁLIDA');
     await expect(page.getByRole('button', { name: /declarar referencia yape\/plin/i })).toBeDisabled();
-    await page.getByLabel('Referencia de la operación').fill('00002501-A');
+    await page.getByLabel('Referencia de la operación').fill('0000002501-A');
     await page.getByRole('button', { name: /declarar referencia yape\/plin/i }).click();
     await expect(page.getByText(/Referencia Yape\/Plin declarada — pendiente de conciliación/i)).toBeVisible();
     await expect(page.getByRole('button', { name: /realizar venta/i })).toBeEnabled();
@@ -378,7 +378,7 @@ test.describe('[BLOQUE-3-E2E] Demostraciones críticas en navegador real + Postg
     await page.getByRole('button', { name: /realizar venta/i }).click();
     const modalYape = page.locator('div.fixed', { hasText: '¡Venta realizada!' });
     await expect(modalYape).toBeVisible();
-    await expect(modalYape).toContainText('Ref. 00002501-A');
+    await expect(modalYape).toContainText('Ref. 0000002501-A');
     await expect(modalYape).toContainText('Comprobante interno de venta — Sin validez tributaria SUNAT');
     await modalYape.getByRole('button', { name: /nueva venta/i }).click();
 
@@ -402,8 +402,8 @@ test.describe('[BLOQUE-3-E2E] Demostraciones críticas en navegador real + Postg
     await expect(page).toHaveURL(/\/dashboard$/);
     await page.goto('/ventas/historial');
 
-    // (a) Anular "002501" con Efectivo (gaveta baja S/ 25 -> 75.00)
-    const row2501 = page.locator('tbody tr', { hasText: 'Ref. 00002501-A' });
+    // (a) Anular "00002501-A" con Efectivo (gaveta baja S/ 25 -> 75.00)
+    const row2501 = page.locator('tbody tr', { hasText: 'Ref. 0000002501-A' });
     await expect(row2501).toContainText('Pendiente de verificar');
     await row2501.getByRole('button', { name: /anular/i }).click();
     const modalAnular = page.locator('div.fixed', { hasText: 'Gestión del abono Yape/Plin' });
@@ -701,7 +701,7 @@ test.describe('[BLOQUE-3-E2E] Demostraciones críticas en navegador real + Postg
     await expect(concCard).toContainText('Conciliado: S/ 50.00');
     await expect(concCard).toContainText('Pendiente de verificar: S/ 50.00');
     await expect(concCard).toContainText('Efectivo: S/ 25.00');
-    await expect(concCard).toContainText('Extorno Yape: S/ 25.00');
+    await expect(concCard).toContainText('Extorno Yape/Plin: S/ 25.00');
     await concCard.scrollIntoViewIfNeeded();
     await saveScreenshot(page, 'e2e-b3-3c-gerente-reportes-medianoche.png');
 
