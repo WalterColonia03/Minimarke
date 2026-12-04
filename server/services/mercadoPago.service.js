@@ -104,6 +104,7 @@ function interpretarOrden(orden, pago) {
     commerceOrder: orden.external_reference,
     currency: orden.currency,
     amount: orden.total_paid_amount,
+    esperaPago: orden.status === 'action_required' && orden.status_detail === 'waiting_payment',
     permiteReintento: orden.status === 'action_required' && orden.status_detail === 'waiting_retry',
     paymentData: { media: Array.isArray(intentos)
       ? intentos.find(intento => intento?.status === 'processed' && intento.status_detail === 'accredited')?.payment_method?.id

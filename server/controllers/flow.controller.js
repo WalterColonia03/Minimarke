@@ -118,11 +118,20 @@ const obtenerConfig = async (req, res) => {
       where: { usuario_id: req.usuario.id, proveedor_pago: 'MercadoPago', estado: { [Op.in]: ['Pendiente', 'Conflicto'] } },
       order: [['id', 'DESC']],
     });
-    if (!pendiente && process.env.MP_CHECKOUT_ENABLED !== 'true') return res.status(200).json(info);
+    const revision = {};
+    if (req.query.revision === '1' && ['Administrador', 'Gerente', 'SuperAdmin'].includes(req.usuario.rol)) {
+      revision.conflictos = await PagoFlow.findAll({
+        where: { proveedor_pago: 'MercadoPago', estado: 'Conflicto', venta_id: null },
+        attributes: ['id', 'turno_id', 'flow_token', 'monto', 'motivo_conflicto'],
+        order: [['id', 'ASC']],
+      });
+    }
+    if (!pendiente && process.env.MP_CHECKOUT_ENABLED !== 'true') return res.status(200).json({ ...info, ...revision });
     return res.status(200).json({
       habilitado: mercadoPago.configurado(), moneda: 'PEN', proveedor_pago: 'MercadoPago',
       ambiente: process.env.MP_ENVIRONMENT === 'production' ? 'produccion' : 'sandbox',
       orden_abierta: pendiente ? serializarPagoFlow(pendiente) : null,
+      ...revision,
     });
   } catch (err) {
     console.error('Error en obtenerConfig Flow:', err?.message || 'ERROR');
@@ -491,7 +500,9 @@ const confirmarPagoFlowPorToken = async (token, { req = null, origen = 'pos' } =
     };
   }
 
-  if (['Rechazado', 'Anulado', ...reembolsos.estadosReembolso].includes(pagoInicial.estado)) {
+  const revisarAvisoTardio = origen === 'webhook' && pagoInicial.proveedor_pago === 'MercadoPago' &&
+    pagoInicial.estado === 'Anulado' && pagoInicial.mp_order_id;
+  if (!revisarAvisoTardio && ['Rechazado', 'Anulado', ...reembolsos.estadosReembolso].includes(pagoInicial.estado)) {
     return {
       status: 200,
       body: {
@@ -551,6 +562,22 @@ const confirmarPagoFlowPorToken = async (token, { req = null, origen = 'pos' } =
       };
     }
 
+    // La cancelación pudo confirmarse mientras otra petición consultaba al proveedor.
+    if (pago.proveedor_pago === 'MercadoPago' && pago.estado === 'Anulado' &&
+        flowStatus.status === flowService.STATUS_PAGADO && !pago.venta_id) {
+      await pago.update({
+        estado: 'Conflicto',
+        flow_status: flowService.STATUS_PAGADO,
+        flow_medio_pago: flowStatus.paymentData?.media || null,
+        motivo_conflicto: 'Mercado Pago acreditó una orden anulada. Revisa el cobro y solicita el reembolso. No entregues más productos.',
+      }, { transaction: t });
+      return {
+        status: 409,
+        auditoria: { accion: 'flow_pago_conflicto', entidad: 'PagoFlow', registro_id: String(pago.id),
+          usuario_id: pago.usuario_id, detalle: 'motivo=acreditacion_tardia' },
+        body: { estado: 'Conflicto', mensaje: pago.motivo_conflicto, pago: serializarPagoFlow(pago), venta: null },
+      };
+    }
     if (['Rechazado', 'Anulado', ...reembolsos.estadosReembolso].includes(pago.estado)) {
       return {
         status: 200,
@@ -590,6 +617,9 @@ const confirmarPagoFlowPorToken = async (token, { req = null, origen = 'pos' } =
         status: 200,
         body: {
           estado: 'Pendiente',
+          ...(flowStatus.esperaPago && {
+            mensaje: 'Pago pendiente. El código de pago está generado. Espera la acreditación de Mercado Pago antes de entregar los productos.',
+          }),
           ...(flowStatus.permiteReintento && {
             mensaje: 'Mercado Pago rechazó el intento. El cliente puede reintentar en el mismo QR o el vendedor puede cancelar la orden.',
           }),

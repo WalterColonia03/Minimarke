@@ -132,6 +132,33 @@ export default function HistorialVentasPage() {
   const { toast, mostrarExito, mostrarError, cerrar } = useToast();
 
   const [ventas, setVentas] = useState([]);
+  const [conflictos, setConflictos] = useState([]);
+  const [errorRevision, setErrorRevision] = useState('');
+  const [procesando, setProcesando] = useState(false);
+  const revisar = useCallback(async () => {
+    try {
+      const { data } = await api.get('/pagos/flow/config', { params: { revision: 1 } });
+      setConflictos(data.conflictos || []);
+      setErrorRevision('');
+    } catch {
+      setErrorRevision('No se pudieron consultar los cobros pendientes de devolución.');
+    }
+  }, []);
+  useEffect(() => { if (puedeAnular) revisar(); }, [puedeAnular, revisar]);
+  async function devolverCobro(pago) {
+    if (!window.confirm(`¿Devolver S/ ${Number(pago.monto).toFixed(2)} por Mercado Pago para la orden #${pago.id}?`)) return;
+    setProcesando(true);
+    try {
+      const { data } = await api.post(`/pagos/flow/${encodeURIComponent(pago.flow_token)}/reembolsar`);
+      if (data.estado === 'Reembolsado') mostrarExito('Mercado Pago confirmó la devolución.');
+      else mostrarError(data.mensaje || 'La devolución sigue pendiente de confirmación.');
+    } catch (error) {
+      mostrarError(error.response?.data?.mensaje || 'No se pudo confirmar la devolución.');
+    } finally {
+      await revisar();
+      setProcesando(false);
+    }
+  }
   const [pagination, setPagination] = useState({ total: 0, pagina: 1, limite: 25, totalPaginas: 0 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -335,6 +362,15 @@ export default function HistorialVentasPage() {
       </div>
 
       {/* Filtros */}
+      {puedeAnular && (conflictos.length > 0 || errorRevision) && <section aria-label="Cobros en revisión" className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4">
+        <h2 className="font-semibold">Cobros de Mercado Pago en revisión</h2>
+        {errorRevision && <p role="alert">{errorRevision} <button className="underline" onClick={revisar}>Reintentar</button></p>}
+        {conflictos.map(pago => <div key={pago.id} className="rounded-lg bg-white p-3">
+          <strong>Orden #{pago.id} · Turno #{pago.turno_id} · S/ {Number(pago.monto).toFixed(2)}</strong>
+          <p>{pago.motivo_conflicto}</p>
+          <button className="mt-2 rounded-lg bg-indigo-700 px-4 py-3 text-white" disabled={procesando || Boolean(errorRevision)} onClick={() => devolverCobro(pago)}>Solicitar devolución</button>
+        </div>)}
+      </section>}
       <div className="flex flex-wrap items-end gap-3 rounded-xl bg-white p-4 shadow-sm">
         <div>
           <label className="mb-1 block text-xs font-medium text-gray-500">Desde</label>
