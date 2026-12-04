@@ -7,7 +7,7 @@
  *    Vendedor Ingreso -> 201, Egreso -> 403; Administrador Egreso sobre turno_id
  *    de Vendedor con motivo -> 201 (sin motivo o excediendo efectivo -> 400);
  *    segregación estricta: auto-aprobar y auto-cierre-forzado -> 403, otro supervisor -> 200.
- *  - T2 (DEC-VEN-01, DEC-VEN-03): Yape preserva ceros ("002501"), nace yape_verificado=false,
+ *  - T2 (DEC-VEN-01, DEC-VEN-03): Yape preserva ceros ("00002501-A"), nace yape_verificado=false,
  *    Vendedor verificar-yape -> 403, Gerente -> 200 (y 400 sobre Anulada);
  *    3 casos devolución S/ 25: Efectivo, Extorno_Yape y Reutilizar_Abono con venta_reemplazada_id.
  *  - T3 (DEC-VEN-02, DEC-DOC-01): Art. 8.3.10 R.S. 007-99/SUNAT (S/ 700.00 sin ID -> 201,
@@ -250,7 +250,7 @@ describe('[BLOQUE-3] Verificación de integración en PostgreSQL real', () => {
     expect(openRes.status).toBe(201);
     const turnoId = openRes.body.id;
 
-    // Caso (a): Yape "002501" -> nace yape_verificado=false, Vendedor 403, Gerente 200, anular con Efectivo
+    // Caso (a): Yape "00002501-A" -> nace yape_verificado=false, Vendedor 403, Gerente 200, anular con Efectivo
     const v1Res = await request(app)
       .post('/api/ventas')
       .set('Authorization', `Bearer ${ven1.token}`)
@@ -306,13 +306,13 @@ describe('[BLOQUE-3] Verificación de integración en PostgreSQL real', () => {
     expect(resumenTrasA.esperado_efectivo).toBe(75);
     expect(resumenTrasA.esperado_yape).toBe(25);
 
-    // Reutilizar "002501" (devuelto) -> 400
+    // Reutilizar "00002501-A" (devuelto) -> 400
     const reuseA = await request(app)
       .post('/api/ventas')
       .set('Authorization', `Bearer ${ven1.token}`)
       .send({
         metodo_pago: 'Yape',
-        referencia_pago: '002501',
+        referencia_pago: '00002501-A',
         tipo_comprobante: 'Boleta',
         items: [{ producto_id: producto.id, cantidad: 1 }],
       });
