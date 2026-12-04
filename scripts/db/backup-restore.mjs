@@ -370,6 +370,8 @@ const readReconciliationSnapshot = async (connectionString, env) => {
     const { rows } = await client.query(`
       SELECT
         (SELECT COUNT(*)::int FROM usuarios) AS usuarios_count,
+        (SELECT COUNT(*)::int FROM pagos_flow WHERE estado = 'Pendiente') AS pagos_pendientes,
+        (SELECT COALESCE(SUM(monto), 0)::numeric(12,2)::text FROM pagos_flow WHERE estado = 'Pendiente') AS monto_pendiente,
         (SELECT COUNT(*)::int FROM turnos) AS turnos_count,
         (SELECT COUNT(*)::int FROM turnos WHERE estado = 'Abierto') AS turnos_abiertos,
         (SELECT COALESCE(SUM(monto_apertura), 0)::numeric(12,2)::text FROM turnos) AS suma_aperturas,

@@ -249,6 +249,12 @@ const registrar = async (req, res) => {
       return res.status(400).json({ mensaje: 'La venta debe tener al menos un producto' });
     }
 
+    if (req.body.pagos !== undefined || req.body.metodos_pago !== undefined ||
+        (metodo_pago === 'Efectivo' && Number(req.body.monto_yape) > 0) ||
+        (metodo_pago === 'Yape' && Number(req.body.monto_efectivo) > 0)) {
+      return res.status(400).json({ mensaje: 'La caja admite un solo medio por venta. Revisa los abonos antes de cobrar.' });
+    }
+
     if (metodo_pago === 'Flow') {
       return res.status(400).json({
         mensaje: 'Los pagos digitales con Flow Perú deben iniciarse y confirmarse mediante /api/pagos/flow.',
@@ -443,7 +449,7 @@ const registrar = async (req, res) => {
       }
 
       if (await PagoFlow?.findOne({
-        where: { turno_id: turno.id, proveedor_pago: 'MercadoPago', estado: { [Op.in]: ['Pendiente', 'Conflicto'] } },
+        where: { turno_id: turno.id, proveedor_pago: 'MercadoPago', en_espera_desde: null, estado: { [Op.in]: ['Pendiente', 'Conflicto'] } },
         transaction: t,
       })) {
         throw { status: 409, mensaje: 'Resuelve la orden pendiente de Mercado Pago antes de cobrar otra venta.' };
@@ -492,6 +498,26 @@ const registrar = async (req, res) => {
         });
         if (!identificacionBoleta.ok) {
           throw { status: 400, mensaje: identificacionBoleta.error };
+        }
+      }
+
+      let ordenCancelada;
+      if (req.body.orden_mp_cancelada_id !== undefined) {
+        const id = parsearIdPositivo(req.body.orden_mp_cancelada_id);
+        ordenCancelada = id && await PagoFlow.findOne({
+          where: { id, turno_id: turno.id, usuario_id: req.usuario.id, proveedor_pago: 'MercadoPago',
+            estado: 'Anulado', venta_alternativa_id: null },
+          transaction: t, lock: t.LOCK.UPDATE,
+        });
+        const original = ordenCancelada?.payload_venta;
+        if (!original || original.monto_total_centavos !== montoTotalCentavos ||
+            original.tipo_comprobante !== tipoComprobanteFinal ||
+            original.factura_ruc !== (tipoComprobanteFinal === 'Factura' ? rucLimpio : null) ||
+            (original.identificacion_boleta?.cliente_doc || null) !== (identificacionBoleta?.cliente_doc || null) ||
+            original.items.length !== items.length ||
+            !original.items.every(ant => items.some(item =>
+              Number(item.producto_id) === ant.producto_id && Number(item.cantidad) === ant.cantidad))) {
+          throw { status: 409, mensaje: 'El cambio de medio requiere la misma compra y una orden cancelada sin usar.' };
         }
       }
 
@@ -682,6 +708,9 @@ const registrar = async (req, res) => {
         idempotency_key:           idempotencyKey,
       }, { transaction: t });
 
+      if (ordenCancelada) {
+        await ordenCancelada.update({ venta_alternativa_id: nuevaVenta.id }, { transaction: t });
+      }
       const detalles = await DetalleVenta.bulkCreate(
         detallesData.map((d) => ({ ...d, venta_id: nuevaVenta.id })),
         { transaction: t, returning: true }
@@ -761,6 +790,14 @@ const registrar = async (req, res) => {
 
 const listar = async (req, res) => {
   try {
+    if (req.headers['idempotency-key'] !== undefined) {
+      const intento = extraerIdempotencyKey(req);
+      if (!intento.ok) return res.status(400).json({ mensaje: intento.error });
+      const venta = await Venta.findOne({
+        where: { usuario_id: req.usuario.id, idempotency_key: intento.key }, include: INCLUDE_VENTA,
+      });
+      return res.set('Cache-Control', 'no-store').json({ venta: venta ? serializarVenta(venta) : null });
+    }
     const { fecha_inicio, fecha_hasta, metodo_pago, estado, pagina, limite } = req.query;
     const where = {};
 
@@ -924,6 +961,11 @@ const anular = async (req, res) => {
     }
 
     const { motivo, detalles: decisiones, metodo_devolucion } = req.body;
+    const camposLinea = ['id', 'reponer_stock', 'motivo_perdida', 'motivo_perdida_detalle'];
+    if (Object.keys(req.body).some(campo => !['motivo', 'detalles', 'metodo_devolucion'].includes(campo)) ||
+        (Array.isArray(decisiones) && decisiones.some(d => !d || Object.keys(d).some(campo => !camposLinea.includes(campo))))) {
+      return res.status(400).json({ mensaje: 'Solo se admite anulación total. Cada decisión afecta a toda la línea.' });
+    }
     const venta = await Venta.findByPk(ventaId, { include: [{ association: 'detalles' }] });
     if (!venta) return res.status(404).json({ mensaje: 'Venta no encontrada' });
     const esMercadoPago = venta.proveedor_pago === 'MercadoPago';
@@ -989,6 +1031,9 @@ const anular = async (req, res) => {
 
     if (!Array.isArray(decisiones)) {
       return res.status(400).json({ mensaje: 'Debes indicar si cada producto de la venta vuelve a stock' });
+    }
+    if (decisiones.length !== venta.detalles.length) {
+      return res.status(400).json({ mensaje: 'Indica una decisión por cada línea de la venta completa.' });
     }
     const decisionPorDetalle = new Map();
     for (const d of decisiones) {

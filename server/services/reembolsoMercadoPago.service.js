@@ -1,3 +1,4 @@
+const { Op } = require('sequelize');
 const { sequelize, PagoFlow, Turno, Venta } = require('../models');
 const { parsearMontoEstricto } = require('../utils/dinero');
 const mercadoPago = require('./mercadoPago.service');
@@ -46,4 +47,33 @@ async function conciliar(pago, { solicitar = false } = {}) {
   });
 }
 
-module.exports = { conciliar, verificarInicio };
+async function devolverConflicto(pago) {
+  if (pago.estado === 'Reembolsado') return true;
+  if (pago.estado !== 'Conflicto' || pago.venta_id) {
+    throw { status: 409, mensaje: 'Este cobro requiere revisión antes de reembolsar.' };
+  }
+  let orden = await consultar(pago);
+  if (orden.status !== 'refunded') {
+    if (mercadoPago.interpretarOrden(orden, pago).status !== 2) {
+      throw { status: 409, mensaje: 'El pago requiere conciliación antes del reembolso.' };
+    }
+    // Reserva corta. Si el proceso se apaga, se puede consultar de inmediato
+    // y reenviar con la misma referencia al vencer el plazo de la llamada.
+    const [reservada] = await PagoFlow.update({ flow_reembolso_estado: 'por_conciliar' }, {
+      where: { id: pago.id, estado: 'Conflicto', [Op.or]: [
+        { flow_reembolso_estado: null }, { updatedAt: { [Op.lt]: new Date(Date.now() - 30000) } },
+      ] },
+    });
+    if (!reservada) return (await pago.reload()).estado === 'Reembolsado';
+    await mercadoPago.reembolsarOrden(pago.mp_order_id, `refund-${pago.commerce_order}`);
+    orden = await consultar(pago);
+  }
+  if (orden.status !== 'refunded' || orden.status_detail !== 'refunded') return false;
+  await PagoFlow.update({ estado: 'Reembolsado', flow_reembolso_estado: 'refunded' }, {
+    where: { id: pago.id, estado: 'Conflicto' },
+  });
+  await pago.reload();
+  return pago.estado === 'Reembolsado';
+}
+
+module.exports = { conciliar, verificarInicio, devolverConflicto };

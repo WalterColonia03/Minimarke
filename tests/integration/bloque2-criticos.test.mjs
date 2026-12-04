@@ -199,6 +199,7 @@ describe('[BLOQUE-2] Verificación de integración en PostgreSQL real', () => {
         observacion: 'Baja por vencimiento hoyPeru',
       });
     expect(bajaVenc.status).toBe(201);
+    expect((await EntradaMercaderia.findByPk(ingManana.body.id)).cantidad_restante).toBe(0);
     expect((await Producto.findByPk(lacteo.id)).stock).toBe(0);
 
     // 6. Bajas Dañado (con entrada_id vigente) y Error de registro -> 201

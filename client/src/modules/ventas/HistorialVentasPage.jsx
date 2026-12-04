@@ -132,6 +132,7 @@ export default function HistorialVentasPage() {
   const { toast, mostrarExito, mostrarError, cerrar } = useToast();
 
   const [ventas, setVentas] = useState([]);
+  const [esperas, setEsperas] = useState([]);
   const [conflictos, setConflictos] = useState([]);
   const [errorRevision, setErrorRevision] = useState('');
   const [procesando, setProcesando] = useState(false);
@@ -139,12 +140,26 @@ export default function HistorialVentasPage() {
     try {
       const { data } = await api.get('/pagos/flow/config', { params: { revision: 1 } });
       setConflictos(data.conflictos || []);
+      setEsperas(data.ordenes_en_espera || []);
       setErrorRevision('');
     } catch {
       setErrorRevision('No se pudieron consultar los cobros pendientes de devolución.');
     }
   }, []);
-  useEffect(() => { if (puedeAnular) revisar(); }, [puedeAnular, revisar]);
+  useEffect(() => { revisar(); }, [revisar]);
+  async function verificarEspera(pago) {
+    setProcesando(true);
+    try {
+      const { data } = await api.post(`/pagos/flow/${encodeURIComponent(pago.flow_token)}/confirmar`);
+      mostrarExito(`Orden #${pago.id} · ${data.estado}`);
+    } catch (error) {
+      mostrarError(error.response?.data?.mensaje || 'No se pudo consultar la orden. Reintenta antes de entregar.');
+    } finally {
+      await revisar();
+      await cargarVentas();
+      setProcesando(false);
+    }
+  }
   async function devolverCobro(pago) {
     if (!window.confirm(`¿Devolver S/ ${Number(pago.monto).toFixed(2)} por Mercado Pago para la orden #${pago.id}?`)) return;
     setProcesando(true);
@@ -361,14 +376,43 @@ export default function HistorialVentasPage() {
         <h1 className="text-2xl font-bold text-gray-800">Historial de Ventas</h1>
       </div>
 
+      {errorRevision && <p role="alert">{errorRevision} <button className="underline" onClick={revisar}>Reintentar</button></p>}
+      {esperas.length > 0 && (
+        <section aria-label="Órdenes de agente" className="space-y-3 rounded-xl border border-sky-200 bg-sky-50 p-4 text-sm text-sky-950">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-semibold">Órdenes de agente y cambios de medio</h2>
+            <button onClick={revisar} disabled={procesando} className="px-3 py-3 underline">Actualizar órdenes</button>
+          </div>
+          <p>Compara la referencia del cliente. Se muestran las pendientes y las últimas 50 resueltas.</p>
+          <div className="max-h-72 space-y-2 overflow-auto">
+            {esperas.map(pago => (
+              <div key={pago.id} className="rounded-lg bg-white p-3">
+                <strong>Orden #{pago.id} · Turno #{pago.turno_id} · S/ {Number(pago.monto).toFixed(2)} · {pago.estado}</strong>
+                {pago.venta_alternativa_id && <p>Cambio de medio · Venta #{pago.venta_alternativa_id}</p>}
+                {pago.estado === 'Pendiente' && <p>Sin acreditación confirmada. No entregar. {pago.flow_token ? '' : 'Pide al supervisor verificar la orden.'}</p>}
+                {pago.estado === 'Pendiente' && pago.flow_token && (
+                  <button disabled={procesando || Boolean(errorRevision)} onClick={() => verificarEspera(pago)}
+                    className="mt-2 rounded-lg bg-sky-800 px-4 py-3 text-white disabled:opacity-50">Verificar acreditación</button>
+                )}
+                {pago.estado === 'Pagado' && <p>Venta #{pago.venta_id} acreditada. Comprueba con el responsable si ya se entregó.</p>}
+                {pago.estado === 'Conflicto' && <p>Dinero por devolver. No entregar. Solicita la devolución al gerente o administrador.</p>}
+                {pago.estado === 'Reembolsado' && <p>Devolución digital confirmada.</p>}
+                {pago.estado === 'ReembolsoPendiente' && <p>El supervisor debe confirmar la devolución en la venta.</p>}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Filtros */}
-      {puedeAnular && (conflictos.length > 0 || errorRevision) && <section aria-label="Cobros en revisión" className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4">
+      {puedeAnular && conflictos.length > 0 && <section aria-label="Cobros en revisión" className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4">
         <h2 className="font-semibold">Cobros de Mercado Pago en revisión</h2>
-        {errorRevision && <p role="alert">{errorRevision} <button className="underline" onClick={revisar}>Reintentar</button></p>}
+
         {conflictos.map(pago => <div key={pago.id} className="rounded-lg bg-white p-3">
           <strong>Orden #{pago.id} · Turno #{pago.turno_id} · S/ {Number(pago.monto).toFixed(2)}</strong>
           <p>{pago.motivo_conflicto}</p>
-          <button className="mt-2 rounded-lg bg-indigo-700 px-4 py-3 text-white" disabled={procesando || Boolean(errorRevision)} onClick={() => devolverCobro(pago)}>Solicitar devolución</button>
+          {pago.flow_reembolso_estado === 'por_conciliar' && <p>Devolución sin confirmar. Consulta antes de volver a pagar al cliente.</p>}
+          <button className="mt-2 rounded-lg bg-indigo-700 px-4 py-3 text-white" disabled={procesando || Boolean(errorRevision)} onClick={() => devolverCobro(pago)}>{pago.flow_reembolso_estado === 'por_conciliar' ? 'Consultar devolución' : 'Solicitar devolución'}</button>
         </div>)}
       </section>}
       <div className="flex flex-wrap items-end gap-3 rounded-xl bg-white p-4 shadow-sm">
@@ -871,7 +915,7 @@ export default function HistorialVentasPage() {
             </h2>
             <p className="mb-4 text-sm text-gray-500">
               Monto: <strong>S/ {Number(ventaAAnular.monto_total).toFixed(2)}</strong> ({ventaAAnular.metodo_pago}).
-              Se ajustará el turno abierto. Esta acción no se puede deshacer.
+              Se anula la venta completa y se ajusta el turno abierto. Cada decisión afecta a todas las unidades de la línea. Si solo devuelven una parte, cancela este diálogo.
             </p>
 
             {/* Selector explícito de opciones para ventas Flow Perú */}

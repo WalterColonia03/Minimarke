@@ -46,6 +46,8 @@ const PagoFlow = sequelize.define('PagoFlow', {
     allowNull: true,
   },
   proveedor_pago: { type: DataTypes.STRING(20), allowNull: false, defaultValue: 'Flow' },
+  en_espera_desde: DataTypes.DATE,
+  venta_alternativa_id: DataTypes.INTEGER,
   mp_order_id: { type: DataTypes.STRING(64), allowNull: true, unique: true },
   checkout_url: {
     type: DataTypes.STRING(512),

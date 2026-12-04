@@ -36,3 +36,33 @@ it('devuelve S/ 8 una vez y separa leche dañada de agua apta para volver a su l
     .send({ monto_contado_efectivo: 100, monto_contado_yape: 0 }).expect(200);
   expect(Number(cierre.body.monto_esperado_efectivo)).toBe(100);
 });
+
+it('una fracción de dinero o una botella de tres nunca autoriza anular toda la venta', async () => {
+  await prepareCleanDatabase();
+  const app = createTestApp();
+  const admin = await loginAs(app, 'CTA-ADM');
+  const vendedor = await loginAs(app, 'CTA-VEN1');
+  const { producto, entrada } = await createProductWithStock(app, admin.token, { precio: 10, cantidad: 3 });
+  const cobrar = datos => request(app).post('/api/ventas').set('Authorization', 'Bearer ' + vendedor.token)
+    .send({ metodo_pago: 'Efectivo', items: [{ producto_id: producto.id, cantidad: 2 }], ...datos });
+  await request(app).post('/api/caja/abrir').set('Authorization', 'Bearer ' + vendedor.token)
+    .send({ monto_apertura: 100 }).expect(201);
+  await cobrar({ monto_recibido: 12, monto_yape: 8 }).expect(400);
+  const { Producto, EntradaMercaderia, MovimientoCaja, Venta, BajaInventario } = getModels();
+  expect(await Venta.count()).toBe(0);
+  expect(await MovimientoCaja.count({ where: { tipo: 'Venta' } })).toBe(0);
+  expect((await Producto.findByPk(producto.id)).stock).toBe(3);
+  expect((await EntradaMercaderia.findByPk(entrada.id)).cantidad_restante).toBe(3);
+  const { body: venta } = await cobrar({ monto_recibido: 30, items: [{ producto_id: producto.id, cantidad: 3 }] }).expect(201);
+  const decision = { id: venta.detalles[0].id, reponer_stock: false, motivo_perdida: 'Dañado' };
+  for (const datos of [{ monto_devolucion: 10 }, { detalles: [{ ...decision, cantidad: 1 }] }]) {
+    await request(app).patch('/api/ventas/' + venta.id + '/anular').set('Authorization', 'Bearer ' + admin.token)
+      .send({ motivo: 'Solo una botella dañada', detalles: [decision], ...datos }).expect(400);
+  }
+  expect((await Venta.findByPk(venta.id)).estado).toBe('Completada');
+  expect(await MovimientoCaja.sum('monto', { where: { tipo: 'Venta' } })).toBe(30);
+  expect(await MovimientoCaja.count({ where: { tipo: 'Anulacion' } })).toBe(0);
+  expect(await BajaInventario.count()).toBe(0);
+  expect((await Producto.findByPk(producto.id)).stock).toBe(0);
+  expect((await EntradaMercaderia.findByPk(entrada.id)).cantidad_restante).toBe(0);
+});

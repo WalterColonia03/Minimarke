@@ -72,6 +72,8 @@ const serializarPagoFlow = (pago) => ({
   usuario_id: pago.usuario_id,
   turno_id: pago.turno_id,
   venta_id: pago.venta_id || null,
+  en_espera_desde: pago.en_espera_desde,
+  venta_alternativa_id: pago.venta_alternativa_id,
   commerce_order: pago.commerce_order,
   flow_token: pago.flow_token,
   flow_order: pago.flow_order || null,
@@ -115,14 +117,33 @@ const obtenerConfig = async (req, res) => {
   try {
     const info = flowService.obtenerConfigPublicaFlow(opcionesFlowDesdeRequest(req));
     const pendiente = await PagoFlow.findOne({
-      where: { usuario_id: req.usuario.id, proveedor_pago: 'MercadoPago', estado: { [Op.in]: ['Pendiente', 'Conflicto'] } },
+      where: { usuario_id: req.usuario.id, proveedor_pago: 'MercadoPago', en_espera_desde: null, estado: { [Op.in]: ['Pendiente', 'Conflicto'] } },
       order: [['id', 'DESC']],
     });
     const revision = {};
+    if (req.query.revision === '1') {
+      const supervisor = ['Administrador', 'Gerente', 'SuperAdmin'].includes(req.usuario.rol);
+      const comunes = {
+        proveedor_pago: 'MercadoPago',
+        [Op.or]: [{ en_espera_desde: { [Op.ne]: null } }, { venta_alternativa_id: { [Op.ne]: null } }],
+      };
+      const atributos = ['id', 'usuario_id', 'turno_id', 'venta_id', 'venta_alternativa_id', 'estado',
+        'monto', 'flow_token', 'motivo_conflicto', 'en_espera_desde', 'flow_reembolso_estado'];
+      const abiertas = ['Pendiente', 'Conflicto', 'ReembolsoPendiente'];
+      const buscar = (estado, limit) => PagoFlow.findAll({
+        where: { ...comunes, estado }, attributes: atributos, order: [['id', 'DESC']], limit, raw: true,
+      });
+      const activas = await buscar({ [Op.in]: abiertas });
+      const recientes = await buscar({ [Op.notIn]: abiertas }, 50);
+      revision.ordenes_en_espera = [...activas, ...recientes].map(({ flow_token, ...pago }) => ({
+        ...pago,
+        ...(supervisor || pago.usuario_id === req.usuario.id ? { flow_token } : {}),
+      }));
+    }
     if (req.query.revision === '1' && ['Administrador', 'Gerente', 'SuperAdmin'].includes(req.usuario.rol)) {
       revision.conflictos = await PagoFlow.findAll({
         where: { proveedor_pago: 'MercadoPago', estado: 'Conflicto', venta_id: null },
-        attributes: ['id', 'turno_id', 'flow_token', 'monto', 'motivo_conflicto'],
+        attributes: ['id', 'turno_id', 'flow_token', 'monto', 'motivo_conflicto', 'flow_reembolso_estado'],
         order: [['id', 'ASC']],
       });
     }
@@ -400,7 +421,7 @@ const crearOrden = async (req, res) => {
         const turno = await Turno.findByPk(turnoActivo.id, { transaction: t, lock: t.LOCK.UPDATE });
         if (turno?.estado !== 'Abierto') throw { status: 409, mensaje: 'Abre el turno antes de iniciar el cobro.' };
         const anterior = await PagoFlow.findOne({
-          where: { turno_id: turno.id, estado: { [Op.in]: ['Pendiente', 'Conflicto'] } },
+          where: { turno_id: turno.id, en_espera_desde: null, estado: { [Op.in]: ['Pendiente', 'Conflicto'] } },
           transaction: t,
         });
         if (anterior) throw { status: 409, mensaje: 'Resuelve la orden digital abierta antes de generar otra.' };
@@ -618,6 +639,7 @@ const confirmarPagoFlowPorToken = async (token, { req = null, origen = 'pos' } =
         body: {
           estado: 'Pendiente',
           ...(flowStatus.esperaPago && {
+            permite_espera: true,
             mensaje: 'Pago pendiente. El código de pago está generado. Espera la acreditación de Mercado Pago antes de entregar los productos.',
           }),
           ...(flowStatus.permiteReintento && {
@@ -730,7 +752,7 @@ const confirmarPagoFlowPorToken = async (token, { req = null, origen = 'pos' } =
       if (!turno) {
         throw {
           status: 409,
-          mensaje: 'El turno de caja ya fue cerrado mientras el cliente pagaba en Flow. Requiere reembolso al cliente.',
+          mensaje: 'El turno de origen ya cerró. Devuelve el pago digital al cliente.',
         };
       }
 
@@ -1117,23 +1139,10 @@ const reembolsarConflicto = async (req, res) => {
 
     const pago = await PagoFlow.findOne({ where: { flow_token: token } });
     if (pago?.proveedor_pago === 'MercadoPago') {
-      if (pago.estado === 'Reembolsado') return res.status(200).json({ estado: pago.estado, pago: serializarPagoFlow(pago) });
-      if (pago.estado !== 'Conflicto' || pago.venta_id) {
-        return res.status(409).json({ mensaje: 'Este cobro requiere revisión antes de reembolsar.' });
+      const confirmado = await reembolsosMercadoPago.devolverConflicto(pago);
+      if (!confirmado) {
+        return res.status(202).json({ estado: 'Conflicto', mensaje: 'El reembolso sigue pendiente de confirmación.' });
       }
-      let orden = await mercadoPago.obtenerOrden(pago.mp_order_id);
-      if (orden.status !== 'refunded') {
-        const estado = mercadoPago.interpretarOrden(orden, pago);
-        if (estado.status !== 2) return res.status(409).json({ mensaje: 'El pago requiere conciliación antes del reembolso.' });
-        await mercadoPago.reembolsarOrden(pago.mp_order_id, `refund-${pago.commerce_order}`);
-        orden = await mercadoPago.obtenerOrden(pago.mp_order_id);
-      }
-      if (orden.id !== pago.mp_order_id || orden.external_reference !== pago.commerce_order ||
-          orden.status !== 'refunded' || orden.status_detail !== 'refunded' ||
-          orden.currency !== 'PEN' || aCentavos(orden.total_amount) !== aCentavos(pago.monto)) {
-        return res.status(202).json({ estado: 'Conflicto', mensaje: 'El reembolso de Mercado Pago sigue pendiente de confirmación.' });
-      }
-      await pago.update({ estado: 'Reembolsado', flow_reembolso_estado: 'refunded' });
       return res.status(200).json({ estado: pago.estado, pago: serializarPagoFlow(pago) });
     }
     const reserva = await reembolsos.reservar({ flow_token: token }, 'Conflicto');
@@ -1171,6 +1180,33 @@ const reembolsarConflicto = async (req, res) => {
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
   }
 };
+
+async function dejarEnEspera(req, res) {
+  try {
+    const pago = await PagoFlow.findOne({
+      where: { flow_token: req.params.token, usuario_id: req.usuario.id, proveedor_pago: 'MercadoPago' },
+    });
+    if (!pago) return res.status(404).json({ mensaje: 'Orden no encontrada.' });
+    if (pago.en_espera_desde) return res.json(serializarPagoFlow(pago));
+    if (pago.estado !== 'Pendiente' || !pago.mp_order_id) {
+      return res.status(409).json({ mensaje: 'Verifica el estado de la orden antes de continuar.' });
+    }
+    const orden = await mercadoPago.obtenerOrden(pago.mp_order_id);
+    if (!mercadoPago.interpretarOrden(orden, pago).esperaPago) {
+      return res.status(409).json({ mensaje: 'Verifica primero el pago. Solo se puede apartar un código pendiente.' });
+    }
+    const [cantidad] = await PagoFlow.update({ en_espera_desde: new Date() }, {
+      where: { id: pago.id, estado: 'Pendiente', en_espera_desde: null },
+    });
+    await pago.reload();
+    if (!cantidad && !pago.en_espera_desde) {
+      return res.status(409).json({ mensaje: 'La orden cambió. Verifica el resultado antes de continuar.' });
+    }
+    return res.json(serializarPagoFlow(pago));
+  } catch (err) {
+    return res.status(err.status || 500).json({ mensaje: err.mensaje || 'No se pudo dejar la orden en espera.' });
+  }
+}
 
 async function cancelarMercadoPago(req, res) {
   try {
@@ -1231,6 +1267,7 @@ const callbackReembolso = async (req, res) => {
 };
 
 module.exports = {
+  dejarEnEspera,
   cancelarMercadoPago,
   notificarMercadoPago,
   obtenerConfig,

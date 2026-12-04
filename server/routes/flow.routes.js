@@ -14,6 +14,7 @@ router.post('/mercadopago/notificacion', flowController.notificarMercadoPago);
 // Endpoints autenticados de POS / administración
 router.use(verificarToken);
 
+router.post('/mercadopago/:token/espera', verificarRol('Vendedor', 'Administrador'), flowController.dejarEnEspera);
 router.post('/mercadopago/:token/cancelar', verificarRol('Vendedor', 'Administrador'), flowController.cancelarMercadoPago);
 
 router.get(

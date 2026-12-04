@@ -406,6 +406,10 @@ export default function VentasPage() {
   const flowQrDataUrl = qrGenerado && qrGenerado.enlace === flowOrden?.checkout_url ? qrGenerado.imagen : '';
   const [verificandoFlow, setVerificandoFlow] = useState(false);
   const [flowMensajeEstado, setFlowMensajeEstado] = useState('');
+  const [permiteEspera, setPermiteEspera] = useState(false);
+  const [avisoEspera, setAvisoEspera] = useState('');
+  const cambioKey = 'pos_cambio_mp_' + usuario?.id;
+  const [ordenCancelada, setOrdenCancelada] = useState(() => localStorage.getItem(cambioKey));
   const [avisoFlowInvalidado, setAvisoFlowInvalidado] = useState(false);
   const verificandoFlowRef = useRef(false);
 
@@ -674,6 +678,31 @@ export default function VentasPage() {
 
   // Caché del carrito en localStorage
   const carritoStorageKey = usuario ? `pos_carrito_${usuario.id}` : null;
+  const cobroKey = 'pos_cobro_' + usuario?.id;
+  const [consultaPendiente, setConsultaPendiente] = useState(() => Boolean(localStorage.getItem(cobroKey)));
+  const [consultando, setConsultando] = useState(false);
+  const recuperarCobro = async () => {
+    const clave = localStorage.getItem(cobroKey);
+    if (!clave || consultando) return;
+    setConsultando(true);
+    try {
+      const { data } = await api.get('/ventas', { headers: { 'Idempotency-Key': clave } });
+      if (data.venta) {
+        resetear();
+        setVentaExitosa(data.venta);
+        setModalComprobante(true);
+        cargarProductos();
+        cargarTurno();
+      } else {
+        setError('Sin venta confirmada. Reintenta la misma compra con los datos originales. Se conservará su referencia.');
+      }
+      setConsultaPendiente(false);
+    } catch {
+      setError('No se pudo recuperar el cobro. Consulta otra vez antes de recibir dinero.');
+    } finally {
+      setConsultando(false);
+    }
+  };
   const carritoRestaurado = useRef(false);
   const carritoReconciliado = useRef(false);
 
@@ -812,7 +841,7 @@ export default function VentasPage() {
   const turnoConfirmadoAbierto = !esSoloLectura && estadoTurno === 'abierto';
 
   const puedeVender =
-    turnoConfirmadoAbierto &&
+    turnoConfirmadoAbierto && !consultaPendiente &&
     !configBloqueada &&
     !configCargando &&
     carrito.length > 0 &&
@@ -826,6 +855,10 @@ export default function VentasPage() {
     cancelarConsultaRuc();
     idempotencyKeyRef.current = null;
     setCarrito([]);
+    localStorage.removeItem(cobroKey);
+    localStorage.removeItem(cambioKey);
+    setOrdenCancelada(null);
+    setPermiteEspera(false);
     if (carritoStorageKey) localStorage.removeItem(carritoStorageKey);
     setMontoRecibido('');
     setYapeConfirmado(false);
@@ -982,7 +1015,7 @@ export default function VentasPage() {
   };
 
   const realizarVenta = async () => {
-    if (enviandoVentaRef.current) return;
+    if (enviandoVentaRef.current || consultaPendiente) return;
     enviandoVentaRef.current = true;
 
     try {
@@ -1057,7 +1090,8 @@ export default function VentasPage() {
         if (!idempotencyKeyRef.current) {
           idempotencyKeyRef.current = generarIdempotencyKey();
         }
-        const idempotencyKey = idempotencyKeyRef.current;
+        const idempotencyKey = localStorage.getItem(cobroKey) || idempotencyKeyRef.current;
+        localStorage.setItem(cobroKey, idempotencyKey);
 
         const docLimpio = clienteDoc.trim();
         const apellidosLimpios = clienteApellidos.trim();
@@ -1066,6 +1100,7 @@ export default function VentasPage() {
 
         const body = {
           metodo_pago: metodoPago,
+          ...(ordenCancelada ? { orden_mp_cancelada_id: Number(ordenCancelada) } : {}),
           monto_recibido: metodoPago === 'Efectivo' ? desdeCentavos(recibidoCentavos) : null,
           referencia_pago: metodoPago === 'Yape' ? (nroAutorizacion || null) : null,
           items: carrito.map((item) => ({
@@ -1094,7 +1129,7 @@ export default function VentasPage() {
         const { data } = await api.post('/ventas', body, {
           headers: { 'Idempotency-Key': idempotencyKey },
         });
-        idempotencyKeyRef.current = null;
+        resetear();
         setVentaExitosa(data);
         setModalComprobante(true);
         generarYDescargarComprobante(data);
@@ -1102,9 +1137,11 @@ export default function VentasPage() {
         cargarTurno();
         notificarCambioStock();
       } catch (err) {
-        if (!err.response) {
-          setError('Sin respuesta del servidor. Verifique si la venta fue registrada antes de reintentar.');
+        if (!err.response || err.response.status >= 500) {
+          setConsultaPendiente(true);
+          setError('Sin respuesta del servidor. Consulta el cobro antes de reintentar.');
         } else {
+          localStorage.removeItem(cobroKey);
           setError(err.response?.data?.mensaje || err.response?.data?.message || 'Error al realizar venta');
         }
       } finally {
@@ -1175,10 +1212,9 @@ export default function VentasPage() {
     if (!silencioso) setVerificandoFlow(true);
     try {
       const { data } = await api.post(`/pagos/flow/${encodeURIComponent(tokenFlow)}/confirmar`);
+      setPermiteEspera(Boolean(data?.permite_espera));
       if (data?.estado === 'Pagado' && data?.venta) {
-        setFlowOrden(null);
-        setQrGenerado(null);
-        setFlowMensajeEstado('');
+        resetear();
         setVentaExitosa(data.venta);
         setModalComprobante(true);
         generarYDescargarComprobante(data.venta);
@@ -1264,6 +1300,7 @@ export default function VentasPage() {
           { headers: { 'Idempotency-Key': idempotencyKeyRef.current } }
         );
         idempotencyKeyRef.current = null;
+        setPermiteEspera(false);
         setFlowOrden(data);
         setFlowMensajeEstado(`Orden creada en ${nombrePasarela}. Escanea el QR o abre el enlace para completar el pago.`);
       } catch (err) {
@@ -1286,6 +1323,25 @@ export default function VentasPage() {
     return () => { vigente = false; };
   }, [flowOrden?.checkout_url]);
 
+  const dejarEnEspera = async () => {
+    if (verificandoFlowRef.current) return;
+    verificandoFlowRef.current = true;
+    setVerificandoFlow(true);
+    try {
+      // Tras un corte, la cesta anterior solo debe poder recuperarse como orden.
+      localStorage.removeItem(carritoStorageKey);
+      const { data } = await api.post(`/pagos/flow/mercadopago/${encodeURIComponent(flowOrden.flow_token)}/espera`);
+      resetear();
+      setMetodoPago('Efectivo');
+      setAvisoEspera(`Orden #${data.id} · S/ ${Number(data.monto).toFixed(2)} · Consulta su estado en Historial Ventas antes de entregar.`);
+    } catch (err) {
+      setError(err.response?.data?.mensaje || 'Verifica en Historial Ventas si la orden quedó en espera antes de continuar.');
+    } finally {
+      verificandoFlowRef.current = false;
+      setVerificandoFlow(false);
+    }
+  };
+
   const cancelarMercadoPago = async () => {
     if (verificandoFlowRef.current) return;
     verificandoFlowRef.current = true;
@@ -1295,7 +1351,11 @@ export default function VentasPage() {
       if (data.estado === 'Anulado') {
         setFlowOrden(null);
         setQrGenerado(null);
-        setFlowMensajeEstado('Orden cancelada por Mercado Pago.');
+        localStorage.setItem(cambioKey, String(flowOrden.id));
+        setOrdenCancelada(String(flowOrden.id));
+        setMetodoPago('Efectivo');
+        setPermiteEspera(false);
+        setFlowMensajeEstado('');
       } else {
         setError('Mercado Pago aún no confirma la cancelación. Verifica el estado.');
       }
@@ -1370,6 +1430,21 @@ export default function VentasPage() {
         <div className="flex items-center justify-between">
           <h1 className="text-2xl font-bold text-gray-800">Punto de Venta</h1>
         </div>
+
+        {consultaPendiente && (
+          <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+            Hay un cobro sin respuesta. Consulta el resultado antes de volver a cobrar.
+            <button className="ml-3 rounded-lg bg-amber-900 px-4 py-3 text-white" disabled={consultando} onClick={recuperarCobro}>
+              {consultando ? 'Consultando…' : 'Recuperar cobro'}
+            </button>
+          </div>
+        )}
+        {avisoEspera && <p role="status" className="rounded-xl bg-sky-50 p-3 text-sm text-sky-950">
+          {avisoEspera} <Link className="underline" to="/ventas/historial">Ver órdenes</Link>
+        </p>}
+        {ordenCancelada && <p role="status" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
+          Cambio de medio de la orden #{ordenCancelada} cancelada. Cobra la misma compra o vacía el carrito para otro cliente.
+        </p>}
 
         {/* DEC-CFG-01: Bloqueo de emisión si falla la carga de configuración */}
         {configBloqueada && (
@@ -1920,7 +1995,7 @@ export default function VentasPage() {
 
             <select
               value={metodoPago}
-              disabled={cobroMercadoPagoAbierto}
+              disabled={cobroMercadoPagoAbierto || consultaPendiente}
               onChange={(e) => {
                 setMetodoPago(e.target.value);
                 setYapeConfirmado(false);
@@ -1936,7 +2011,7 @@ export default function VentasPage() {
               className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
             >
               <option value="Efectivo">Efectivo</option>
-              <option value="Flow">{esMercadoPago ? 'Mercado Pago (Tarjeta / Yape)' : 'Flow Perú (Tarjeta / Yape / PagoEfectivo)'}</option>
+              <option value="Flow" disabled={Boolean(ordenCancelada)}>{esMercadoPago ? 'Mercado Pago (Tarjeta / Yape)' : 'Flow Perú (Tarjeta / Yape / PagoEfectivo)'}</option>
               <option value="Yape">Yape / IziPay POS (referencia manual)</option>
             </select>
 
@@ -2007,7 +2082,7 @@ export default function VentasPage() {
                       </div>
                     )}
                     {esMercadoPago && flowQrDataUrl && flowOrden.estado === 'Pendiente' && (
-                      <p className="text-xs text-sky-900">Escanea con la cámara del celular. Elige cómo pagar en Mercado Pago.</p>
+                      <p className="text-xs text-sky-900">Este QR abre Checkout Pro en el navegador. Elige el medio de pago allí.</p>
                     )}
                     {flowMensajeEstado && (
                       <p className="rounded-lg bg-white px-3 py-2 text-xs text-sky-900">
@@ -2038,7 +2113,17 @@ export default function VentasPage() {
                       {verificandoFlow ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
                       {verificandoFlow ? `Verificando con ${nombrePasarela}...` : `Verificar pago en ${esMercadoPago ? 'Mercado Pago' : 'Flow'}`}
                     </button>
+                    {esMercadoPago && permiteEspera && flowOrden.estado === 'Pendiente' && (
+                      <div className="space-y-2 text-sm text-sky-950">
+                        <p>Entrega al cliente la referencia #{flowOrden.id}. El código no reserva stock. Si paga después del cierre o se agota el producto, el supervisor debe devolver el dinero.</p>
+                        <button type="button" disabled={verificandoFlow} onClick={dejarEnEspera}
+                          className="w-full rounded-lg bg-indigo-700 px-3 py-3 font-semibold text-white disabled:opacity-50">
+                          Dejar en espera y atender a otro cliente
+                        </button>
+                      </div>
+                    )}
                     {flowOrden.estado === 'Pendiente' && <button
+                      disabled={verificandoFlow}
                       type="button"
                       onClick={() => {
                         if (esMercadoPago) return cancelarMercadoPago();
@@ -2048,7 +2133,7 @@ export default function VentasPage() {
                       }}
                       className="w-full rounded-lg border border-gray-200 bg-white py-1.5 text-xs text-gray-600 hover:bg-gray-50"
                     >
-                      Cancelar orden actual
+                      {esMercadoPago ? 'Cancelar para cambiar de medio' : 'Cancelar orden actual'}
                     </button>}
                   </div>
                 )}
@@ -2228,7 +2313,7 @@ export default function VentasPage() {
             <button
               type="button"
               onClick={resetear}
-              disabled={cobroMercadoPagoAbierto}
+              disabled={cobroMercadoPagoAbierto || consultaPendiente || loading}
               className="mt-2 w-full rounded-lg border border-gray-200 py-2 text-sm text-gray-600 transition-colors hover:bg-gray-50"
             >
               Vaciar carrito
