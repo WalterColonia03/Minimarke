@@ -358,10 +358,12 @@ test.describe('[BLOQUE-3-E2E] Demostraciones críticas en navegador real + Postg
 
     const metodoSelect = page.locator('select').filter({ has: page.locator('option[value="Yape"]') });
     await metodoSelect.selectOption('Yape');
-    await page.getByRole('button', { name: /ya generé el cobro en izipay/i }).click();
-    await page.getByPlaceholder('Ej. 004125').fill('002501');
-    await page.getByRole('button', { name: /declarar referencia yape\/izipay/i }).click();
-    await expect(page.getByText(/Referencia Yape\/IziPay declarada — pendiente de conciliación/i)).toBeVisible();
+    await expect(metodoSelect.locator('option')).toHaveText(['Efectivo', 'Yape / Plin (QR del comercio)']);
+    await page.getByLabel('Referencia de la operación').fill('INVÁLIDA');
+    await expect(page.getByRole('button', { name: /declarar referencia yape\/plin/i })).toBeDisabled();
+    await page.getByLabel('Referencia de la operación').fill('00002501-A');
+    await page.getByRole('button', { name: /declarar referencia yape\/plin/i }).click();
+    await expect(page.getByText(/Referencia Yape\/Plin declarada — pendiente de conciliación/i)).toBeVisible();
     await expect(page.getByRole('button', { name: /realizar venta/i })).toBeEnabled();
 
     // Editar carrito (qty 1 -> 2 = S/ 50.00) obliga a reconfirmar
@@ -372,11 +374,11 @@ test.describe('[BLOQUE-3-E2E] Demostraciones críticas en navegador real + Postg
 
     // Volver qty a 1 (S/ 25.00), reconfirmar y cobrar
     await qtyInput.fill('1');
-    await page.getByRole('button', { name: /declarar referencia yape\/izipay/i }).click();
+    await page.getByRole('button', { name: /declarar referencia yape\/plin/i }).click();
     await page.getByRole('button', { name: /realizar venta/i }).click();
     const modalYape = page.locator('div.fixed', { hasText: '¡Venta realizada!' });
     await expect(modalYape).toBeVisible();
-    await expect(modalYape).toContainText('Ref. 002501');
+    await expect(modalYape).toContainText('Ref. 00002501-A');
     await expect(modalYape).toContainText('Comprobante interno de venta — Sin validez tributaria SUNAT');
     await modalYape.getByRole('button', { name: /nueva venta/i }).click();
 
@@ -401,10 +403,10 @@ test.describe('[BLOQUE-3-E2E] Demostraciones críticas en navegador real + Postg
     await page.goto('/ventas/historial');
 
     // (a) Anular "002501" con Efectivo (gaveta baja S/ 25 -> 75.00)
-    const row2501 = page.locator('tbody tr', { hasText: 'Ref. 002501' });
+    const row2501 = page.locator('tbody tr', { hasText: 'Ref. 00002501-A' });
     await expect(row2501).toContainText('Pendiente de verificar');
     await row2501.getByRole('button', { name: /anular/i }).click();
-    const modalAnular = page.locator('div.fixed', { hasText: 'Gestión del abono Yape/IziPay' });
+    const modalAnular = page.locator('div.fixed', { hasText: 'Gestión del abono Yape/Plin' });
     await modalAnular.locator('input[type="radio"][value="Efectivo"]').check();
     await modalAnular.locator('textarea').fill('Devolución en efectivo E2E');
     await modalAnular.getByRole('button', { name: /confirmar anulación/i }).click();

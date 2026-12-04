@@ -301,11 +301,13 @@ const registrar = async (req, res) => {
       return res.status(400).json({ mensaje: 'Una Boleta no acepta RUC de cliente; selecciona Factura o envía DNI/CE/Pasaporte' });
     }
 
-    // DEC-VEN-01: conservar ceros a la izquierda (string de exactamente 6 dígitos).
-    const refPagoLimpia = typeof referencia_pago === 'string' ? referencia_pago.trim() : '';
-    if (metodo_pago === 'Yape' && !/^\d{6}$/.test(refPagoLimpia)) {
-      return res.status(400).json({ mensaje: 'El N° de autorización es obligatorio y debe tener 6 dígitos numéricos' });
+    // Conserva la referencia como texto, incluidos los ceros iniciales.
+    const refPagoOriginal = typeof referencia_pago === 'string' ? referencia_pago.trim() : '';
+    if (metodo_pago === 'Yape' && !/^[A-Z0-9][A-Z0-9-]{0,31}$/i.test(refPagoOriginal)) {
+      return res.status(400).json({ mensaje: 'Ingresa la referencia del abono con hasta 32 letras, números y guiones.' });
     }
+
+    const refPagoLimpia = refPagoOriginal.toUpperCase();
 
     // ─── Turno de caja obligatorio ─────────────────────────────────────────
     const turnoActivo = await Turno.findOne({

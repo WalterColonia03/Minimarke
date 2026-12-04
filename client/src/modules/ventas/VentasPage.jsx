@@ -27,6 +27,8 @@ function parsearMontoRecibidoCentavos(valor) {
   return Math.min(centavos, MONTO_RECIBIDO_MAX_CENTAVOS);
 }
 
+const referenciaPagoValida = (valor) => /^[A-Z0-9][A-Z0-9-]{0,31}$/i.test(valor.trim());
+
 function generarIdempotencyKey() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -113,7 +115,9 @@ function ModalComprobante({ venta, empresa, pdfError, onCerrar, onDescargarPDF }
                 ? 'bg-purple-100 text-purple-700'
                 : 'bg-green-100 text-green-700'
           }`}>
-            {venta.metodo_pago === 'Flow' ? (venta.proveedor_pago === 'MercadoPago' ? 'Mercado Pago' : 'Flow Perú') : venta.metodo_pago}
+            {venta.metodo_pago === 'Flow'
+              ? (venta.proveedor_pago === 'MercadoPago' ? 'Mercado Pago' : 'Flow Perú')
+              : venta.metodo_pago === 'Yape' ? 'Yape/Plin' : venta.metodo_pago}
           </span>
         </div>
 
@@ -145,13 +149,13 @@ function ModalComprobante({ venta, empresa, pdfError, onCerrar, onDescargarPDF }
           venta.yape_verificado ? (
             <p className="mt-2 text-center text-xs text-emerald-600">
               <CheckCircle className="mr-1 inline h-3 w-3" />
-              Yape conciliado — S/ {Number(venta?.monto_total || 0).toFixed(2)}
-              {venta?.referencia_pago && ` — N° de autorización: ${venta.referencia_pago}`}
+              Yape/Plin conciliado — S/ {Number(venta?.monto_total || 0).toFixed(2)}
+              {venta?.referencia_pago && ` — Referencia: ${venta.referencia_pago}`}
             </p>
           ) : (
             <p className="mt-2 rounded-lg bg-amber-50 px-3 py-1.5 text-center text-xs text-amber-800">
               <Clock className="mr-1 inline h-3 w-3" />
-              Referencia Yape/IziPay declarada — pendiente de conciliación
+              Referencia Yape/Plin declarada — pendiente de conciliación
               {venta?.referencia_pago && ` (Ref. ${venta.referencia_pago})`}
             </p>
           )
@@ -391,17 +395,17 @@ export default function VentasPage() {
   const [yapeConfirmado, setYapeConfirmado] = useState(false);
   const [avisoYapeInvalidado, setAvisoYapeInvalidado] = useState(false);
 
-  // Cobro Yape/Plin vía IziPay (POS físico, declaración de referencia)
-  const [pasoYape, setPasoYape] = useState('inicio'); // inicio|mostrando
-  const [nroAutorizacion, setNroAutorizacion] = useState('');
+  // Abono recibido por QR del comercio, registrado para conciliación.
+  const [referenciaAbono, setReferenciaAbono] = useState('');
 
   // Pasarela digital Flow Perú (web.flow.cl/es-pe/)
-  const [flowConfig, setFlowConfig] = useState({ habilitado: true, moneda: 'PEN', ambiente: 'sandbox' });
+  const [flowConfig, setFlowConfig] = useState({ habilitado: false, moneda: 'PEN', ambiente: 'sandbox' });
   const esMercadoPago = flowConfig.proveedor_pago === 'MercadoPago';
   const nombrePasarela = esMercadoPago ? 'Mercado Pago' : 'Flow Perú';
   const [flowEmailPagador, setFlowEmailPagador] = useState('');
   const [flowOrden, setFlowOrden] = useState(null);
   const cobroMercadoPagoAbierto = flowOrden?.proveedor_pago === 'MercadoPago';
+  const mostrarPasarela = flowConfig.habilitado || Boolean(flowOrden);
   const [qrGenerado, setQrGenerado] = useState(null);
   const flowQrDataUrl = qrGenerado && qrGenerado.enlace === flowOrden?.checkout_url ? qrGenerado.imagen : '';
   const [verificandoFlow, setVerificandoFlow] = useState(false);
@@ -531,9 +535,7 @@ export default function VentasPage() {
       if (yapeConfirmado) {
         setYapeConfirmado(false);
         setAvisoYapeInvalidado(true);
-        setPasoYape(carrito.length > 0 ? 'mostrando' : 'inicio');
       } else if (carrito.length === 0) {
-        setPasoYape('inicio');
         setAvisoYapeInvalidado(false);
       }
       if (flowOrden && flowOrden.proveedor_pago !== 'MercadoPago') {
@@ -559,7 +561,7 @@ export default function VentasPage() {
     clienteApellidos,
     clienteNombres,
     clienteRuc,
-    nroAutorizacion,
+    referenciaAbono,
   ]);
 
   useEffect(() => () => {
@@ -847,7 +849,7 @@ export default function VentasPage() {
     carrito.length > 0 &&
     (metodoPago !== 'Efectivo' || (tieneMontoRecibido && recibidoCentavos >= totalCentavos)) &&
     !vueltoInsuficiente &&
-    (metodoPago !== 'Yape' || (yapeConfirmado && /^\d{6}$/.test(nroAutorizacion))) &&
+    (metodoPago !== 'Yape' || (yapeConfirmado && referenciaPagoValida(referenciaAbono))) &&
     datosClienteValidos();
 
   const resetear = () => {
@@ -884,8 +886,7 @@ export default function VentasPage() {
     setRucNoEncontrado('');
     setError('');
     setPdfError('');
-    setPasoYape('inicio');
-    setNroAutorizacion('');
+    setReferenciaAbono('');
     setFlowEmailPagador('');
     setFlowOrden(null);
     setQrGenerado(null);
@@ -1102,7 +1103,7 @@ export default function VentasPage() {
           metodo_pago: metodoPago,
           ...(ordenCancelada ? { orden_mp_cancelada_id: Number(ordenCancelada) } : {}),
           monto_recibido: metodoPago === 'Efectivo' ? desdeCentavos(recibidoCentavos) : null,
-          referencia_pago: metodoPago === 'Yape' ? (nroAutorizacion || null) : null,
+          referencia_pago: metodoPago === 'Yape' ? (referenciaAbono || null) : null,
           items: carrito.map((item) => ({
             producto_id: item.id,
             cantidad: item.cantidad,
@@ -1249,7 +1250,7 @@ export default function VentasPage() {
   }, [cargarProductos, cargarTurno, notificarCambioStock, nombrePasarela]);
 
   const crearOrdenFlow = async () => {
-    if (enviandoVentaRef.current) return;
+    if (enviandoVentaRef.current || !flowConfig.habilitado) return;
     enviandoVentaRef.current = true;
     try {
       setError('');
@@ -2000,8 +2001,7 @@ export default function VentasPage() {
                 setMetodoPago(e.target.value);
                 setYapeConfirmado(false);
                 setAvisoYapeInvalidado(false);
-                setPasoYape('inicio');
-                setNroAutorizacion('');
+                setReferenciaAbono('');
                 setFlowOrden(null);
                 setQrGenerado(null);
                 setFlowMensajeEstado('');
@@ -2011,8 +2011,8 @@ export default function VentasPage() {
               className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
             >
               <option value="Efectivo">Efectivo</option>
-              <option value="Flow" disabled={Boolean(ordenCancelada)}>{esMercadoPago ? 'Mercado Pago (Tarjeta / Yape)' : 'Flow Perú (Tarjeta / Yape / PagoEfectivo)'}</option>
-              <option value="Yape">Yape / IziPay POS (referencia manual)</option>
+              <option value="Yape">Yape / Plin (QR del comercio)</option>
+              {mostrarPasarela && <option value="Flow" disabled={Boolean(ordenCancelada)}>{nombrePasarela} (checkout)</option>}
             </select>
 
             {metodoPago === 'Flow' && (
@@ -2145,7 +2145,7 @@ export default function VentasPage() {
                 {avisoYapeInvalidado && !yapeConfirmado && (
                   <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
                     <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    <span>El carrito cambió: vuelve a confirmar el monto S/ {total.toFixed(2)} y el N° de autorización en IziPay.</span>
+                    <span>El carrito cambió: vuelve a confirmar el monto S/ {total.toFixed(2)} y la referencia del abono.</span>
                   </div>
                 )}
                 {yapeConfirmado ? (
@@ -2153,74 +2153,47 @@ export default function VentasPage() {
                     <Clock className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
                     <div>
                       <p className="text-xs font-semibold">
-                        Referencia Yape/IziPay declarada — pendiente de conciliación
+                        Referencia Yape/Plin declarada — pendiente de conciliación
                       </p>
                       <p className="mt-0.5 text-xs text-amber-800">
                         Monto: S/ {total.toFixed(2)}
-                        {nroAutorizacion && ` · Ref. ${nroAutorizacion}`}
+                        {referenciaAbono && ` · Ref. ${referenciaAbono}`}
                       </p>
                       <button
                         type="button"
-                        onClick={() => { setYapeConfirmado(false); setPasoYape('mostrando'); }}
+                        onClick={() => setYapeConfirmado(false)}
                         className="mt-1 text-xs font-medium text-indigo-600 underline hover:text-indigo-700"
                       >
                         Editar referencia
                       </button>
                     </div>
                   </div>
-                ) : pasoYape === 'inicio' ? (
-                  <div className="space-y-3 rounded-xl border-2 border-dashed border-violet-200 bg-violet-50 p-4">
-                    <div className="flex items-center gap-2 text-violet-700">
-                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-violet-600 text-[11px] font-bold text-white">1</span>
-                      <span className="text-sm font-semibold">Generar cobro en IziPay</span>
-                    </div>
-                    <p className="text-sm text-gray-600">
-                      Abre la app <strong>IziPay</strong> en el POS, ingresa el monto exacto y genera el QR de cobro.
-                    </p>
-                    <div className="rounded-lg bg-white px-4 py-3 text-center">
-                      <p className="text-xs text-gray-500">Monto a ingresar en IziPay</p>
-                      <p className="text-2xl font-bold text-violet-700">S/ {total.toFixed(2)}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setPasoYape('mostrando')}
-                      className="flex w-full items-center justify-center gap-2 rounded-lg bg-violet-600 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-violet-700"
-                    >
-                      <QrCode className="h-4 w-4" />
-                      Ya generé el cobro en IziPay
-                    </button>
-                  </div>
                 ) : (
-                  <div className="space-y-3 rounded-xl border-2 border-dashed border-violet-200 bg-violet-50 p-4">
-                    <div className="flex items-center gap-2 text-violet-700">
-                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-violet-600 text-[11px] font-bold text-white">2</span>
-                      <span className="text-sm font-semibold">Registrar referencia declarada</span>
-                    </div>
-                    <p className="text-sm text-gray-600">
-                      Muestra la pantalla de IziPay al cliente para que pague <strong>S/ {total.toFixed(2)}</strong>. La operación quedará pendiente de conciliación por un supervisor.
+                  <div className="space-y-3 rounded-xl border border-violet-200 bg-violet-50 p-4">
+                    <p className="text-sm text-violet-950">
+                      Muestra el QR del comercio al cliente por <strong>S/ {total.toFixed(2)}</strong>. Revisa que el abono aparezca en los movimientos de la cuenta receptora antes de entregar.
                     </p>
                     <div>
-                      <label className="mb-1 block text-xs text-gray-500">
-                        N° de autorización (6 dígitos) <span className="text-red-500">*</span>
+                      <label htmlFor="referencia-billetera" className="mb-1 block text-xs font-medium text-gray-700">
+                        Referencia de la operación
                       </label>
                       <input
+                        id="referencia-billetera"
                         type="text"
-                        inputMode="numeric"
-                        value={nroAutorizacion}
-                        onChange={(e) => setNroAutorizacion(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        autoComplete="off"
+                        value={referenciaAbono}
+                        onChange={(e) => setReferenciaAbono(e.target.value)}
                         placeholder="Ej. 004125"
-                        maxLength={6}
+                        maxLength={32}
+                        aria-describedby="indicacion-billetera"
                         className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-violet-400"
                       />
-                      {nroAutorizacion.length > 0 && nroAutorizacion.length < 6 && (
-                        <p className="mt-1 text-xs text-red-500">El N° de autorización debe tener 6 dígitos</p>
+                      <p id="indicacion-billetera" className="mt-1 text-xs text-gray-700">
+                        Usa la referencia del abono. Acepta hasta 32 letras, números y guiones. Conserva los ceros iniciales.
+                      </p>
+                      {referenciaAbono && !referenciaPagoValida(referenciaAbono) && (
+                        <p role="alert" className="mt-1 text-xs text-red-700">Revisa el formato de la referencia.</p>
                       )}
-                      <div className="mt-2 flex items-start gap-1.5 rounded-lg bg-amber-50 px-2.5 py-2 text-xs text-amber-700">
-                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                        <span>
-                          Conserva exactamente los 6 dígitos (incluidos ceros iniciales) que muestra IziPay. Un supervisor conciliará este abono en Historial de Ventas.
-                        </span>
-                      </div>
                     </div>
                     <button
                       type="button"
@@ -2228,19 +2201,11 @@ export default function VentasPage() {
                         setYapeConfirmado(true);
                         setAvisoYapeInvalidado(false);
                       }}
-                      disabled={!/^\d{6}$/.test(nroAutorizacion)}
-                      className="flex w-full items-center justify-center gap-2 rounded-lg bg-violet-600 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-50"
+                      disabled={!referenciaPagoValida(referenciaAbono) || carrito.length === 0}
+                      className="flex w-full items-center justify-center gap-2 rounded-lg bg-violet-700 px-3 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <CheckCircle className="h-4 w-4" />
-                      Declarar referencia Yape/IziPay
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPasoYape('inicio')}
-                      className="flex w-full items-center justify-center gap-2 rounded-lg border border-gray-300 py-2 text-sm text-gray-600 transition-colors hover:bg-gray-50"
-                    >
-                      <X className="h-4 w-4" />
-                      Volver
+                      Declarar referencia Yape/Plin
                     </button>
                   </div>
                 )}

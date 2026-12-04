@@ -369,7 +369,7 @@ export default function CajaPage() {
               <p className="mt-1 text-2xl font-bold text-green-600">{fmt(totales.efectivo)}</p>
             </div>
             <div className="rounded-xl bg-white p-4 shadow-sm border border-gray-100">
-              <p className="text-xs text-gray-500 font-medium uppercase">Total Yape/IziPay (turno)</p>
+              <p className="text-xs text-gray-500 font-medium uppercase">Total Yape/Plin (turno)</p>
               <p className="mt-1 text-2xl font-bold text-purple-600">{fmt(totales.yape)}</p>
             </div>
             {totales.flow !== undefined && (
@@ -553,7 +553,7 @@ export default function CajaPage() {
       {modalCerrar && (
         <Modal titulo="Cerrar turno" onClose={() => setModalCerrar(false)}>
           <div className="mb-4 rounded-lg bg-yellow-50 p-3 text-sm text-yellow-800">
-            Cuenta el efectivo físico de la gaveta y verifica el total Yape/IziPay según comprobantes del turno antes de continuar.
+            Cuenta el efectivo físico de la gaveta y verifica el total Yape/Plin según comprobantes del turno antes de continuar.
           </div>
           <form onSubmit={handleCerrar} className="space-y-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -568,7 +568,7 @@ export default function CajaPage() {
               </div>
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">
-                  Total Yape/IziPay según comprobantes del turno (S/)
+                  Total Yape/Plin según comprobantes del turno (S/)
                 </label>
                 <input
                   {...propsMonto(contadoYape, setContadoYape)}
@@ -629,7 +629,7 @@ function ResumenCierre({ turno }) {
       </thead>
       <tbody className="divide-y divide-gray-50">
         {fila('Efectivo', turno.monto_esperado_efectivo, turno.monto_contado_efectivo, turno.diferencia_efectivo)}
-        {fila('Yape/IziPay', turno.monto_esperado_yape, turno.monto_contado_yape, turno.diferencia_yape)}
+        {fila('Yape/Plin', turno.monto_esperado_yape, turno.monto_contado_yape, turno.diferencia_yape)}
       </tbody>
     </table>
   );

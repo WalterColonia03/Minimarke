@@ -66,7 +66,7 @@ function ModalCerrarForzado({ turno, onClose, onCerrado }) {
           <div className="mb-4 flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>
-              El cajero no cerró este turno. Cuenta el efectivo físico de esa caja y verifica el total Yape/IziPay
+              El cajero no cerró este turno. Cuenta el efectivo físico de esa caja y verifica el total Yape/Plin
               según comprobantes del turno antes de continuar — este cierre queda registrado con tu usuario y el motivo.
             </span>
           </div>
@@ -84,7 +84,7 @@ function ModalCerrarForzado({ turno, onClose, onCerrado }) {
               </div>
               <div>
                 <label className="mb-1 block text-sm font-medium text-gray-700">
-                  Total Yape/IziPay según comprobantes (S/)
+                  Total Yape/Plin según comprobantes (S/)
                 </label>
                 <input
                   {...propsMonto(contadoYape, setContadoYape)}

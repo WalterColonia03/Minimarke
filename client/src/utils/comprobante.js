@@ -262,7 +262,7 @@ export function construirHtmlComprobante({ venta, empresa, igvRate, qrDataUrl = 
     venta.metodo_pago === 'Flow'
       ? `${venta.proveedor_pago === 'MercadoPago' ? 'Mercado Pago' : 'Flow Perú'}${venta.flow_order ? ` (Orden #${venta.flow_order})` : ''}`
       : venta.metodo_pago === 'Yape'
-        ? `Yape/IziPay${venta.referencia_pago ? ` (Ref. ${venta.referencia_pago})` : ''}`
+        ? `Yape/Plin${venta.referencia_pago ? ` (Ref. ${venta.referencia_pago})` : ''}`
         : 'Efectivo';
 
   const bannerAnuladaHtml = esAnulada

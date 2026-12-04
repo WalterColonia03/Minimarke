@@ -3,10 +3,10 @@
  *
  * Pruebas E2E Playwright contra frontend compilado (`client/dist`), Express `/api`
  * y PostgreSQL 18 real demostrando los Criterios 1–4 del Bloque 4:
- *  - E2E-B4-1 (Criterio 3 — Dinero declarado vs confirmado): 1 venta Yape S/ 25
+ *  - E2E-B4-1 (Criterio 3 — Dinero declarado vs confirmado): 1 venta Yape/Plin S/ 25
  *    pendiente -> Pantalla, CSV y texto real extraído del binario PDF muestran
  *    Ventas registradas S/ 25.00, Cobro confirmado S/ 0.00, Pendiente S/ 25.00
- *    (cero "Entró: Yape pendiente"); tras conciliar en /ventas/historial ->
+ *    (cero "Entró: Yape/Plin pendiente"); tras conciliar en /ventas/historial ->
  *    Cobro confirmado S/ 25.00, Pendiente S/ 0.00 (1 venta) en Pantalla, CSV y PDF.
  *  - E2E-B4-2 (Criterio 4 — Fidelidad PDF/CSV + filtro sin aplicar): turno nocturno
  *    medianoche 80 (D1) + 50 (D2) = 130 + devoluciones S/ 25 Efectivo / S/ 25 Extorno;
@@ -242,8 +242,8 @@ test.describe('[BLOQUE-4-E2E] Auditoría DEC-LOG-01, Dinero confirmado y Fidelid
     await resetTestDatabase({ env: process.env });
   });
 
-  // ─── E2E-B4-1: Criterio 3 — S/ 25 Yape pendiente -> conciliado (UI + CSV + PDF real)
-  test('[E2E-B4-1][Criterio-3] S/ 25 Yape pendiente -> conciliado: Ventas registradas, Cobro confirmado y Pendiente coherentes en Pantalla, CSV y PDF real', async ({
+  // ─── E2E-B4-1: Criterio 3 — S/ 25 Yape/Plin pendiente -> conciliado (UI + CSV + PDF real)
+  test('[E2E-B4-1][Criterio-3] S/ 25 Yape/Plin pendiente -> conciliado: Ventas registradas, Cobro confirmado y Pendiente coherentes en Pantalla, CSV y PDF real', async ({
     page,
     request,
   }) => {
@@ -268,7 +268,7 @@ test.describe('[BLOQUE-4-E2E] Auditoría DEC-LOG-01, Dinero confirmado y Fidelid
 
     const { prod } = await createProductWithStock(request, adm.token, {
       categoriaNombre: 'CatYape B4',
-      nombre: 'Combo Yape 25 B4',
+      nombre: 'Combo Yape/Plin 25 B4',
       precio: 25.0,
       cantidad: 10,
     });
@@ -290,7 +290,7 @@ test.describe('[BLOQUE-4-E2E] Auditoría DEC-LOG-01, Dinero confirmado y Fidelid
     });
     expect(vRes.status()).toBe(201);
 
-    // 1. Gerente abre /reportes con la venta Yape S/ 25 PENDIENTE
+    // 1. Gerente abre /reportes con la venta Yape/Plin S/ 25 PENDIENTE
     await uiLogin(page, ACTORS.GER);
     await expect(page).toHaveURL(/\/dashboard$/);
     await page.goto('/reportes');
@@ -303,7 +303,7 @@ test.describe('[BLOQUE-4-E2E] Auditoría DEC-LOG-01, Dinero confirmado y Fidelid
     await expect(cardVentas).toContainText('1 venta');
     await expect(cardConfirmado).toContainText('S/ 0.00');
     await expect(cardPendiente).toContainText('S/ 25.00');
-    await expect(page.locator('body')).not.toContainText('Entró: Yape pendiente');
+    await expect(page.locator('body')).not.toContainText('Entró: Yape/Plin pendiente');
     await expect(page.locator('body')).not.toContainText('Qué dinero entró');
     await saveScreenshot(page, 'e2e-b4-1a-reportes-yape-25-pendiente.png');
 
@@ -312,8 +312,8 @@ test.describe('[BLOQUE-4-E2E] Auditoría DEC-LOG-01, Dinero confirmado y Fidelid
     await page.getByRole('button', { name: /exportar csv/i }).click();
     const csv1 = fs.readFileSync(await (await csvDl1Promise).path(), 'utf8');
     expect(csv1).toContain('Ventas registradas,1,S/ 25.00');
-    expect(csv1).toContain('Cobro confirmado (Efectivo + Yape conciliado),0,S/ 0.00');
-    expect(csv1).toContain('Pendiente de verificar (Yape declarado),1,S/ 25.00');
+    expect(csv1).toContain('Cobro confirmado (Efectivo + Yape/Plin conciliado),0,S/ 0.00');
+    expect(csv1).toContain('Pendiente de verificar (Yape/Plin declarado),1,S/ 25.00');
     expect(csv1).not.toContain('Entró:');
 
     // Verificar PDF BINARIO REAL descargado (pendiente) — validación estricta POR FILA VISUAL + swap-proof
@@ -345,7 +345,7 @@ test.describe('[BLOQUE-4-E2E] Auditoría DEC-LOG-01, Dinero confirmado y Fidelid
       })
     ).toThrow();
 
-    // 2. Gerente concilia la venta Yape en /ventas/historial
+    // 2. Gerente concilia la venta Yape/Plin en /ventas/historial
     await page.goto('/ventas/historial');
     const rowYape = page.locator('tbody tr', { hasText: 'Ref. 004251' });
     await expect(rowYape).toContainText('Pendiente de verificar');
@@ -365,8 +365,8 @@ test.describe('[BLOQUE-4-E2E] Auditoría DEC-LOG-01, Dinero confirmado y Fidelid
     await page.getByRole('button', { name: /exportar csv/i }).click();
     const csv2 = fs.readFileSync(await (await csvDl2Promise).path(), 'utf8');
     expect(csv2).toContain('Ventas registradas,1,S/ 25.00');
-    expect(csv2).toContain('Cobro confirmado (Efectivo + Yape conciliado),1,S/ 25.00');
-    expect(csv2).toContain('Pendiente de verificar (Yape declarado),0,S/ 0.00');
+    expect(csv2).toContain('Cobro confirmado (Efectivo + Yape/Plin conciliado),1,S/ 25.00');
+    expect(csv2).toContain('Pendiente de verificar (Yape/Plin declarado),0,S/ 0.00');
 
     // Verificar PDF BINARIO REAL descargado (conciliado) — validación estricta POR FILA VISUAL + swap-proof
     const pdfDl2Promise = page.waitForEvent('download');
@@ -447,7 +447,7 @@ test.describe('[BLOQUE-4-E2E] Auditoría DEC-LOG-01, Dinero confirmado y Fidelid
       })
     ).json();
 
-    // D1: Efectivo 30 + Yape conciliado 50 = 80
+    // D1: Efectivo 30 + Yape/Plin conciliado 50 = 80
     const vD1Cash = await (
       await request.post('/api/ventas', {
         headers: { Authorization: `Bearer ${ven.token}` },
@@ -464,7 +464,7 @@ test.describe('[BLOQUE-4-E2E] Auditoría DEC-LOG-01, Dinero confirmado y Fidelid
       headers: { Authorization: `Bearer ${ger.token}` },
     });
 
-    // D2: Yape pendiente 50 (total 80 + 50 = 130) + 2 devoluciones 25 Efectivo / 25 Extorno_Yape
+    // D2: Yape/Plin pendiente 50 (total 80 + 50 = 130) + 2 devoluciones 25 Efectivo / 25 Extorno_Yape
     const vD2Yape = await (
       await request.post('/api/ventas', {
         headers: { Authorization: `Bearer ${ven.token}` },

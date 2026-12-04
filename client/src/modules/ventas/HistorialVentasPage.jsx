@@ -49,8 +49,8 @@ const OPCIONES_DEVOLUCION_YAPE = [
   },
   {
     value: 'Extorno_Yape',
-    label: 'Extorno digital Yape/IziPay (conserva gaveta)',
-    descripcion: 'Se revierte digitalmente en Yape/IziPay sin sacar efectivo de la gaveta. El abono queda devuelto y no puede reutilizarse.',
+    label: 'Extorno digital Yape/Plin (conserva gaveta)',
+    descripcion: 'Se revierte digitalmente en Yape/Plin sin sacar efectivo de la gaveta. El abono queda devuelto y no puede reutilizarse.',
   },
   {
     value: 'Reutilizar_Abono',
@@ -484,7 +484,7 @@ export default function HistorialVentasPage() {
             <option value="">Todos</option>
             <option value="Efectivo">Efectivo</option>
             <option value="Flow">Pasarela digital</option>
-            <option value="Yape">Yape</option>
+            <option value="Yape">Yape/Plin</option>
           </select>
         </div>
         <button
@@ -846,7 +846,7 @@ export default function HistorialVentasPage() {
                     )}
                     {detalleVenta.referencia_pago && (
                       <div className="col-span-2">
-                        <span className="text-xs text-gray-500">N° de autorización IziPay</span>
+                        <span className="text-xs text-gray-500">Referencia de la operación</span>
                         <p className="font-mono font-medium">{detalleVenta.referencia_pago}</p>
                       </div>
                     )}
@@ -995,7 +995,7 @@ export default function HistorialVentasPage() {
             {ventaAAnular.metodo_pago === 'Yape' && (
               <div className="mb-4 space-y-2">
                 <label className="block text-xs font-semibold uppercase tracking-wide text-gray-600">
-                  Gestión del abono Yape/IziPay <span className="text-red-500">*</span>
+                  Gestión del abono Yape/Plin <span className="text-red-500">*</span>
                 </label>
                 {OPCIONES_DEVOLUCION_YAPE.map((op) => (
                   <label

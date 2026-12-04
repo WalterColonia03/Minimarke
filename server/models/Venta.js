@@ -130,13 +130,12 @@ const Venta = sequelize.define('Venta', {
     type: DataTypes.DATE,
     allowNull: true,
   },
-  // N° de autorización del pago Yape/Plin en IziPay: siempre 6 dígitos
-  // numéricos (validado en el controller), null para ventas en Efectivo.
+  // Referencia declarada del abono por Yape/Plin, nula para ventas en Efectivo.
   // Unicidad parcial en PostgreSQL: solo una venta en estado 'Completada'
   // puede tener la misma referencia (permite reutilizar un abono vigente tras
   // anular una venta con metodo_devolucion = 'Reutilizar_Abono' — DEC-VEN-03).
   referencia_pago: {
-    type: DataTypes.STRING(6),
+    type: DataTypes.STRING(32),
     allowNull: true,
   },
   proveedor_pago: { type: DataTypes.STRING(20), allowNull: true },

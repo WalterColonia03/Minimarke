@@ -289,7 +289,7 @@ describe('[Bloque 3][DEC-VEN-03][DEC-CAJ-02] calcularResumenTurno — Anulación
     const movimientos = [
       { tipo: 'Apertura', metodo_pago: 'Efectivo', monto: '100.00' },
       { tipo: 'Venta', metodo_pago: 'Yape', monto: '25.00' },
-      // Extorno digital Yape/IziPay:
+      // Extorno digital Yape/Plin:
       { tipo: 'Anulacion', metodo_pago: 'Yape', monto: '25.00' },
     ];
 
