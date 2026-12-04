@@ -24,6 +24,8 @@ export default function ConsultaVerifik({ tipo, numero, bloqueado, aplicarDatos 
   useEffect(() => {
     if (numeroLeido.current !== numero || bloqueado) setMensaje('');
     numeroLeido.current = null;
+    setFecha('');
+    if (foto.current) foto.current.value = '';
     setCargando(false);
     return () => {
       solicitud.current?.abort();

@@ -104,6 +104,10 @@ test('consulta CE devuelve solo datos necesarios y la caída conserva la boleta 
   respuestaCe = 503;
   await page.getByRole('button', { name: 'Enviar consulta' }).click();
   await expect(page.getByText(/Verifik no está disponible/i)).toBeVisible();
+  await page.getByPlaceholder('Ej. 001234567').fill('000123457');
+  await expect(page.getByLabel('Fecha de nacimiento para la consulta')).toHaveValue('');
+  await expect(page.getByRole('button', { name: 'Enviar consulta' })).toBeDisabled();
+  await page.getByPlaceholder('Ej. 001234567').fill(datos.numero);
   await page.getByPlaceholder('Nombres del adquirente').fill('Eva Manual');
   await page.getByPlaceholder('Apellidos del adquirente').fill('Ejemplo Manual');
   await verificarVenta(page, 'CE', datos.numero);
