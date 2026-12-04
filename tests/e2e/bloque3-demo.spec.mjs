@@ -20,8 +20,8 @@
  *    Yape conciliado vs pendiente, devoluciones y exportación CSV real.
  *  - E2E-B3-4 (Administrador + SuperAdmin): Admin /usuarios solo lectura (0 mutación);
  *    SuperAdmin desactiva/reactiva ("desactivado"/"reactivado", cero "desactivardo"),
- *    cambia rol de Vendedor activo provocando 401 + re-login inmediato; modal
- *    "Cambiar mi contraseña" actualiza clave y permite re-ingresar.
+ *    cambia rol de Vendedor activo provocando 401 + re-login inmediato; el layout
+ *    no muestra "Cambiar mi contraseña" y /login enlaza a /reset-password.
  */
 
 import fs from 'node:fs';
@@ -136,7 +136,7 @@ const createProductWithStock = async (request, token, opts) => {
     data: {
       producto_id: prod.id,
       cantidad,
-      costo_unitario: Number((precio * 0.6).toFixed(2)),
+      costo_unitario: Number((Math.round(precio * 6) / 10).toFixed(2)),
       ...(fechaVencimiento ? { fecha_vencimiento: fechaVencimiento } : {}),
       ...(codigoLote ? { codigo_lote: codigoLote } : {}),
     },
@@ -187,8 +187,8 @@ test.describe('[BLOQUE-3-E2E] Demostraciones críticas en navegador real + Postg
     });
     await createProductWithStock(request, adm.token, {
       categoriaNombre: 'CatCent B3',
-      nombre: 'Bolsa B3 0.01',
-      precio: 0.01,
+      nombre: 'Bolsa B3 0.10',
+      precio: 0.1,
       cantidad: 10,
     });
     await createProductWithStock(request, adm.token, {
@@ -205,10 +205,12 @@ test.describe('[BLOQUE-3-E2E] Demostraciones críticas en navegador real + Postg
     await expect(page.getByText('No tienes un turno abierto')).toBeVisible();
     await expect(page.getByText(/mínimo S\/ 100\.00/i)).toBeVisible();
 
-    // 99.99 rechazado
+    // 99.77 bloqueado en 99.7 y rechazado; 99.90 rechazado por mínimo
     await page.getByRole('button', { name: /abrir turno/i }).click();
     const modalAbrir = page.locator('div.fixed', { hasText: 'Monto inicial en caja (S/)' });
-    await modalAbrir.locator('input').fill('99.99');
+    await modalAbrir.locator('input').fill('99.77');
+    await expect(modalAbrir.locator('input')).toHaveValue('99.7');
+    await modalAbrir.locator('input').fill('99.90');
     await modalAbrir.getByRole('button', { name: /abrir turno/i }).click();
     await expect(page.getByText(/El monto mínimo de apertura es S\/ 100\.00/i)).toBeVisible();
 
@@ -252,13 +254,13 @@ test.describe('[BLOQUE-3-E2E] Demostraciones críticas en navegador real + Postg
     await page.getByRole('button', { name: /reintentar verificación/i }).click();
     await expect(page.getByRole('button', { name: /reintentar verificación/i })).toHaveCount(0);
 
-    // S/ 700.01 bloqueado sin identificación (Art. 8.3.10)
+    // S/ 700.10 bloqueado sin identificación (Art. 8.3.10)
     await page.getByRole('button', { name: /vaciar carrito/i }).click();
     await page.getByRole('button', { name: /mostrar lista de productos/i }).click();
     await page.getByText('Canasta B3 700').first().click();
-    await page.getByText('Bolsa B3 0.01').first().click();
-    await expect(page.getByText('Total: S/ 700.01')).toBeVisible();
-    await page.getByPlaceholder('Monto recibido').fill('700.01');
+    await page.getByText('Bolsa B3 0.10').first().click();
+    await expect(page.getByText('Total: S/ 700.10')).toBeVisible();
+    await page.getByPlaceholder('Monto recibido').fill('700.10');
     await expect(page.getByText(/Importe mayor a/i)).toBeVisible();
     await expect(page.getByRole('button', { name: /realizar venta/i })).toBeDisabled();
     await saveScreenshot(page, 'e2e-b3-1b-pos-art8-700-bloqueado.png');
@@ -732,8 +734,8 @@ test.describe('[BLOQUE-3-E2E] Demostraciones críticas en navegador real + Postg
     expect(csvContent).toContain('Sí');
   });
 
-  // ─── E2E-B3-4: Admin /usuarios solo lectura + SuperAdmin toggle/rol 401 + Cambiar mi contraseña
-  test('[E2E-B3-4][DEC-USU-01][DEC-AUT-01] Admin /usuarios solo lectura, SuperAdmin desactivado/reactivado y cambio de rol con 401 inmediato + Cambiar mi contraseña', async ({
+  // ─── E2E-B3-4: Admin /usuarios solo lectura + SuperAdmin toggle/rol 401 + sin botón Cambiar mi contraseña
+  test('[E2E-B3-4][DEC-USU-01][DEC-AUT-01] Admin /usuarios solo lectura, SuperAdmin desactivado/reactivado y cambio de rol con 401 inmediato + recuperación desde /login', async ({
     page,
     browser,
   }) => {
@@ -789,21 +791,12 @@ test.describe('[BLOQUE-3-E2E] Demostraciones críticas en navegador real + Postg
       await venContext.close();
     }
 
-    // 4. SuperAdmin abre modal "Cambiar mi contraseña", cambia clave y vuelve a iniciar sesión
-    await page.locator('header').getByRole('button', { name: /cambiar mi contraseña/i }).click();
-    const modalPw = page.locator('div.fixed', { hasText: 'Actualizar contraseña' });
-    await expect(modalPw).toBeVisible();
-    const pwInputs = modalPw.locator('input[type="password"]');
-    await pwInputs.nth(0).fill(TEST_PASSWORD);
-    await pwInputs.nth(1).fill('SuperPassB3!2026');
-    await pwInputs.nth(2).fill('SuperPassB3!2026');
-    await modalPw.getByRole('button', { name: /actualizar contraseña/i }).click();
-
-    await expect(page).toHaveURL(/\/login$/, { timeout: 10000 });
-    await expect(page.getByText(/Contraseña actualizada correctamente/i)).toBeVisible();
-
-    await uiLogin(page, ACTORS.SA, 'SuperPassB3!2026');
-    await expect(page).toHaveURL(/\/dashboard$/);
-    await saveScreenshot(page, 'e2e-b3-4c-superadmin-password-changed.png');
+    // 4. El layout autenticado no expone "Cambiar mi contraseña"; el flujo vive en /login -> /reset-password
+    await expect(page.getByRole('button', { name: /cambiar mi contraseña/i })).toHaveCount(0);
+    await page.getByRole('button', { name: /cerrar sesión/i }).click();
+    await expect(page).toHaveURL(/\/login$/);
+    await page.getByRole('link', { name: /¿olvidaste tu contraseña\?/i }).click();
+    await expect(page).toHaveURL(/\/reset-password$/);
+    await saveScreenshot(page, 'e2e-b3-4c-reset-password-desde-login.png');
   });
 });

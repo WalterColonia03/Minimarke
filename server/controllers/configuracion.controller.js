@@ -80,11 +80,12 @@ const validarPayloadConfiguracion = (rawBody, actual = null) => {
       max: MAX_DECIMAL_10_2,
       permitirCero: true,
       maxDecimales: 2,
+      soloMultiplosDiezCentimos: true,
     });
     if (!montoParsed.ok) {
       return {
         ok: false,
-        error: 'El fondo mínimo de apertura debe ser un monto válido mayor o igual a S/ 0.00 (máx. 2 decimales)',
+        error: 'El fondo mínimo de apertura debe ser un monto válido mayor o igual a S/ 0.00 en múltiplos de S/ 0.10',
         datos: null,
       };
     }

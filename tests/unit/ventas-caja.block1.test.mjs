@@ -12,6 +12,7 @@ import {
   aCentavos as aCentavosClient,
   desdeCentavos as desdeCentavosClient,
   sanitizarMonto,
+  esMontoMultiploDiezCentimos,
   aplicarPegadoMonto,
   handlePasteMonto,
   propsMonto,
@@ -126,6 +127,20 @@ describe('[Bloque 1][H-VEN-20] server/utils/dinero.js — centavos exactos y par
     expect(parsearMontoEstricto('5000.01', { max: 5000 }).ok).toBe(false);
     expect(parsearMontoEstricto('5000.00', { max: 5000 }).ok).toBe(true);
   });
+
+  it('con soloMultiplosDiezCentimos=true solo acepta múltiplos exactos de S/ 0.10 y rechaza centavos (3.99, 99.77, 0.01, 0.05)', () => {
+    for (const valido of [0, '0.00', '0.10', 0.2, '0.50', 1, '3.9', '3.90', '100.00', 99999999.9]) {
+      const res = parsearMontoEstricto(valido, { soloMultiplosDiezCentimos: true });
+      expect(res.ok, `debió aceptar ${JSON.stringify(valido)}`).toBe(true);
+      expect(res.centavos % 10).toBe(0);
+    }
+
+    for (const conCentavos of [0.01, '0.05', 3.99, '99.77', '10.15', '99999999.99']) {
+      const res = parsearMontoEstricto(conCentavos, { soloMultiplosDiezCentimos: true });
+      expect(res.ok, `debió rechazar ${JSON.stringify(conCentavos)}`).toBe(false);
+      expect(res.error).toMatch(/múltiplo de S\/ 0\.10/i);
+    }
+  });
 });
 
 describe('[Bloque 1][H-VEN-20][H-VEN-24] client/src/utils/format.js — centavos exactos y pegado con coma', () => {
@@ -142,20 +157,38 @@ describe('[Bloque 1][H-VEN-20][H-VEN-24] client/src/utils/format.js — centavos
     expect(aCentavosClient('')).toBe(0);
   });
 
-  it('sanitizarMonto normaliza coma decimal "," -> "." y limita a 6 enteros + 2 decimales', () => {
-    expect(sanitizarMonto('6,99')).toBe('6.99');
-    expect(sanitizarMonto('12,345')).toBe('12.34');
-    expect(sanitizarMonto('S/ 6,99')).toBe('6.99');
+  it('sanitizarMonto normaliza coma decimal "," -> ".", bloquea centavos distintos de 0 (3.99, 99.77, 0.05) y limita a 6 enteros', () => {
+    expect(sanitizarMonto('6,99')).toBe('6.9');
+    expect(sanitizarMonto('99.77')).toBe('99.7');
+    expect(sanitizarMonto('0.05')).toBe('0.0');
+    expect(sanitizarMonto('0.01')).toBe('0.0');
+    expect(sanitizarMonto('0.10')).toBe('0.10');
+    expect(sanitizarMonto('0.20')).toBe('0.20');
+    expect(sanitizarMonto('0.50')).toBe('0.50');
+    expect(sanitizarMonto('6,50')).toBe('6.50');
+    expect(sanitizarMonto('12,345')).toBe('12.3');
+    expect(sanitizarMonto('S/ 6,50')).toBe('6.50');
     expect(sanitizarMonto('-50,2')).toBe('50.2');
-    expect(sanitizarMonto('12.3.4')).toBe('12.34');
-    expect(sanitizarMonto('1234567,89')).toBe('123456.89');
+    expect(sanitizarMonto('12.3.0')).toBe('12.30');
+    expect(sanitizarMonto('1234567,80')).toBe('123456.80');
   });
 
-  it('aplicarPegadoMonto y handlePasteMonto respetan selectionStart/selectionEnd y normalizan "6,99" -> "6.99"', () => {
+  it('esMontoMultiploDiezCentimos valida múltiplos exactos de S/ 0.10', () => {
+    for (const okVal of ['0', '0.10', '0.20', '0.50', '1.00', '3.9', '3.90', 100]) {
+      expect(esMontoMultiploDiezCentimos(okVal), `esperaba true para ${okVal}`).toBe(true);
+    }
+    for (const badVal of ['3.99', '99.77', '0.01', '0.05', '1.05', -0.1]) {
+      expect(esMontoMultiploDiezCentimos(badVal), `esperaba false para ${badVal}`).toBe(false);
+    }
+  });
+
+  it('aplicarPegadoMonto y handlePasteMonto respetan selectionStart/selectionEnd, normalizan coma y bloquean centavos', () => {
     // Pegar sobre campo vacío
-    expect(aplicarPegadoMonto('', '6,99', 0, 0)).toBe('6.99');
-    // Reemplazar todo el texto seleccionado ("10.00" -> "6.99")
-    expect(aplicarPegadoMonto('10.00', '6,99', 0, 5)).toBe('6.99');
+    expect(aplicarPegadoMonto('', '6,50', 0, 0)).toBe('6.50');
+    // Pegar monto con centavos queda bloqueado en décimos
+    expect(aplicarPegadoMonto('', '99,77', 0, 0)).toBe('99.7');
+    // Reemplazar todo el texto seleccionado ("10.00" -> "6.50")
+    expect(aplicarPegadoMonto('10.00', '6,50', 0, 5)).toBe('6.50');
     // Reemplazar solo parte entera ("10" en "10.00" -> "25.00")
     expect(aplicarPegadoMonto('10.00', '25', 0, 2)).toBe('25.00');
     // Insertar decimales con coma al final ("5" + ",50" -> "5.50")
@@ -165,14 +198,14 @@ describe('[Bloque 1][H-VEN-20][H-VEN-24] client/src/utils/format.js — centavos
     const setValue = vi.fn();
     const eventoSintetico = {
       preventDefault,
-      clipboardData: { getData: () => '6,99' },
+      clipboardData: { getData: () => '6,50' },
       currentTarget: { value: '10.00', selectionStart: 0, selectionEnd: 5 },
     };
 
     const resultado = handlePasteMonto(eventoSintetico, '10.00', setValue);
     expect(preventDefault).toHaveBeenCalledTimes(1);
-    expect(resultado).toBe('6.99');
-    expect(setValue).toHaveBeenCalledWith('6.99');
+    expect(resultado).toBe('6.50');
+    expect(setValue).toHaveBeenCalledWith('6.50');
   });
 
   it('propsMonto bloquea e/E/+/- y formatMoneda usa símbolo oficial S/ (DEC-MSG-01)', () => {

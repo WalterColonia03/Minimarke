@@ -47,13 +47,13 @@ const parsearEnteroUI = (valor, { min = 0 } = {}) => {
   return num;
 };
 
-// Parseo de costo opcional en UI: "" -> null; decimal >= 0 (máx. 2 decimales) -> number; inválido -> NaN.
+// Parseo de costo opcional en UI: "" -> null; múltiplo de S/ 0.10 >= 0 -> number; inválido -> NaN.
 const parsearCostoOpcionalUI = (valor) => {
   const limpio = String(valor ?? '').trim();
   if (limpio === '') return null;
-  if (!/^\d+(?:\.\d{1,2})?$/.test(limpio)) return NaN;
+  if (!/^\d+(?:\.\d0?)?$/.test(limpio)) return NaN;
   const num = Number(limpio);
-  if (!Number.isFinite(num) || num < 0 || num > 99999999.99) return NaN;
+  if (!Number.isFinite(num) || num < 0 || num > 99999999.90) return NaN;
   return num;
 };
 
@@ -366,7 +366,7 @@ export default function InventarioPage() {
 
     const costoParsed = parsearCostoOpcionalUI(costoUnitario);
     if (Number.isNaN(costoParsed)) {
-      setError('El costo unitario debe ser un monto válido mayor o igual a 0 (máx. 2 decimales)');
+      setError('El costo unitario debe ser un monto válido mayor o igual a 0 en múltiplos de S/ 0.10');
       return;
     }
 
@@ -456,7 +456,7 @@ export default function InventarioPage() {
     if (guardandoCostoRef.current) return;
     const costoParsed = parsearCostoOpcionalUI(costoEditado);
     if (Number.isNaN(costoParsed)) {
-      mostrarError('El costo unitario debe ser un monto válido mayor o igual a 0 (máx. 2 decimales)');
+      mostrarError('El costo unitario debe ser un monto válido mayor o igual a 0 en múltiplos de S/ 0.10');
       return;
     }
 
@@ -596,7 +596,7 @@ export default function InventarioPage() {
       }
       costoAjusteParsed = parsearCostoOpcionalUI(costoUnitarioAjuste);
       if (Number.isNaN(costoAjusteParsed)) {
-        setError('El costo unitario debe ser un monto válido mayor o igual a 0 (máx. 2 decimales)');
+        setError('El costo unitario debe ser un monto válido mayor o igual a 0 en múltiplos de S/ 0.10');
         return;
       }
     }

@@ -6,7 +6,7 @@ import {
 import api from '../../utils/axios';
 import { useAuth } from '../../context/AuthContext';
 import { rolSatisface } from '../../utils/roles';
-import { propsMonto, aCentavos, desdeCentavos } from '../../utils/format';
+import { propsMonto, aCentavos, desdeCentavos, esMontoMultiploDiezCentimos } from '../../utils/format';
 
 const fmt = (n) => (n == null ? '—' : `S/ ${parseFloat(n).toFixed(2)}`);
 const fmtFecha = (d) => d ? new Date(d).toLocaleString('es-PE', { dateStyle: 'short', timeStyle: 'short' }) : '—';
@@ -29,6 +29,12 @@ function ModalCerrarForzado({ turno, onClose, onCerrado }) {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (enviandoRef.current) return;
+    const efectivoStr = (contadoEfectivo || '').trim();
+    const yapeStr = (contadoYape || '0').trim() || '0';
+    if (!/^\d+(?:\.\d0?)?$/.test(efectivoStr) || !esMontoMultiploDiezCentimos(efectivoStr) || !/^\d+(?:\.\d0?)?$/.test(yapeStr) || !esMontoMultiploDiezCentimos(yapeStr)) {
+      setError('Los montos contados deben ser números válidos en múltiplos de S/ 0.10 mayores o iguales a 0.');
+      return;
+    }
     if (!motivo.trim()) {
       setError('El motivo del cierre forzado es obligatorio');
       return;
@@ -38,8 +44,8 @@ function ModalCerrarForzado({ turno, onClose, onCerrado }) {
     setError('');
     try {
       const { data } = await api.patch(`/caja/${turno.id}/cerrar-forzado`, {
-        monto_contado_efectivo: parseFloat(contadoEfectivo || 0),
-        monto_contado_yape:     parseFloat(contadoYape || 0),
+        monto_contado_efectivo: desdeCentavos(aCentavos(efectivoStr)),
+        monto_contado_yape:     desdeCentavos(aCentavos(yapeStr)),
         motivo: motivo.trim(),
         observaciones,
       });
@@ -147,8 +153,8 @@ function ModalEgresoTurno({ turno, onClose, onRegistrado }) {
     setError('');
 
     const montoCentavos = aCentavos(monto);
-    if (!monto.trim() || !Number.isFinite(montoCentavos) || montoCentavos <= 0) {
-      setError('Ingresa un monto válido mayor a S/ 0.00.');
+    if (!monto.trim() || !/^\d+(?:\.\d0?)?$/.test(monto.trim()) || !esMontoMultiploDiezCentimos(monto) || !Number.isFinite(montoCentavos) || montoCentavos <= 0) {
+      setError('Ingresa un monto válido mayor a S/ 0.00 en múltiplos de S/ 0.10.');
       return;
     }
     if (montoCentavos > aCentavos(MONTO_MAXIMO_MOVIMIENTO)) {

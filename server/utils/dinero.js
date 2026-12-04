@@ -91,7 +91,13 @@ function aBigIntEscalado(negativo, enteroStr, fracStr, escala) {
  */
 function parsearMontoEstricto(
   valor,
-  { min = 0, max = MAX_DECIMAL_10_2, permitirCero = true, maxDecimales = 2 } = {}
+  {
+    min = 0,
+    max = MAX_DECIMAL_10_2,
+    permitirCero = true,
+    maxDecimales = 2,
+    soloMultiplosDiezCentimos = false,
+  } = {}
 ) {
   const fallo = (error) => ({ ok: false, valor: null, centavos: null, error });
 
@@ -173,6 +179,10 @@ function parsearMontoEstricto(
       return fallo('Monto fuera de rango');
     }
     centavos = aCentavos(valorFloat);
+  }
+
+  if (soloMultiplosDiezCentimos && centavos % 10 !== 0) {
+    return fallo('El monto debe ser múltiplo de S/ 0.10 (no se permiten céntimos como .01 o .05)');
   }
 
   const valorNum = fracStr.length <= 2 ? desdeCentavos(centavos) : Number(texto);

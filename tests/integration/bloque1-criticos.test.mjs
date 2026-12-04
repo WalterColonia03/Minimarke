@@ -122,13 +122,28 @@ describe('[BLOQUE-1] Verificación de integración en PostgreSQL real', () => {
       .send({ monto_apertura: 500 });
     expect(openRes.status).toBe(201);
 
-    // 3 × 1.10 con 3.29 debe rechazarse con 400 sin tocar stock ni ventas
+    // Montos con céntimos no múltiplos de S/ 0.10 (3.99, 99.77) deben rechazarse con 400
+    for (const montoCentavos of [3.99, 99.77]) {
+      const centRes = await request(app)
+        .post('/api/ventas')
+        .set('Authorization', `Bearer ${ven1.token}`)
+        .send({
+          metodo_pago: 'Efectivo',
+          monto_recibido: montoCentavos,
+          tipo_comprobante: 'Boleta',
+          items: [{ producto_id: prod1.id, cantidad: 3 }],
+        });
+      expect(centRes.status).toBe(400);
+      expect(centRes.body.mensaje).toMatch(/múltiplo de S\/ 0\.10/i);
+    }
+
+    // 3 × 1.10 con 3.20 debe rechazarse con 400 por monto insuficiente sin tocar stock ni ventas
     const failRes = await request(app)
       .post('/api/ventas')
       .set('Authorization', `Bearer ${ven1.token}`)
       .send({
         metodo_pago: 'Efectivo',
-        monto_recibido: 3.29,
+        monto_recibido: 3.2,
         tipo_comprobante: 'Boleta',
         items: [{ producto_id: prod1.id, cantidad: 3 }],
       });
@@ -456,12 +471,12 @@ describe('[BLOQUE-1] Verificación de integración en PostgreSQL real', () => {
       .send({ tipo: 'Ingreso', descripcion: 'Refuerzo cambio post-fix', monto: 50 });
     expect(ingRes.status).toBe(201);
 
-    // Egreso > efectivo disponible (550.01 > 550.00) -> 400 sin crear movimiento
+    // Egreso > efectivo disponible (550.10 > 550.00) -> 400 sin crear movimiento
     // (DEC-CAJ-02/03: Egreso manual solo Administrador/SuperAdmin; se envía con adm.token + turno_id)
     const egrExcess = await request(app)
       .post('/api/caja/movimientos')
       .set('Authorization', `Bearer ${adm.token}`)
-      .send({ turno_id: turnoId, tipo: 'Egreso', descripcion: 'Retiro excesivo', monto: 550.01 });
+      .send({ turno_id: turnoId, tipo: 'Egreso', descripcion: 'Retiro excesivo', monto: 550.1 });
     expect(egrExcess.status).toBe(400);
     expect(egrExcess.body.mensaje).toMatch(/insuficiente/i);
 

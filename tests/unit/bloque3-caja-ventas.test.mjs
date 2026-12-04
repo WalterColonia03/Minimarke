@@ -354,7 +354,7 @@ describe('[Bloque 3] Rutas y controladores Caja + Ventas (DEC-CAJ-01..03, DEC-VE
     ],
     productos: [
       { id: 1, nombre: 'Arroz Premium 1kg', marca: 'Costeño', codigo_barras: '7750000001001', precio: '25.00', stock: 50, activo: true, maneja_vencimiento: false },
-      { id: 2, nombre: 'Canasta Familiar', marca: 'Minimarket', codigo_barras: '7750000001002', precio: '700.01', stock: 5, activo: true, maneja_vencimiento: false },
+      { id: 2, nombre: 'Canasta Familiar', marca: 'Minimarket', codigo_barras: '7750000001002', precio: '700.10', stock: 5, activo: true, maneja_vencimiento: false },
       { id: 3, nombre: 'Pack Exacto 700', marca: 'Minimarket', codigo_barras: '7750000001003', precio: '700.00', stock: 5, activo: true, maneja_vencimiento: false },
     ],
     entradas: [
@@ -622,11 +622,18 @@ describe('[Bloque 3] Rutas y controladores Caja + Ventas (DEC-CAJ-01..03, DEC-VE
     const tokAdm = tokenDe(2);
     const tokGer = tokenDe(3);
 
-    // DEC-CAJ-01: 99.99 -> 400, 100.00 -> 201
+    // Rechazar centavos no múltiplos de S/ 0.10 en apertura (99.77 -> 400)
+    const rCentavos = await request(app)
+      .post('/api/caja/abrir')
+      .set('Authorization', `Bearer ${tokVen}`)
+      .send({ monto_apertura: 99.77 });
+    expect(rCentavos.status).toBe(400);
+
+    // DEC-CAJ-01: 99.90 -> 400, 100.00 -> 201
     const r99 = await request(app)
       .post('/api/caja/abrir')
       .set('Authorization', `Bearer ${tokVen}`)
-      .send({ monto_apertura: 99.99 });
+      .send({ monto_apertura: 99.9 });
     expect(r99.status).toBe(400);
 
     const r100 = await request(app)
@@ -649,11 +656,18 @@ describe('[Bloque 3] Rutas y controladores Caja + Ventas (DEC-CAJ-01..03, DEC-VE
       .send({ tipo: 'Egreso', monto: 10, descripcion: 'Intento no autorizado' });
     expect(egrVen.status).toBe(403);
 
-    // Admin puede Egreso sobre turno abierto de otro cajero vía turno_id (201) y rechaza exceso (400)
+    // Rechazar centavos no múltiplos de S/ 0.10 en movimiento (10.05 -> 400)
+    const movCentavos = await request(app)
+      .post('/api/caja/movimientos')
+      .set('Authorization', `Bearer ${tokVen}`)
+      .send({ tipo: 'Ingreso', monto: 10.05, descripcion: 'Centavos no permitidos' });
+    expect(movCentavos.status).toBe(400);
+
+    // Administrador puede Egreso sobre turno abierto de otro cajero vía turno_id (201) y rechaza exceso (400)
     const egrAdmExceso = await request(app)
       .post('/api/caja/movimientos')
       .set('Authorization', `Bearer ${tokAdm}`)
-      .send({ tipo: 'Egreso', turno_id: turnoVenId, monto: 120.01, motivo: 'Exceso gaveta' });
+      .send({ tipo: 'Egreso', turno_id: turnoVenId, monto: 120.1, motivo: 'Exceso gaveta' });
     expect(egrAdmExceso.status).toBe(400);
 
     const egrAdmOk = await request(app)

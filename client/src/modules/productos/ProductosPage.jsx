@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Plus, Search, Pencil, EyeOff, Eye, X, Trash2, AlertTriangle, Loader2, Package, ScanLine, Layers, RefreshCw } from 'lucide-react';
 import api from '../../utils/axios';
-import { formatStock, formatFecha, sanitizarMonto, handlePasteMonto } from '../../utils/format';
+import { formatStock, formatFecha, propsMonto, esMontoMultiploDiezCentimos } from '../../utils/format';
 import { useAuth } from '../../context/AuthContext';
 import { rolSatisface } from '../../utils/roles';
 import { useStockSync } from '../../context/StockSyncContext';
@@ -28,7 +28,7 @@ const ALERTA_POR_QUERY = {
   vencido: 'Vencido',
   porVencer: 'Por vencer',
 };
-const PRECIO_MAX = 999999.99;
+const PRECIO_MAX = 999999.90;
 
 // Fecha de HOY en zona horaria oficial de Perú (America/Lima) en formato YYYY-MM-DD.
 function hoyPeruISO() {
@@ -57,12 +57,6 @@ function obtenerStockVencido(producto) {
   if (!producto) return 0;
   if (producto.stock_vencido != null) return Number(producto.stock_vencido);
   return Math.max(0, Number(producto.stock || 0) - obtenerStockVendible(producto));
-}
-
-// Normaliza coma decimal (",") a punto ("."), elimina caracteres no numéricos
-// y limita a 6 dígitos enteros + 2 decimales.
-function sanitizarPrecio(valor) {
-  return sanitizarMonto(valor);
 }
 
 function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categorias, productos, onProductoExistente }) {
@@ -210,10 +204,18 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
       return;
     }
 
-    const precioNormalizado = sanitizarPrecio(precio);
-    const precioNum = Number(precioNormalizado);
-    if (!precioNormalizado || !Number.isFinite(precioNum) || precioNum <= 0) {
+    const precioRaw = String(precio ?? '').trim();
+    if (!precioRaw || !/^\d+(?:\.\d0?)?$/.test(precioRaw)) {
+      setError('El precio debe estar en múltiplos de S/ 0.10 (mínimo S/ 0.10)');
+      return;
+    }
+    const precioNum = Number(precioRaw);
+    if (!Number.isFinite(precioNum) || precioNum <= 0) {
       setError('El precio debe ser mayor a 0');
+      return;
+    }
+    if (!esMontoMultiploDiezCentimos(precioRaw) || precioNum < 0.1) {
+      setError('El precio debe estar en múltiplos de S/ 0.10 (mínimo S/ 0.10)');
       return;
     }
     if (precioNum > PRECIO_MAX) {
@@ -440,14 +442,7 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
             <div className="relative">
               <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-gray-400">S/</span>
               <input
-                type="text"
-                inputMode="decimal"
-                value={precio}
-                onChange={(e) => setPrecio(sanitizarPrecio(e.target.value))}
-                onKeyDown={(e) => {
-                  if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
-                }}
-                onPaste={(e) => handlePasteMonto(e, precio, setPrecio)}
+                {...propsMonto(precio, setPrecio)}
                 required
                 className="w-full rounded-lg border border-gray-200 px-4 py-2 pl-10 focus:outline-none focus:ring-2 focus:ring-indigo-400"
               />

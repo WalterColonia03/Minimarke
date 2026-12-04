@@ -78,6 +78,7 @@ const abrir = async (req, res) => {
       max: MAX_DECIMAL_10_2,
       permitirCero: true,
       maxDecimales: 2,
+      soloMultiplosDiezCentimos: true,
     });
 
     if (!parsedApertura.ok) {
@@ -159,16 +160,18 @@ const aplicarCierre = (turno, movimientos, { monto_contado_efectivo, monto_conta
     max: MAX_DECIMAL_10_2,
     permitirCero: true,
     maxDecimales: 2,
+    soloMultiplosDiezCentimos: true,
   });
   const parsedYape = parsearMontoEstricto(monto_contado_yape, {
     min: 0,
     max: MAX_DECIMAL_10_2,
     permitirCero: true,
     maxDecimales: 2,
+    soloMultiplosDiezCentimos: true,
   });
 
   if (!parsedEfectivo.ok || !parsedYape.ok) {
-    return 'Los montos contados deben ser números válidos mayores o iguales a 0 (máximo 2 decimales y dentro del límite permitido)';
+    return 'Los montos contados deben ser números válidos en múltiplos de S/ 0.10 mayores o iguales a 0 (dentro del límite permitido)';
   }
 
   const resumen = calcularResumenTurno(movimientos);
@@ -375,6 +378,7 @@ const registrarMovimiento = async (req, res) => {
       max: MAX_DECIMAL_10_2,
       permitirCero: false,
       maxDecimales: 2,
+      soloMultiplosDiezCentimos: true,
     });
     if (!parsedMonto.ok) {
       return res.status(400).json({ mensaje: parsedMonto.error || 'El monto debe ser mayor a 0' });

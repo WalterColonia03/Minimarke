@@ -137,10 +137,11 @@ test.describe('[BLOQUE-1-E2E] Demostraciones críticas en navegador real + Postg
     const montoInput = page.getByPlaceholder('Monto recibido');
     const realizarBtn = page.getByRole('button', { name: /realizar venta/i });
 
-    // (a) Ingresar 3.29 -> botón deshabilitado, muestra Faltan S/ 0.01, BD intacta
+    // (a) Intentar ingresar 3.29 (bloqueado en 3.2 por no aceptar centavos de 1/5 céntimos) -> muestra Faltan S/ 0.10, BD intacta
     await montoInput.fill('3.29');
+    await expect(montoInput).toHaveValue('3.2');
     await expect(page.getByText('Faltan')).toBeVisible();
-    await expect(page.getByText('S/ 0.01')).toBeVisible();
+    await expect(page.getByText('S/ 0.10')).toBeVisible();
     await expect(realizarBtn).toBeDisabled();
 
     const [{ count: ventasAntes }] = await queryPg('SELECT COUNT(*)::int AS count FROM ventas');

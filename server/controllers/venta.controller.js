@@ -29,7 +29,7 @@ const ESTADOS_VENTA_VALIDOS = ['Completada', 'Anulada'];
 const METODOS_DEVOLUCION_YAPE = ['Efectivo', 'Extorno_Yape', 'Reutilizar_Abono'];
 const METODOS_DEVOLUCION_FLOW = ['Reembolso_Flow', 'Efectivo'];
 const MAX_DECIMAL_10_2_CENTAVOS = aCentavos(MAX_DECIMAL_10_2);
-const MAX_MONTO_RECIBIDO = 999999.99;
+const MAX_MONTO_RECIBIDO = 999999.90;
 const MAX_IDEMPOTENCY_KEY_LEN = 100;
 const MSG_FACTURA_NO_HABILITADA = 'La configuración tributaria actual no habilita la emisión de Facturas.';
 
@@ -413,9 +413,10 @@ const registrar = async (req, res) => {
         max: MAX_MONTO_RECIBIDO,
         permitirCero: true,
         maxDecimales: 2,
+        soloMultiplosDiezCentimos: true,
       });
       if (!parsedRecibido.ok) {
-        return res.status(400).json({ mensaje: 'Monto recibido inválido' });
+        return res.status(400).json({ mensaje: parsedRecibido.error || 'Monto recibido inválido' });
       }
       montoRecibidoCentavos = parsedRecibido.centavos;
 

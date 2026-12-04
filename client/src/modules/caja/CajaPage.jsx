@@ -6,7 +6,7 @@ import api from '../../utils/axios';
 import { useAuth } from '../../context/AuthContext';
 import { useConfiguracion } from '../../hooks/useConfiguracion';
 import { rolSatisface } from '../../utils/roles';
-import { propsMonto, aCentavos, desdeCentavos } from '../../utils/format';
+import { propsMonto, aCentavos, desdeCentavos, esMontoMultiploDiezCentimos } from '../../utils/format';
 import { calcularMontosCaja } from '../../utils/caja';
 
 const fmt = (n) =>
@@ -98,7 +98,11 @@ export default function CajaPage() {
     setExito('');
     const montoCentavos = aCentavos(montoApertura);
     const minimoCentavos = aCentavos(montoMinimoApertura);
-    if (!montoApertura.trim() || !Number.isFinite(montoCentavos) || montoCentavos < minimoCentavos) {
+    if (!montoApertura.trim() || !/^\d+(?:\.\d0?)?$/.test(montoApertura.trim()) || !esMontoMultiploDiezCentimos(montoApertura)) {
+      setError('El monto de apertura debe estar en múltiplos de S/ 0.10.');
+      return;
+    }
+    if (!Number.isFinite(montoCentavos) || montoCentavos < minimoCentavos) {
       setError(`El monto mínimo de apertura es S/ ${montoMinimoApertura.toFixed(2)}.`);
       return;
     }
@@ -139,8 +143,8 @@ export default function CajaPage() {
 
     const tipoFinal = tipoMovimiento === 'Egreso' && puedeRegistrarEgreso ? 'Egreso' : 'Ingreso';
     const montoCentavos = aCentavos(montoMovimiento);
-    if (!montoMovimiento.trim() || !Number.isFinite(montoCentavos) || montoCentavos <= 0) {
-      setError('Ingresa un monto válido mayor a S/ 0.00.');
+    if (!montoMovimiento.trim() || !/^\d+(?:\.\d0?)?$/.test(montoMovimiento.trim()) || !esMontoMultiploDiezCentimos(montoMovimiento) || !Number.isFinite(montoCentavos) || montoCentavos <= 0) {
+      setError('Ingresa un monto válido mayor a S/ 0.00 en múltiplos de S/ 0.10.');
       return;
     }
     if (montoCentavos > aCentavos(MONTO_MAXIMO_MOVIMIENTO)) {
@@ -188,8 +192,14 @@ export default function CajaPage() {
     if (enviandoCerrarRef.current) return;
     setError('');
     setExito('');
-    const efectivoNum = parseFloat(contadoEfectivo);
-    const yapeNum = parseFloat(contadoYape || '0');
+    const efectivoStr = (contadoEfectivo || '').trim();
+    const yapeStr = (contadoYape || '0').trim() || '0';
+    if (!/^\d+(?:\.\d0?)?$/.test(efectivoStr) || !esMontoMultiploDiezCentimos(efectivoStr) || !/^\d+(?:\.\d0?)?$/.test(yapeStr) || !esMontoMultiploDiezCentimos(yapeStr)) {
+      setError('Los montos contados deben ser números válidos en múltiplos de S/ 0.10 mayores o iguales a 0.');
+      return;
+    }
+    const efectivoNum = desdeCentavos(aCentavos(efectivoStr));
+    const yapeNum = desdeCentavos(aCentavos(yapeStr));
     if (!Number.isFinite(efectivoNum) || efectivoNum < 0 || !Number.isFinite(yapeNum) || yapeNum < 0) {
       setError('Los montos contados deben ser números válidos mayores o iguales a 0.');
       return;

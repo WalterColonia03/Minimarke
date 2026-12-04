@@ -68,19 +68,30 @@ const parsearStockMinimo = (valor) => {
 
 const validarPrecioProducto = (precio) => {
   const res = parsearMontoEstricto(precio, {
-    min: 0.01,
+    min: 0.1,
     max: MAX_DECIMAL_10_2,
     permitirCero: false,
     maxDecimales: 2,
+    soloMultiplosDiezCentimos: true,
   });
   if (!res.ok) {
-    const esMenorOIgualCero =
-      res.error === 'El monto debe ser mayor a 0' ||
-      (typeof res.error === 'string' && res.error.includes('no puede ser menor a'));
+    const parsedSinMinimo = parsearMontoEstricto(precio, {
+      min: 0,
+      max: MAX_DECIMAL_10_2,
+      permitirCero: false,
+      maxDecimales: 2,
+    });
+    if (
+      !parsedSinMinimo.ok &&
+      (res.error === 'El monto debe ser mayor a 0' ||
+        (typeof res.error === 'string' && res.error.includes('no puede ser menor a')))
+    ) {
+      return { ok: false, valor: null, error: 'El precio debe ser mayor a 0' };
+    }
     return {
       ok: false,
       valor: null,
-      error: esMenorOIgualCero ? 'El precio debe ser mayor a 0' : `Precio inválido: ${res.error}`,
+      error: `Precio inválido: ${res.error}`,
     };
   }
   return { ok: true, valor: res.valor, error: null };

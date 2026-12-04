@@ -182,13 +182,14 @@ function parsearCostoUnitarioOpcional(valor) {
     max: MAX_DECIMAL_10_2,
     permitirCero: true,
     maxDecimales: 2,
+    soloMultiplosDiezCentimos: true,
   });
 
   if (!parsed.ok) {
     return {
       ok: false,
       valor: null,
-      error: 'El costo unitario debe ser un monto decimal mayor o igual a 0 (máx. 2 decimales)',
+      error: 'El costo unitario debe ser un monto decimal mayor o igual a 0 en múltiplos de S/ 0.10',
     };
   }
 

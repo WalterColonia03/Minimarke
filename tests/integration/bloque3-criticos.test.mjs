@@ -92,7 +92,7 @@ const createProductWithStock = async (token, opts = {}) => {
       .send({
         producto_id: prodRes.body.id,
         cantidad,
-        costo_unitario: Number((precio * 0.6).toFixed(2)),
+        costo_unitario: Number((Math.round(precio * 6) / 10).toFixed(2)),
       });
     expect(entRes.status).toBe(201);
   }
@@ -125,11 +125,17 @@ describe('[BLOQUE-3] Verificación de integración en PostgreSQL real', () => {
     const ger = await loginAs(app, 'CTA-GER');
     const ven1 = await loginAs(app, 'CTA-VEN1');
 
-    // 99.99 -> 400; 100.00 -> 201
+    // 99.77 -> 400 (centavos); 99.90 -> 400 (mínimo); 100.00 -> 201
+    const openCent = await request(app)
+      .post('/api/caja/abrir')
+      .set('Authorization', `Bearer ${ven1.token}`)
+      .send({ monto_apertura: 99.77 });
+    expect(openCent.status).toBe(400);
+
     const openLow = await request(app)
       .post('/api/caja/abrir')
       .set('Authorization', `Bearer ${ven1.token}`)
-      .send({ monto_apertura: 99.99 });
+      .send({ monto_apertura: 99.9 });
     expect(openLow.status).toBe(400);
     expect(openLow.body.mensaje).toContain('S/ 100.00');
 
@@ -163,7 +169,7 @@ describe('[BLOQUE-3] Verificación de integración en PostgreSQL real', () => {
     const egrExcesivo = await request(app)
       .post('/api/caja/movimientos')
       .set('Authorization', `Bearer ${adm.token}`)
-      .send({ turno_id: turnoVenId, tipo: 'Egreso', motivo: 'Retiro mayor al saldo', monto: 120.01 });
+      .send({ turno_id: turnoVenId, tipo: 'Egreso', motivo: 'Retiro mayor al saldo', monto: 120.1 });
     expect(egrExcesivo.status).toBe(400);
     expect(egrExcesivo.body.mensaje).toMatch(/insuficiente/i);
 
@@ -452,9 +458,9 @@ describe('[BLOQUE-3] Verificación de integración en PostgreSQL real', () => {
     });
     const { producto: prodCent } = await createProductWithStock(adm.token, {
       categoriaNombre: 'Centavo T3',
-      nombre: 'Bolsa 0.01',
+      nombre: 'Bolsa 0.10',
       marca: 'Genérica',
-      precio: 0.01,
+      precio: 0.1,
       cantidad: 10,
     });
     const { producto: prod50 } = await createProductWithStock(adm.token, {
@@ -483,13 +489,13 @@ describe('[BLOQUE-3] Verificación de integración en PostgreSQL real', () => {
       });
     expect(v700.status).toBe(201);
 
-    // S/ 700.01 SIN identificación -> 400
+    // S/ 700.10 SIN identificación -> 400
     const v70001Fail = await request(app)
       .post('/api/ventas')
       .set('Authorization', `Bearer ${ven1.token}`)
       .send({
         metodo_pago: 'Efectivo',
-        monto_recibido: 700.01,
+        monto_recibido: 700.1,
         tipo_comprobante: 'Boleta',
         items: [
           { producto_id: prod700.id, cantidad: 1 },
@@ -499,13 +505,13 @@ describe('[BLOQUE-3] Verificación de integración en PostgreSQL real', () => {
     expect(v70001Fail.status).toBe(400);
     expect(v70001Fail.body.mensaje).toMatch(/700/);
 
-    // S/ 700.01 CON DNI + apellidos + nombres -> 201
+    // S/ 700.10 CON DNI + apellidos + nombres -> 201
     const v70001Ok = await request(app)
       .post('/api/ventas')
       .set('Authorization', `Bearer ${ven1.token}`)
       .send({
         metodo_pago: 'Efectivo',
-        monto_recibido: 700.01,
+        monto_recibido: 700.1,
         tipo_comprobante: 'Boleta',
         cliente_tipo_doc: 'DNI',
         cliente_doc: '45678912',

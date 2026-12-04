@@ -13,10 +13,10 @@ import { useConfiguracion } from '../../hooks/useConfiguracion';
 import api from '../../utils/axios';
 import { generarComprobantePDF, construirNumeroComprobante } from '../../utils/comprobante';
 import { calcularMontosCaja } from '../../utils/caja';
-import { aCentavos, desdeCentavos, sanitizarMonto, handlePasteMonto } from '../../utils/format';
+import { aCentavos, desdeCentavos, propsMonto, esMontoMultiploDiezCentimos } from '../../utils/format';
 
 const ITEMS_PER_PAGE = 25;
-const MONTO_RECIBIDO_MAX_CENTAVOS = 99999999; // S/ 999,999.99
+const MONTO_RECIBIDO_MAX_CENTAVOS = 99999990; // S/ 999,999.90
 const UMBRAL_ART_8_3_10_CENTAVOS = 70000; // S/ 700.00 exactos
 const REGEX_DNI = /^\d{8}$/;
 const REGEX_CE_PASAPORTE = /^[A-Za-z0-9-]{6,15}$/;
@@ -1107,6 +1107,11 @@ export default function VentasPage() {
 
       if (tipoComprobante === 'Factura' && !emiteFactura) {
         setError('La configuración tributaria actual no habilita la emisión de Facturas.');
+        return;
+      }
+
+      if (metodoPago === 'Efectivo' && tieneMontoRecibido && (!/^\d+(?:\.\d0?)?$/.test(montoRecibido.trim()) || !esMontoMultiploDiezCentimos(montoRecibido))) {
+        setError('El monto recibido debe ser múltiplo de S/ 0.10');
         return;
       }
 
@@ -2368,14 +2373,7 @@ export default function VentasPage() {
                 <div className="relative">
                   <Banknote className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
                   <input
-                    type="text"
-                    inputMode="decimal"
-                    value={montoRecibido}
-                    onChange={(e) => setMontoRecibido(sanitizarMonto(e.target.value))}
-                    onKeyDown={(e) => {
-                      if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
-                    }}
-                    onPaste={(e) => handlePasteMonto(e, montoRecibido, setMontoRecibido)}
+                    {...propsMonto(montoRecibido, setMontoRecibido)}
                     placeholder="Monto recibido (S/)"
                     className="w-full rounded-lg border border-gray-200 px-4 py-2 pl-10 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                   />

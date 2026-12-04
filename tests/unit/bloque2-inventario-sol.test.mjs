@@ -164,9 +164,9 @@ describe('[Bloque 2] server/utils/validacion.js — helpers puros', () => {
     expect(parsearCostoUnitarioOpcional(0)).toEqual({ ok: true, valor: 0, error: null });
     expect(parsearCostoUnitarioOpcional('0.00')).toEqual({ ok: true, valor: 0, error: null });
     expect(parsearCostoUnitarioOpcional('6.50')).toEqual({ ok: true, valor: 6.5, error: null });
-    expect(parsearCostoUnitarioOpcional(99999999.99)).toEqual({ ok: true, valor: 99999999.99, error: null });
+    expect(parsearCostoUnitarioOpcional(99999999.9)).toEqual({ ok: true, valor: 99999999.9, error: null });
 
-    for (const bad of [-0.01, '-1', false, true, 'abc', '6.555', '1e2', NaN, Infinity, 100000000]) {
+    for (const bad of [-0.01, '-1', false, true, 'abc', '6.555', '1e2', NaN, Infinity, 100000000, '3.99', '99.77', 0.01, 0.05, 99999999.99]) {
       expect(parsearCostoUnitarioOpcional(bad).ok, `esperaba rechazo para ${JSON.stringify(bad)}`).toBe(false);
     }
   });

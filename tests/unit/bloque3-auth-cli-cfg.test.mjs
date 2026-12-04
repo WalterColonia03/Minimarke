@@ -473,7 +473,7 @@ describe('[Bloque3][DEC-CFG-01][DEC-CAJ-01] Configuración: RUC 10/20, NRUS, IGV
       ).toBe(true);
     }
 
-    for (const montoInvalido of [-1, -0.01, '100abc', 100.123, null, true, '']) {
+    for (const montoInvalido of [-1, -0.01, '100abc', 100.123, null, true, '', 3.99, 99.77, 0.05, 99.99]) {
       expect(
         configuracionController.validarPayloadConfiguracion({
           ...payloadBase,
@@ -544,7 +544,7 @@ describe('[Bloque3][CHG-01][DEC-DAS-01][DEC-CFG-01][DEC-MSG-01] Verificaciones d
     expect(src).toContain('localStorage');
   });
 
-  it('[DEC-DAS-01][DEC-USU-01][DEC-CLI-01] Breadcrumb, App y MainLayout reflejan rutas por rol, Clientes, Productos Gerente y modal Cambiar mi contraseña', () => {
+  it('[DEC-DAS-01][DEC-USU-01][DEC-CLI-01] Breadcrumb, App y MainLayout reflejan rutas por rol, Clientes, Productos Gerente y sin botón Cambiar mi contraseña en el layout', () => {
     const breadcrumbSrc = leerArchivo('client/src/components/Breadcrumb.jsx');
     expect(breadcrumbSrc).toContain('RUTA_INICIO_POR_ROL');
     expect(breadcrumbSrc).toContain("Almacenero: '/inventario'");
@@ -557,8 +557,8 @@ describe('[Bloque3][CHG-01][DEC-DAS-01][DEC-CFG-01][DEC-MSG-01] Verificaciones d
     const layoutSrc = leerArchivo('client/src/components/MainLayout.jsx');
     expect(layoutSrc).toContain("to: '/clientes'");
     expect(layoutSrc).toMatch(/to: '\/productos'[\s\S]*?Gerente/);
-    expect(layoutSrc).toContain('Cambiar mi contraseña');
-    expect(layoutSrc).toContain('/usuarios/me/password');
+    expect(layoutSrc).not.toContain('Cambiar mi contraseña');
+    expect(layoutSrc).not.toContain('/usuarios/me/password');
   });
 
   it('[DEC-CLI-01][DEC-CFG-01][DEC-MSG-01] ClientesPage, ConfiguracionPage y ResetPasswordPage cumplen gramática, 4 estados y símbolo S/ sin S./ ni S/.', () => {

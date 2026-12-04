@@ -108,7 +108,8 @@ export function desdeCentavos(centavos) {
 // Deja solo dígitos y un único punto decimal (normaliza coma decimal "," -> ".",
 // bloquea "e", "+", "-", letras, etc. — con type="number" el navegador los deja
 // escribir igual, ya que "1e5" es notación científica válida para HTML). Limita
-// a 6 dígitos enteros + 2 decimales. Usar junto con <input type="text" inputMode="decimal">.
+// a 6 dígitos enteros + múltiplos exactos de S/ 0.10 (primer decimal 0-9 y
+// segundo decimal únicamente '0'). Usar junto con <input type="text" inputMode="decimal">.
 export function sanitizarMonto(valor) {
   let limpio = String(valor ?? '').replace(/,/g, '.').replace(/[^0-9.]/g, '');
 
@@ -120,13 +121,21 @@ export function sanitizarMonto(valor) {
   let [entero, decimal] = limpio.split('.');
   entero = (entero || '').slice(0, 6);
   if (decimal !== undefined) {
-    decimal = decimal.slice(0, 2);
-    limpio = `${entero}.${decimal}`;
+    const decimo = decimal.slice(0, 1);
+    const centesimo = decimal.length >= 2 && decimal[1] === '0' ? '0' : '';
+    limpio = `${entero}.${decimo}${centesimo}`;
   } else {
     limpio = entero;
   }
 
   return limpio;
+}
+
+// Verifica que un monto (número o cadena) represente un valor >= 0 en múltiplos
+// exactos de S/ 0.10 (10 céntimos, sin monedas de 1 ni 5 céntimos).
+export function esMontoMultiploDiezCentimos(valor) {
+  const centavos = aCentavos(valor);
+  return Number.isFinite(centavos) && centavos >= 0 && centavos % 10 === 0;
 }
 
 // Aplica un pegado sobre un valor de monto respetando el rango seleccionado
@@ -142,7 +151,7 @@ export function aplicarPegadoMonto(valorActual, textoPegado, selectionStart, sel
 }
 
 // Handler reusable de onPaste para inputs monetarios: respeta la selección
-// actual del input y normaliza la coma decimal ("6,99" -> "6.99").
+// actual del input y normaliza la coma decimal ("6,50" -> "6.50").
 export function handlePasteMonto(e, valorActual, setValue) {
   e.preventDefault();
   const texto = e.clipboardData?.getData('text') ?? '';
@@ -163,9 +172,23 @@ export function propsMonto(value, setValue) {
     type: 'text',
     inputMode: 'decimal',
     value,
+    title: 'Solo montos en múltiplos de S/ 0.10 (ej. 0.10, 0.20, 0.50, 1.00)',
     onChange: (e) => setValue(sanitizarMonto(e.target.value)),
     onKeyDown: (e) => {
-      if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
+      if (['e', 'E', '+', '-'].includes(e.key)) {
+        e.preventDefault();
+        return;
+      }
+      if (/^[1-9]$/.test(e.key)) {
+        const target = e.currentTarget || e.target;
+        const actual = String(target?.value ?? value ?? '');
+        const start = typeof target?.selectionStart === 'number' ? target.selectionStart : null;
+        const end = typeof target?.selectionEnd === 'number' ? target.selectionEnd : null;
+        const punto = actual.indexOf('.');
+        if (punto !== -1 && start !== null && start === end && start >= punto + 2) {
+          e.preventDefault();
+        }
+      }
     },
     onPaste: (e) => handlePasteMonto(e, value, setValue),
   };
