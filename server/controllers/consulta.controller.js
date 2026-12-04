@@ -1,5 +1,6 @@
 const { consultarDniReniec, consultarRucSunat } = require('../services/consulta.service');
 const { consultarCeVerifik, leerPasaporteVerifik } = require('../services/verifik.service');
+const { registrarAuditoria } = require('../services/auditoria.service');
 const { validarRucPeru } = require('../utils/ruc');
 
 const manejarError = (res, err, mensajePorDefecto) => {
@@ -46,18 +47,27 @@ const consultarRuc = async (req, res) => {
   }
 };
 
-async function responderVerifik(req, res, consulta) {
+async function responderVerifik(req, res, consulta, tipo) {
   res.set('Cache-Control', 'no-store');
+  let status = 200;
+  let cuerpo;
   try {
-    return res.json(await consulta(req.body));
+    cuerpo = await consulta(req.body);
   } catch (err) {
-    return res.status(err.status || 503).json({
-      mensaje: err.mensaje || 'No se pudo consultar Verifik. Puedes ingresar los datos manualmente.',
-    });
+    status = err.status || 503;
+    cuerpo = { mensaje: err.mensaje || 'No se pudo consultar Verifik. Puedes ingresar los datos manualmente.' };
   }
+  await registrarAuditoria({
+    accion: 'datos_personales_consulta',
+    entidad: 'Cliente',
+    resultado: status === 200 ? 'exito' : 'fallo',
+    detalle: 'origen=verifik tipo=' + tipo,
+    req,
+  });
+  return res.status(status).json(cuerpo);
 }
 
-const consultarCe = (req, res) => responderVerifik(req, res, consultarCeVerifik);
-const leerPasaporte = (req, res) => responderVerifik(req, res, leerPasaporteVerifik);
+const consultarCe = (req, res) => responderVerifik(req, res, consultarCeVerifik, 'CE');
+const leerPasaporte = (req, res) => responderVerifik(req, res, leerPasaporteVerifik, 'Pasaporte');
 
 module.exports = { consultarDni, consultarRuc, consultarCe, leerPasaporte };

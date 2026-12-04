@@ -93,6 +93,13 @@ test('consulta CE devuelve solo datos necesarios y la caída conserva la boleta 
   const consulta = await request(app).post('/api/consulta/ce')
     .set('Authorization', 'Bearer ' + vendedor.token).send(datos).expect('Cache-Control', 'no-store').expect(200);
   expect(consulta.body).toEqual({ nombres: 'Eva Prueba', apellidos: 'Ejemplo CE', resultado: 'encontrado', vigencia: 'vigente' });
+  const { LogAcceso } = getModels();
+  const registro = await LogAcceso.findOne({ where: { accion: 'datos_personales_consulta', resultado: 'exito' } });
+  expect(registro.usuario_id).toBe(vendedor.usuario.id);
+  expect(registro.categoria_retencion).toBe('datos_personales_art46_3');
+  expect(registro.detalle_tecnico).toContain('origen=verifik');
+  expect(registro.detalle_tecnico).toContain('tipo=CE');
+  expect(registro.detalle_tecnico).not.toMatch(/000123456|1990|Eva/);
 
   await prepararBoleta(page, 'CE');
   await page.getByPlaceholder('Ej. 001234567').fill(datos.numero);
