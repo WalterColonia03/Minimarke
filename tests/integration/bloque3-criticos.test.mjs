@@ -827,6 +827,12 @@ describe('[BLOQUE-3] Verificación de integración en PostgreSQL real', () => {
     expect(anularB2.status).toBe(200);
 
     // 1 Factura para RUC 2051122334x
+    const authFactura = 'Bearer ' + ven1.token;
+    const ficha = await request(app).get('/api/consulta/ruc/' + rucCliente).query({ uso: 'venta' })
+      .set('Authorization', authFactura).expect(200);
+    const cotejo = await request(app).post('/api/consulta/confirmar-identidad').set('Authorization', authFactura)
+      .send({ tipo: 'RUC', numero: rucCliente, nombres: ficha.body.razon_social,
+        apellidos: ficha.body.direccion, prueba_identidad: ficha.body.prueba_identidad }).expect(200);
     const f1 = await request(app)
       .post('/api/ventas')
       .set('Authorization', `Bearer ${ven1.token}`)
@@ -835,6 +841,9 @@ describe('[BLOQUE-3] Verificación de integración en PostgreSQL real', () => {
         monto_recibido: 15,
         tipo_comprobante: 'Factura',
         cliente_ruc: rucCliente,
+        cliente_razon_social: ficha.body.razon_social,
+        cliente_direccion: ficha.body.direccion,
+        prueba_identidad: cotejo.body.prueba_identidad,
         items: [{ producto_id: producto.id, cantidad: 1 }],
       });
     expect(f1.status).toBe(201);

@@ -7,9 +7,9 @@ const origen = 'https://api.verifik.co';
 const token = 'token-verifik-sintetico';
 const imagen = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==';
 const originalFetch = globalThis.fetch;
-const pagosSimulados = { MP_CHECKOUT_ENABLED: 'true', MP_ENVIRONMENT: 'test', MP_ACCESS_TOKEN: 'sintetico' };
+const pagosSimulados = { MP_CHECKOUT_ENABLED: 'true', MP_ENVIRONMENT: 'test', MP_ACCESS_TOKEN: 'sintetico', APIS_PERU_TOKEN: '' };
 const anterior = new Map(Object.keys(pagosSimulados).map(nombre => [nombre, process.env[nombre]]));
-let ordenDigital;
+let ordenDigital, direccionVerifik;
 let respuestaCe, solicitudes, server, app, base, producto, entrada, credencialAnterior, vendedor;
 
 test.beforeEach(async () => {
@@ -17,6 +17,7 @@ test.beforeEach(async () => {
   credencialAnterior = process.env.VERIFIK_API_TOKEN;
   Object.assign(process.env, pagosSimulados);
   ordenDigital = null;
+  direccionVerifik = 'Av. Pruebas 123';
   process.env.VERIFIK_API_TOKEN = token;
   respuestaCe = 200;
   solicitudes = [];
@@ -40,6 +41,22 @@ test.beforeEach(async () => {
     expect(destino.origin).toBe(origen);
     expect(opciones.headers.Authorization).toBe('Bearer ' + token);
     solicitudes.push(destino.pathname);
+    if (destino.pathname === '/v3/pe/cedula') {
+      expect(destino.searchParams.get('documentType')).toBe('DNI');
+      expect(destino.searchParams.get('documentNumber')).toBe('45678912');
+      return Response.json({ data: {
+        documentType: 'DNI', documentNumber: '45678912', firstName: 'Eva Prueba', lastName: 'Ejemplo DNI',
+        dateOfBirth: '01/01/1990',
+      } });
+    }
+    if (destino.pathname === '/v3/pe/company') {
+      expect(destino.searchParams.get('documentType')).toBe('RUC');
+      const numero = destino.searchParams.get('documentNumber');
+      return Response.json({ data: {
+        documentType: 'RUC', documentNumber: numero, businessName: 'Empresa Verifik de Prueba',
+        stateTaxpayer: 'ACTIVO', conditionTaxpayer: 'HABIDO', address: direccionVerifik,
+      } });
+    }
     if (destino.pathname === '/v2/pe/foreigner-id/ce') {
       expect(opciones.method).toBe('GET');
       expect(destino.searchParams.get('documentNumber')).toBe('000123456');
@@ -95,7 +112,10 @@ async function prepararBoleta(page, tipo) {
 
 async function verificarVenta(page, tipo, numero) {
   await page.getByPlaceholder('Monto recibido').fill('10');
-  await page.getByRole('button', { name: /realizar venta/i }).click();
+  const cobrar = page.getByRole('button', { name: /realizar venta/i });
+  await expect(cobrar).toBeDisabled();
+  await page.getByRole('button', { name: 'El cliente confirma sus datos' }).click();
+  await cobrar.click();
   await expect(page.getByText('¡Venta realizada!')).toBeVisible();
   const { Venta, MovimientoCaja, Producto, EntradaMercaderia } = getModels();
   const venta = await Venta.findOne();
@@ -132,6 +152,8 @@ test('consulta CE bloquea el cobro identificado sin respuesta del proveedor y co
   };
   await request(app).post('/api/ventas').set('Authorization', 'Bearer ' + vendedor.token)
     .send(intento).expect(400);
+  await request(app).post('/api/ventas').set('Authorization', 'Bearer ' + vendedor.token)
+    .send({ ...intento, prueba_identidad: consulta.body.prueba_identidad }).expect(400);
   const alterada = await request(app).post('/api/ventas').set('Authorization', 'Bearer ' + vendedor.token)
     .send({ ...intento, cliente_nombres: 'Nombre escrito', prueba_identidad: consulta.body.prueba_identidad }).expect(400);
   expect(alterada.body.codigo).toBe('IDENTIDAD_NO_VERIFICADA');
@@ -217,6 +239,8 @@ test('Mercado Pago exige identidad del proveedor antes de crear la orden y confi
   await page.getByText(/consultar carné en Verifik/i).click();
   await page.getByLabel('Fecha de nacimiento para la consulta').fill('1990-01-01');
   await page.getByRole('button', { name: 'Enviar consulta' }).click();
+  await expect(generar).toBeDisabled();
+  await page.getByRole('button', { name: 'El cliente confirma sus datos' }).click();
   const respuestaCheckout = page.waitForResponse(r => r.url().endsWith('/api/pagos/flow/crear'));
   await generar.click();
   const checkout = await respuestaCheckout;
@@ -241,6 +265,47 @@ test('Mercado Pago exige identidad del proveedor antes de crear la orden y confi
   expect(await Venta.count()).toBe(1);
   expect(await MovimientoCaja.sum('monto', { where: { tipo: 'Venta', metodo: 'Flow' } })).toBe(10);
   expect(await MovimientoCaja.count({ where: { tipo: 'Venta', metodo: 'Efectivo' } })).toBe(0);
+  expect((await Producto.findByPk(producto.id)).stock).toBe(2);
+  expect((await EntradaMercaderia.findByPk(entrada.id)).cantidad_restante).toBe(2);
+});
+
+
+test('la clave de Verifik cubre DNI y RUC de caja sin Decolecta', async () => {
+  const auth = 'Bearer ' + vendedor.token;
+  const dni = await request(app).get('/api/consulta/dni/45678912')
+    .set('Authorization', auth).expect(200);
+  expect(dni.body).toMatchObject({ nombres: 'Eva Prueba', apellidos: 'Ejemplo DNI', prueba_identidad: expect.any(String) });
+  expect(dni.body).not.toHaveProperty('dateOfBirth');
+
+  const baseRuc = '2051122334';
+  const { calcularDigitoVerificadorRuc } = await import('../../server/utils/ruc.js');
+  const ruc = baseRuc + calcularDigitoVerificadorRuc(baseRuc);
+  direccionVerifik = 'X'.repeat(256);
+  await request(app).get('/api/consulta/ruc/' + ruc).query({ uso: 'venta' })
+    .set('Authorization', auth).expect(422);
+  direccionVerifik = 'Av. Pruebas 123';
+  const ficha = await request(app).get('/api/consulta/ruc/' + ruc).query({ uso: 'venta' })
+    .set('Authorization', auth).expect(200);
+  expect(ficha.body).toMatchObject({ ruc, razon_social: 'Empresa Verifik de Prueba', direccion: 'Av. Pruebas 123' });
+  const venta = {
+    metodo_pago: 'Efectivo', monto_recibido: 10, tipo_comprobante: 'Factura',
+    cliente_ruc: ruc, cliente_razon_social: ficha.body.razon_social, cliente_direccion: ficha.body.direccion,
+    items: [{ producto_id: producto.id, cantidad: 1 }],
+  };
+  await request(app).post('/api/ventas').set('Authorization', auth)
+    .send({ ...venta, prueba_identidad: ficha.body.prueba_identidad }).expect(400);
+  const confirmada = await request(app).post('/api/consulta/confirmar-identidad').set('Authorization', auth)
+    .send({ tipo: 'RUC', numero: ruc, nombres: ficha.body.razon_social,
+      apellidos: ficha.body.direccion, prueba_identidad: ficha.body.prueba_identidad }).expect(200);
+  await request(app).post('/api/ventas').set('Authorization', auth)
+    .send({ ...venta, cliente_direccion: 'Otra dirección', prueba_identidad: confirmada.body.prueba_identidad }).expect(400);
+  const cobrada = await request(app).post('/api/ventas').set('Authorization', auth)
+    .send({ ...venta, prueba_identidad: confirmada.body.prueba_identidad }).expect(201);
+  expect(cobrada.body).toMatchObject({ cliente_ruc: ruc, cliente_razon_social: 'Empresa Verifik de Prueba', cliente_direccion: 'Av. Pruebas 123' });
+  expect(solicitudes).toEqual(['/v3/pe/cedula', '/v3/pe/company', '/v3/pe/company']);
+  const { Venta, MovimientoCaja, Producto, EntradaMercaderia } = getModels();
+  expect(await Venta.count()).toBe(1);
+  expect(await MovimientoCaja.sum('monto', { where: { tipo: 'Venta', metodo: 'Efectivo' } })).toBe(10);
   expect((await Producto.findByPk(producto.id)).stock).toBe(2);
   expect((await EntradaMercaderia.findByPk(entrada.id)).cantidad_restante).toBe(2);
 });

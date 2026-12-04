@@ -1,7 +1,7 @@
 const { consultarDniReniec, consultarRucSunat } = require('../services/consulta.service');
 const { consultarCeVerifik, leerPasaporteVerifik } = require('../services/verifik.service');
 const { registrarAuditoria } = require('../services/auditoria.service');
-const { emitirPruebaIdentidad, MENSAJE_VERIFICACION } = require('../services/identidadBoleta.service');
+const { emitirPruebaIdentidad, confirmarPruebaIdentidad, MENSAJE_VERIFICACION } = require('../services/identidadBoleta.service');
 const { validarRucPeru } = require('../utils/ruc');
 
 const manejarError = (res, err, mensajePorDefecto) => {
@@ -27,13 +27,13 @@ const consultarDni = async (req, res) => {
     const nombres = typeof data.nombres === 'string' ? data.nombres.trim() : '';
     const apellidos = [data.apellido_paterno, data.apellido_materno]
       .filter(valor => typeof valor === 'string' && valor.trim()).map(valor => valor.trim()).join(' ');
-    if (!nombres || !apellidos || nombres.length > 150 || apellidos.length > 150) {
+    if (!nombres || !apellidos || nombres.length > 150 || apellidos.length > 150 || nombres.length + apellidos.length + 1 > 255) {
       return res.status(422).json({ mensaje: MENSAJE_VERIFICACION });
     }
     res.set('Cache-Control', 'no-store');
     return res.status(200).json({
       ...data, nombres, apellidos,
-      prueba_identidad: emitirPruebaIdentidad(req, 'DNI', dni, nombres, apellidos),
+      prueba_identidad: emitirPruebaIdentidad(req, 'DNI', dni, nombres, apellidos, 'consultada'),
     });
   } catch (err) {
     return manejarError(res, err, 'Servicio de consulta de DNI no disponible');
@@ -48,11 +48,31 @@ const consultarRuc = async (req, res) => {
       return res.status(400).json({ mensaje: validRuc.error });
     }
 
-    const opciones = process.env.NODE_ENV === 'test'
-      ? { mockMode: req.get('x-test-sunat-mode') }
-      : {};
+    const paraVenta = req.query.uso === 'venta';
+    if (paraVenta && !['Vendedor', 'Administrador', 'SuperAdmin'].includes(req.usuario.rol)) {
+      return res.status(403).json({ mensaje: 'Acceso no autorizado' });
+    }
+    const opciones = { paraVenta };
+    if (process.env.NODE_ENV === 'test') opciones.mockMode = req.get('x-test-sunat-mode');
     const data = await consultarRucSunat(validRuc.ruc, opciones);
-    return res.status(200).json(data);
+    if (!paraVenta) return res.status(200).json(data);
+
+    if (String(data.estado || '').trim().toUpperCase() !== 'ACTIVO') {
+      return res.status(400).json({ mensaje: 'RUC no habilitado en SUNAT (estado: ' + (data.estado || 'SIN ESTADO') + ').' });
+    }
+    if (String(data.condicion || '').trim().toUpperCase() !== 'HABIDO') {
+      return res.status(400).json({ mensaje: 'RUC con domicilio no acreditado en SUNAT (condición: ' + (data.condicion || 'SIN CONDICIÓN') + ').' });
+    }
+    const razon = typeof data.razon_social === 'string' ? data.razon_social.trim() : '';
+    const direccion = typeof data.direccion === 'string' ? data.direccion.trim() : '';
+    if (data.ruc !== validRuc.ruc || !razon || razon.length > 255 || direccion.length > 255) {
+      return res.status(422).json({ mensaje: 'La ficha tributaria no es utilizable. Revisa el RUC y vuelve a consultar.' });
+    }
+    res.set('Cache-Control', 'no-store');
+    return res.status(200).json({
+      ...data, razon_social: razon, direccion,
+      prueba_identidad: emitirPruebaIdentidad(req, 'RUC', validRuc.ruc, razon, direccion, 'consultada'),
+    });
   } catch (err) {
     return manejarError(res, err, 'No se pudo conectar con el servicio de SUNAT. Intenta nuevamente en unos minutos.');
   }
@@ -65,7 +85,7 @@ async function responderVerifik(req, res, consulta, tipo) {
   try {
     cuerpo = await consulta(req.body);
     const numero = tipo === 'CE' ? req.body.numero : cuerpo.numero;
-    cuerpo.prueba_identidad = emitirPruebaIdentidad(req, tipo, numero, cuerpo.nombres, cuerpo.apellidos);
+    cuerpo.prueba_identidad = emitirPruebaIdentidad(req, tipo, numero, cuerpo.nombres, cuerpo.apellidos, 'consultada');
   } catch (err) {
     status = err.status || 503;
     cuerpo = { mensaje: err.mensaje || 'No se pudo consultar Verifik. Reintenta antes de emitir la boleta identificada.' };
@@ -83,4 +103,17 @@ async function responderVerifik(req, res, consulta, tipo) {
 const consultarCe = (req, res) => responderVerifik(req, res, consultarCeVerifik, 'CE');
 const leerPasaporte = (req, res) => responderVerifik(req, res, leerPasaporteVerifik, 'Pasaporte');
 
-module.exports = { consultarDni, consultarRuc, consultarCe, leerPasaporte };
+async function confirmarIdentidad(req, res) {
+  res.set('Cache-Control', 'no-store');
+  const prueba = confirmarPruebaIdentidad(req);
+  if (!prueba) return res.status(400).json({ mensaje: MENSAJE_VERIFICACION, codigo: 'IDENTIDAD_NO_VERIFICADA' });
+  await registrarAuditoria({
+    accion: 'datos_personales_consulta',
+    entidad: 'Cliente',
+    detalle: 'origen=ventas estado=cotejado tipo=' + req.body.tipo,
+    req,
+  });
+  return res.json({ prueba_identidad: prueba });
+}
+
+module.exports = { consultarDni, consultarRuc, consultarCe, leerPasaporte, confirmarIdentidad };

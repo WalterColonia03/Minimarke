@@ -372,20 +372,21 @@ describe('[Cierre Final] Invariantes de Negocio + 7 Huecos + Pasarela Flow Perú
       });
     expect(facMod11Bad.status).toBe(400);
 
-    const facEstadoVacio = await request(app)
-      .post('/api/ventas')
-      .set('Authorization', `Bearer ${ven1.token}`)
-      .set('x-test-sunat-mode', 'estado_vacio')
-      .send({
-        metodo_pago: 'Efectivo',
-        monto_recibido: 25,
-        tipo_comprobante: 'Factura',
-        cliente_ruc: rucValido,
-        items: [{ producto_id: p25.id, cantidad: 1 }],
-      });
-    expect(facEstadoVacio.status).toBe(400);
+    const authFactura = 'Bearer ' + ven1.token;
+    const facEstadoVacio = await request(app).get('/api/consulta/ruc/' + rucValido).query({ uso: 'venta' })
+      .set('Authorization', authFactura).set('x-test-sunat-mode', 'estado_vacio').expect(400);
     expect(facEstadoVacio.body.mensaje).toMatch(/SIN ESTADO|no habilitado/i);
 
+    const ficha = await request(app).get('/api/consulta/ruc/' + rucValido).query({ uso: 'venta' })
+      .set('Authorization', authFactura).set('x-test-sunat-mode', 'activo_habido').expect(200);
+    const datos = {
+      tipo: 'RUC', numero: rucValido, nombres: ficha.body.razon_social, apellidos: ficha.body.direccion,
+      prueba_identidad: ficha.body.prueba_identidad,
+    };
+    await request(app).post('/api/consulta/confirmar-identidad').set('Authorization', authFactura)
+      .send({ ...datos, nombres: 'Razón social alterada' }).expect(400);
+    const cotejo = await request(app).post('/api/consulta/confirmar-identidad').set('Authorization', authFactura)
+      .send(datos).expect(200);
     const facOk = await request(app)
       .post('/api/ventas')
       .set('Authorization', `Bearer ${ven1.token}`)
@@ -395,6 +396,9 @@ describe('[Cierre Final] Invariantes de Negocio + 7 Huecos + Pasarela Flow Perú
         monto_recibido: 25,
         tipo_comprobante: 'Factura',
         cliente_ruc: rucValido,
+        cliente_razon_social: ficha.body.razon_social,
+        cliente_direccion: ficha.body.direccion,
+        prueba_identidad: cotejo.body.prueba_identidad,
         items: [{ producto_id: p25.id, cantidad: 1 }],
       });
     expect(facOk.status).toBe(201);

@@ -332,7 +332,14 @@ test('mostrador: boleta dinámica y factura con RUC a S/ 500', { tag: '@mostrado
   modoDni = null;
   await consultarDni.click();
   await expect(nombres).toHaveValue('Persona Sintética');
+  await expect(realizar).toBeDisabled();
+  await page.getByRole('button', { name: 'El cliente confirma sus datos' }).click();
   await expect(realizar).toBeEnabled();
+  await page.getByRole('button', { name: 'Los datos no coinciden' }).click();
+  await expect(nombres).toHaveValue('');
+  await expect(page.getByPlaceholder('12345678')).toHaveValue('');
+  await expect(realizar).toBeDisabled();
+  await expect(page.getByText('Total: S/ 500.00')).toBeVisible();
 
   await page.getByRole('combobox', { name: 'Tipo de comprobante' }).selectOption('Factura');
   await expect(nombres).toHaveCount(0);
@@ -341,6 +348,8 @@ test('mostrador: boleta dinámica y factura con RUC a S/ 500', { tag: '@mostrado
   const ruc = baseRuc + calcularDigitoVerificadorRuc(baseRuc);
   await page.getByPlaceholder('20123456789').fill(ruc);
   await page.getByTitle('Consultar SUNAT').click();
+  await expect(realizar).toBeDisabled();
+  await page.getByRole('button', { name: 'El cliente confirma sus datos' }).click();
   await expect(realizar).toBeEnabled();
 
   await page.getByRole('combobox', { name: 'Medio de pago' }).selectOption('Flow');

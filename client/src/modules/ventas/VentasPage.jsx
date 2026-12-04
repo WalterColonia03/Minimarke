@@ -426,7 +426,10 @@ export default function VentasPage() {
   const [clienteDoc, setClienteDoc] = useState('');
   const [clienteApellidos, setClienteApellidos] = useState('');
   const [clienteNombres, setClienteNombres] = useState('');
+  const [pruebaConsulta, setPruebaConsulta] = useState('');
   const [pruebaIdentidad, setPruebaIdentidad] = useState('');
+  const [confirmandoIdentidad, setConfirmandoIdentidad] = useState(false);
+  const confirmacionAbortRef = useRef(null);
   const [clienteRuc, setClienteRuc] = useState('');
   const [clienteRazonSocial, setClienteRazonSocial] = useState('');
   const [clienteDireccion, setClienteDireccion] = useState('');
@@ -454,7 +457,6 @@ export default function VentasPage() {
   const [buscandoRuc, setBuscandoRuc] = useState(false);
   const [rucValidado, setRucValidado] = useState(false);
   const [rucInfo, setRucInfo] = useState(null);
-  const [rucNoEncontrado, setRucNoEncontrado] = useState('');
   const [clienteNombreNoCoincide, setClienteNombreNoCoincide] = useState(false);
 
   // Máquina de 4 estados para el turno activo (DEC-CAJ-02):
@@ -571,6 +573,15 @@ export default function VentasPage() {
   useEffect(() => () => {
     dniAbortRef.current?.abort();
     rucAbortRef.current?.abort();
+    confirmacionAbortRef.current?.abort();
+  }, []);
+
+  const invalidarIdentidad = useCallback(() => {
+    confirmacionAbortRef.current?.abort();
+    confirmacionAbortRef.current = null;
+    setConfirmandoIdentidad(false);
+    setPruebaConsulta('');
+    setPruebaIdentidad('');
   }, []);
 
   const cancelarConsultaDni = useCallback(() => {
@@ -829,9 +840,9 @@ export default function VentasPage() {
     setClienteDoc('');
     setClienteApellidos('');
     setClienteNombres('');
-    setPruebaIdentidad('');
+    invalidarIdentidad();
     setClienteNombreNoCoincide(false);
-  }, [requiereIdentificacionBoleta, cancelarConsultaDni]);
+  }, [requiereIdentificacionBoleta, cancelarConsultaDni, invalidarIdentidad]);
 
   const docBoletaValido = () => {
     const docLimpio = clienteDoc.trim();
@@ -851,7 +862,7 @@ export default function VentasPage() {
       );
     }
     if (tipoComprobante === 'Factura') {
-      return emiteFactura && /^\d{11}$/.test(clienteRuc) && rucValidado;
+      return emiteFactura && /^\d{11}$/.test(clienteRuc) && rucValidado && Boolean(pruebaIdentidad);
     }
     return false;
   };
@@ -893,14 +904,13 @@ export default function VentasPage() {
     setClienteDoc('');
     setClienteApellidos('');
     setClienteNombres('');
-    setPruebaIdentidad('');
+    invalidarIdentidad();
     setClienteRuc('');
     setClienteRazonSocial('');
     setClienteDireccion('');
     setRucValidado(false);
     setRucInfo(null);
     setClienteNombreNoCoincide(false);
-    setRucNoEncontrado('');
     setError('');
     setPdfError('');
     setReferenciaAbono('');
@@ -923,7 +933,7 @@ export default function VentasPage() {
     setBuscandoDni(true);
     setClienteApellidos('');
     setClienteNombres('');
-    setPruebaIdentidad('');
+    invalidarIdentidad();
     setClienteNombreNoCoincide(false);
     setError('');
     try {
@@ -934,7 +944,7 @@ export default function VentasPage() {
       const nombresReniec = data.nombres;
       setClienteApellidos(apellidosReniec);
       setClienteNombres(nombresReniec);
-      setPruebaIdentidad(data.prueba_identidad);
+      setPruebaConsulta(data.prueba_identidad);
 
       const nombreCompletoReniec =
         data.nombre_completo || `${nombresReniec} ${apellidosReniec}`.trim();
@@ -974,43 +984,38 @@ export default function VentasPage() {
 
   const buscarRuc = async (rucValue) => {
     const ruc = rucValue ?? clienteRuc;
-    if (ruc.length !== 11) return;
-    if (rucValidado && ruc === clienteRuc) return;
-    if (ruc === rucNoEncontrado) {
-      setError('No se encontró información para ese RUC en SUNAT');
-      return;
-    }
+    if (ruc.length !== 11 || confirmacionAbortRef.current) return;
     rucAbortRef.current?.abort();
     const controller = new AbortController();
     rucAbortRef.current = controller;
     const reqSeq = ++rucReqSeqRef.current;
 
     setBuscandoRuc(true);
+    invalidarIdentidad();
     setRucValidado(false);
     setRucInfo(null);
     setClienteRazonSocial('');
     setClienteDireccion('');
     setError('');
     try {
-      const { data } = await api.get(`/consulta/ruc/${ruc}`, { signal: controller.signal });
+      const { data } = await api.get(`/consulta/ruc/${ruc}`, { signal: controller.signal, params: { uso: 'venta' } });
       if (reqSeq !== rucReqSeqRef.current) return;
 
       const estadoSunat = typeof data.estado === 'string' ? data.estado.trim().toUpperCase() : '';
       const condicionSunat = typeof data.condicion === 'string' ? data.condicion.trim().toUpperCase() : '';
       if (estadoSunat !== 'ACTIVO') {
         setError(`RUC no habilitado en SUNAT (estado: ${data.estado || 'SIN ESTADO'})`);
-        setRucNoEncontrado(ruc);
         return;
       }
       if (condicionSunat !== 'HABIDO') {
         setError(`RUC con domicilio no acreditado en SUNAT (condición: ${data.condicion || 'SIN CONDICIÓN'})`);
-        setRucNoEncontrado(ruc);
         return;
       }
 
       if (data.razon_social) setClienteRazonSocial(data.razon_social);
       if (data.direccion) setClienteDireccion(data.direccion);
       setRucValidado(true);
+      setPruebaConsulta(data.prueba_identidad);
       setRucInfo({ razon_social: data.razon_social, condicion: data.condicion, estado: data.estado });
     } catch (err) {
       if (reqSeq !== rucReqSeqRef.current) return;
@@ -1018,7 +1023,6 @@ export default function VentasPage() {
       const status = err.response?.status;
       if (status === 404) {
         setError(err.response?.data?.mensaje || 'No se encontró información para ese RUC en SUNAT');
-        setRucNoEncontrado(ruc);
       } else if (status === 400) {
         setError(err.response?.data?.mensaje || 'El RUC ingresado no es válido');
       } else {
@@ -1027,6 +1031,51 @@ export default function VentasPage() {
     } finally {
       if (reqSeq === rucReqSeqRef.current) {
         setBuscandoRuc(false);
+      }
+    }
+  };
+
+  const descartarDatosComprador = () => {
+    invalidarIdentidad();
+    cancelarConsultaDni();
+    cancelarConsultaRuc();
+    setClienteDoc('');
+    setClienteNombres('');
+    setClienteApellidos('');
+    setClienteRuc('');
+    setClienteRazonSocial('');
+    setClienteDireccion('');
+    setRucInfo(null);
+    setRucValidado(false);
+    setClienteNombreNoCoincide(false);
+    setError('');
+  };
+
+  const confirmarDatosComprador = async () => {
+    if (!pruebaConsulta || confirmacionAbortRef.current) return;
+    const controlador = new AbortController();
+    confirmacionAbortRef.current = controlador;
+    setConfirmandoIdentidad(true);
+    setError('');
+    const factura = tipoComprobante === 'Factura';
+    try {
+      const { data } = await api.post('/consulta/confirmar-identidad', {
+        tipo: factura ? 'RUC' : clienteTipoDoc,
+        numero: factura ? clienteRuc : clienteDoc.trim(),
+        nombres: factura ? clienteRazonSocial : clienteNombres.trim(),
+        apellidos: factura ? clienteDireccion : clienteApellidos.trim(),
+        prueba_identidad: pruebaConsulta,
+      }, { signal: controlador.signal });
+      if (!controlador.signal.aborted) setPruebaIdentidad(data.prueba_identidad);
+    } catch (err) {
+      if (!controlador.signal.aborted) {
+        if (err.response?.data?.codigo === 'IDENTIDAD_NO_VERIFICADA') invalidarIdentidad();
+        setError(err.response?.data?.mensaje || 'No se pudo confirmar la identificación del comprador. Reintenta.');
+      }
+    } finally {
+      if (confirmacionAbortRef.current === controlador) {
+        confirmacionAbortRef.current = null;
+        setConfirmandoIdentidad(false);
       }
     }
   };
@@ -1142,6 +1191,9 @@ export default function VentasPage() {
           ...(tipoComprobante === 'Factura'
             ? {
                 cliente_ruc: clienteRuc,
+                cliente_razon_social: clienteRazonSocial,
+                cliente_direccion: clienteDireccion,
+                prueba_identidad: pruebaIdentidad,
               }
             : {}),
         };
@@ -1162,7 +1214,7 @@ export default function VentasPage() {
           setError('Sin respuesta del servidor. Consulta el cobro antes de reintentar.');
         } else {
           localStorage.removeItem(cobroKey);
-          if (err.response?.data?.codigo === 'IDENTIDAD_NO_VERIFICADA') setPruebaIdentidad('');
+          if (err.response?.data?.codigo === 'IDENTIDAD_NO_VERIFICADA') invalidarIdentidad();
           setError(err.response?.data?.mensaje || err.response?.data?.message || 'Error al realizar venta');
         }
       } finally {
@@ -1213,6 +1265,9 @@ export default function VentasPage() {
       ...(tipoComprobante === 'Factura'
         ? {
             cliente_ruc: clienteRuc,
+            cliente_razon_social: clienteRazonSocial,
+            cliente_direccion: clienteDireccion,
+            prueba_identidad: pruebaIdentidad,
           }
         : {}),
     };
@@ -1227,6 +1282,8 @@ export default function VentasPage() {
     clienteNombres,
     pruebaIdentidad,
     clienteRuc,
+    clienteRazonSocial,
+    clienteDireccion,
   ]);
 
   const registrarCancelacionMercadoPago = useCallback((id) => {
@@ -1341,7 +1398,7 @@ export default function VentasPage() {
         setFlowOrden(data);
         setFlowMensajeEstado(`Orden creada en ${nombrePasarela}. Escanea el QR o abre el enlace para completar el pago.`);
       } catch (err) {
-        if (err.response?.data?.codigo === 'IDENTIDAD_NO_VERIFICADA') setPruebaIdentidad('');
+        if (err.response?.data?.codigo === 'IDENTIDAD_NO_VERIFICADA') invalidarIdentidad();
         setError(err.response?.data?.mensaje || `No se pudo iniciar el cobro con ${nombrePasarela}.`);
       } finally {
         setLoading(false);
@@ -1814,10 +1871,11 @@ export default function VentasPage() {
               <select
                 id="tipo-comprobante"
                 value={tipoComprobante}
-                disabled={carritoBloqueado}
+                disabled={carritoBloqueado || confirmandoIdentidad}
                 onChange={(e) => {
                   cancelarConsultaDni();
                   cancelarConsultaRuc();
+                  invalidarIdentidad();
                   setTipoComprobante(e.target.value);
                   setError('');
                 }}
@@ -1837,7 +1895,7 @@ export default function VentasPage() {
 
             {/* DEC-VEN-02: Art. 8.3.10 R.S. 007-99/SUNAT para Boleta */}
             {tipoComprobante === 'Boleta' && (
-              <fieldset className="mb-3 space-y-2.5" disabled={carritoBloqueado}>
+              <fieldset className="mb-3 space-y-2.5" disabled={carritoBloqueado || confirmandoIdentidad}>
                 <label className="flex items-start gap-2 text-xs text-gray-700 cursor-pointer">
                   <input
                     type="checkbox"
@@ -1868,7 +1926,7 @@ export default function VentasPage() {
                           setClienteDoc('');
                           setClienteNombres('');
                           setClienteApellidos('');
-                          setPruebaIdentidad('');
+                          invalidarIdentidad();
                           setClienteNombreNoCoincide(false);
                         }}
                         className="w-full rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
@@ -1897,7 +1955,7 @@ export default function VentasPage() {
                             if (val !== clienteDoc) {
                               setClienteNombres('');
                               setClienteApellidos('');
-                              setPruebaIdentidad('');
+                              invalidarIdentidad();
                             }
                             setClienteDoc(val);
                             setClienteNombreNoCoincide(false);
@@ -1942,7 +2000,7 @@ export default function VentasPage() {
                         numero={clienteDoc}
                         bloqueado={carritoBloqueado}
                         iniciarConsulta={() => {
-                          setPruebaIdentidad('');
+                          invalidarIdentidad();
                           setClienteNombres('');
                           setClienteApellidos('');
                         }}
@@ -1950,7 +2008,7 @@ export default function VentasPage() {
                           if (numero) setClienteDoc(numero);
                           setClienteNombres(nombres);
                           setClienteApellidos(apellidos);
-                          setPruebaIdentidad(prueba_identidad);
+                          setPruebaConsulta(prueba_identidad);
                         }}
                       />
                     )}
@@ -1986,7 +2044,7 @@ export default function VentasPage() {
             )}
 
             {tipoComprobante === 'Factura' && (
-              <fieldset className="mb-3 space-y-2" disabled={carritoBloqueado}>
+              <fieldset className="mb-3 space-y-2" disabled={carritoBloqueado || confirmandoIdentidad}>
                 <div>
                   <label className="mb-1 block text-sm font-medium text-gray-700">RUC <span className="text-red-500">*</span></label>
                   <div className="flex gap-2">
@@ -1997,6 +2055,7 @@ export default function VentasPage() {
                         cancelarConsultaRuc();
                         const val = e.target.value.replace(/\D/g, '').slice(0, 11);
                         setClienteRuc(val);
+                        invalidarIdentidad();
                         setRucValidado(false);
                         setRucInfo(null);
                         setClienteRazonSocial('');
@@ -2010,7 +2069,7 @@ export default function VentasPage() {
                     <button
                       type="button"
                       onClick={() => buscarRuc()}
-                      disabled={clienteRuc.length !== 11 || buscandoRuc || rucValidado || clienteRuc === rucNoEncontrado}
+                      disabled={clienteRuc.length !== 11 || buscandoRuc}
                       title="Consultar SUNAT"
                       className="rounded-lg bg-indigo-500 px-3 py-2 text-white transition-colors hover:bg-indigo-600 disabled:opacity-50"
                     >
@@ -2047,6 +2106,34 @@ export default function VentasPage() {
                   />
                 </div>
               </fieldset>
+            )}
+
+            {pruebaConsulta && (tipoComprobante === 'Factura' || requiereIdentificacionBoleta) && (
+              <div className="mb-3 space-y-2 rounded-lg border border-indigo-200 bg-indigo-50 p-3 text-sm text-indigo-900">
+                {pruebaIdentidad ? (
+                  <p role="status">Datos confirmados con el cliente.</p>
+                ) : (
+                  <>
+                    <p>Lee los datos al cliente y confirma que le pertenecen.</p>
+                    <button
+                      type="button"
+                      onClick={confirmarDatosComprador}
+                      disabled={carritoBloqueado || confirmandoIdentidad}
+                      className="rounded-lg bg-indigo-700 px-3 py-2 font-semibold text-white disabled:opacity-60"
+                    >
+                      {confirmandoIdentidad ? 'Confirmando datos…' : 'El cliente confirma sus datos'}
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={descartarDatosComprador}
+                  disabled={carritoBloqueado || confirmandoIdentidad}
+                  className="ml-2 rounded-lg border border-indigo-200 bg-white px-3 py-2 font-medium disabled:opacity-60"
+                >
+                  Los datos no coinciden
+                </button>
+              </div>
             )}
 
             <select

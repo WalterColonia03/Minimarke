@@ -1,4 +1,4 @@
-const { identidadVerificada, MENSAJE_VERIFICACION } = require('../services/identidadBoleta.service');
+const { datosIdentidad, identidadVerificada, MENSAJE_VERIFICACION } = require('../services/identidadBoleta.service');
 /**
  * server/controllers/flow.controller.js
  *
@@ -28,7 +28,6 @@ const flowService = require('../services/flow.service');
 const mercadoPago = require('../services/mercadoPago.service');
 const reembolsosMercadoPago = require('../services/reembolsoMercadoPago.service');
 const { consumirStockFIFO, calcularStockVigente } = require('../services/inventario.service');
-const { consultarRucSunat } = require('../services/consulta.service');
 const { validarIdentificacionAdquirenteBoleta } = require('../utils/caja');
 const { validarRucPeru } = require('../utils/ruc');
 const {
@@ -115,7 +114,11 @@ function coincideCarritoMercadoPago(pago, body) {
 
   const texto = valor => typeof valor === 'string' ? valor.trim() : '';
   if (tipo === 'Factura') {
-    return pago.payload_venta.factura_ruc === texto(body.cliente_ruc);
+    return pago.payload_venta.factura_ruc === texto(body.cliente_ruc) &&
+      (!body.prueba_identidad || (
+        (pago.payload_venta.factura_razon_social || '') === texto(body.cliente_razon_social) &&
+        (pago.payload_venta.factura_direccion || '') === texto(body.cliente_direccion)
+      ));
   }
 
   const identificacion = pago.payload_venta.identificacion_boleta;
@@ -382,25 +385,13 @@ const crearOrden = async (req, res) => {
       if (!validRuc.ok) {
         return res.status(400).json({ mensaje: validRuc.error });
       }
-      const opcionesSunat = process.env.NODE_ENV === 'test'
-        ? { mockMode: req.get('x-test-sunat-mode') }
-        : {};
-      let datosRuc;
-      try {
-        datosRuc = await consultarRucSunat(rucLimpio, opcionesSunat);
-      } catch (err) {
-        return res.status(err.status || 502).json({ mensaje: err.mensaje || 'No se pudo verificar el RUC con SUNAT' });
+      const razon = typeof req.body.cliente_razon_social === 'string' ? req.body.cliente_razon_social.trim() : '';
+      const direccion = typeof req.body.cliente_direccion === 'string' ? req.body.cliente_direccion.trim() : '';
+      if (!razon || !identidadVerificada(req, datosIdentidad('RUC', rucLimpio, razon, direccion))) {
+        return res.status(400).json({ mensaje: MENSAJE_VERIFICACION, codigo: 'IDENTIDAD_NO_VERIFICADA' });
       }
-      const estadoSunat = typeof datosRuc?.estado === 'string' ? datosRuc.estado.trim().toUpperCase() : '';
-      const condicionSunat = typeof datosRuc?.condicion === 'string' ? datosRuc.condicion.trim().toUpperCase() : '';
-      if (estadoSunat !== 'ACTIVO') {
-        return res.status(400).json({ mensaje: `RUC no habilitado en SUNAT (estado: ${datosRuc?.estado || 'SIN ESTADO'})` });
-      }
-      if (condicionSunat !== 'HABIDO') {
-        return res.status(400).json({ mensaje: `RUC con domicilio no acreditado en SUNAT (condición: ${datosRuc?.condicion || 'SIN CONDICIÓN'})` });
-      }
-      razonSocialFinal = datosRuc.razon_social || null;
-      direccionFinal = datosRuc.direccion || null;
+      razonSocialFinal = razon;
+      direccionFinal = direccion || null;
     }
 
     const moneda = usarMercadoPago ? 'PEN' : flowService.obtenerMonedaConfigurada();

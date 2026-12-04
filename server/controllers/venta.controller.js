@@ -1,9 +1,8 @@
-const { identidadVerificada, MENSAJE_VERIFICACION } = require('../services/identidadBoleta.service');
+const { datosIdentidad, identidadVerificada, MENSAJE_VERIFICACION } = require('../services/identidadBoleta.service');
 const { Op } = require('sequelize');
 const { sequelize, Venta, DetalleVenta, Producto, Usuario, Cliente, Turno, MovimientoCaja, Configuracion, BajaInventario, PagoFlow } = require('../models');
 const { presentarVenta } = require('../presenters/venta.presenter');
 const { consumirStockFIFO, revertirConsumo, calcularStockVigente } = require('../services/inventario.service');
-const { consultarRucSunat } = require('../services/consulta.service');
 const reembolsos = require('../services/reembolsoFlow.service');
 const reembolsosMercadoPago = require('../services/reembolsoMercadoPago.service');
 const { inicioDiaPeru, finDiaPeruExclusivo } = require('../utils/fechas');
@@ -398,25 +397,13 @@ const registrar = async (req, res) => {
       if (!validRuc.ok) {
         return res.status(400).json({ mensaje: validRuc.error });
       }
-      const opcionesSunat = process.env.NODE_ENV === 'test'
-        ? { mockMode: req.get('x-test-sunat-mode') }
-        : {};
-      let datosRuc;
-      try {
-        datosRuc = await consultarRucSunat(rucLimpio, opcionesSunat);
-      } catch (err) {
-        return res.status(err.status || 502).json({ mensaje: err.mensaje || 'No se pudo verificar el RUC con SUNAT' });
+      const razon = typeof req.body.cliente_razon_social === 'string' ? req.body.cliente_razon_social.trim() : '';
+      const direccion = typeof req.body.cliente_direccion === 'string' ? req.body.cliente_direccion.trim() : '';
+      if (!razon || !identidadVerificada(req, datosIdentidad('RUC', rucLimpio, razon, direccion))) {
+        return res.status(400).json({ mensaje: MENSAJE_VERIFICACION, codigo: 'IDENTIDAD_NO_VERIFICADA' });
       }
-      const estadoSunat = typeof datosRuc?.estado === 'string' ? datosRuc.estado.trim().toUpperCase() : '';
-      const condicionSunat = typeof datosRuc?.condicion === 'string' ? datosRuc.condicion.trim().toUpperCase() : '';
-      if (estadoSunat !== 'ACTIVO') {
-        return res.status(400).json({ mensaje: `RUC no habilitado en SUNAT (estado: ${datosRuc?.estado || 'SIN ESTADO'})` });
-      }
-      if (condicionSunat !== 'HABIDO') {
-        return res.status(400).json({ mensaje: `RUC con domicilio no acreditado en SUNAT (condición: ${datosRuc?.condicion || 'SIN CONDICIÓN'})` });
-      }
-      razonSocialFinal = datosRuc.razon_social || null;
-      direccionFinal = datosRuc.direccion || null;
+      razonSocialFinal = razon;
+      direccionFinal = direccion || null;
     }
 
     let montoRecibidoCentavos = null;

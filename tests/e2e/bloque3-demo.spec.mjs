@@ -281,13 +281,14 @@ test.describe('[BLOQUE-3-E2E] Demostraciones críticas en navegador real + Postg
       nombres: 'Elena Maria',
       apellidos: 'Quispe Torres',
       vigencia: 'vigente',
-      prueba_identidad: pruebaIdentidadSintetica(tokenCajero, 'CE', numeroCe, 'Elena Maria', 'Quispe Torres'),
+      prueba_identidad: pruebaIdentidadSintetica(tokenCajero, 'CE', numeroCe, 'Elena Maria', 'Quispe Torres', 'consultada'),
     } }));
     await idBox.getByPlaceholder('Ej. 001234567').fill(numeroCe);
     await idBox.getByText(/consultar carné en Verifik/i).click();
     await idBox.getByLabel('Fecha de nacimiento para la consulta').fill('1990-01-01');
     await idBox.getByRole('button', { name: 'Enviar consulta' }).click();
     await expect(idBox.getByPlaceholder('Nombres del adquirente')).toHaveValue('Elena Maria');
+    await page.getByRole('button', { name: 'El cliente confirma sus datos' }).click();
     await page.getByPlaceholder('Monto recibido').fill('50.00');
     await expect(page.getByRole('button', { name: /realizar venta/i })).toBeEnabled();
     await page.getByRole('button', { name: /realizar venta/i }).click();

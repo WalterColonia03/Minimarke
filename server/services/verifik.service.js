@@ -26,8 +26,9 @@ async function pedirVerifik(url, opciones, tipo) {
     throw errorConsulta(503, NO_DISPONIBLE);
   }
 
-  if (respuesta.status === 404 && tipo === 'CE') {
-    throw errorConsulta(404, 'Verifik no encontró el carné. Revisa los datos de la consulta.');
+  if (respuesta.status === 404 && tipo !== 'Pasaporte') {
+    const documento = tipo === 'CE' ? 'carné' : tipo;
+    throw errorConsulta(404, 'Verifik no encontró el ' + documento + '. Revisa los datos de la consulta.');
   }
   if (tipo === 'Pasaporte' && [400, 404, 409, 422].includes(respuesta.status)) {
     throw errorConsulta(422, 'Verifik no pudo leer el pasaporte. Prueba con una imagen clara.');
@@ -44,7 +45,7 @@ async function pedirVerifik(url, opciones, tipo) {
 function exportarNombres(persona) {
   const nombres = typeof persona?.firstName === 'string' ? persona.firstName.trim() : '';
   const apellidos = typeof persona?.lastName === 'string' ? persona.lastName.trim() : '';
-  if (!nombres || !apellidos || nombres.length > 150 || apellidos.length > 150) {
+  if (!nombres || !apellidos || nombres.length > 150 || apellidos.length > 150 || nombres.length + apellidos.length + 1 > 255) {
     throw errorConsulta(422, 'Verifik no devolvió un nombre completo. Reintenta con el documento correcto.');
   }
   return { nombres, apellidos };
@@ -104,4 +105,35 @@ async function leerPasaporteVerifik({ imagen, tipo_imagen: tipo }) {
   return { ...exportarNombres(datos), numero, resultado: 'lectura_ocr' };
 }
 
-module.exports = { consultarCeVerifik, leerPasaporteVerifik };
+async function consultarRegistroVerifik(ruta, tipo, numero) {
+  const url = new URL(ruta, ORIGEN);
+  url.searchParams.set('documentType', tipo);
+  url.searchParams.set('documentNumber', numero);
+  const datos = await pedirVerifik(url, { method: 'GET' }, tipo);
+  if (datos?.documentNumber !== numero || datos?.documentType !== tipo) {
+    throw errorConsulta(422, 'Verifik devolvió otro documento. Revisa el dato y vuelve a consultar.');
+  }
+  return datos;
+}
+
+async function consultarDniVerifik(dni) {
+  const identidad = await consultarRegistroVerifik('/v3/pe/cedula', 'DNI', dni);
+  const { nombres, apellidos } = exportarNombres(identidad);
+  return { nombres, apellido_paterno: apellidos, apellido_materno: '', nombre_completo: nombres + ' ' + apellidos };
+}
+
+async function consultarRucVerifik(ruc) {
+  const ficha = await consultarRegistroVerifik('/v3/pe/company', 'RUC', ruc);
+  const razon = typeof ficha.businessName === 'string' ? ficha.businessName.trim() : '';
+  if (!razon || razon.length > 255) throw errorConsulta(422, 'Verifik no devolvió una razón social utilizable.');
+  return {
+    ruc,
+    razon_social: razon,
+    nombre: razon,
+    estado: typeof ficha.stateTaxpayer === 'string' ? ficha.stateTaxpayer.trim() : null,
+    condicion: typeof ficha.conditionTaxpayer === 'string' ? ficha.conditionTaxpayer.trim() : null,
+    direccion: typeof ficha.address === 'string' ? ficha.address.trim() || null : null,
+  };
+}
+
+module.exports = { consultarCeVerifik, leerPasaporteVerifik, consultarDniVerifik, consultarRucVerifik };

@@ -6,6 +6,8 @@
 // Privacidad (Ley N.° 29733): jamás imprimir DNI, RUC ni payloads de RENIEC/SUNAT
 // en logs del servidor.
 
+const { consultarDniVerifik, consultarRucVerifik } = require('./verifik.service');
+
 const BASE_URL = 'https://api.decolecta.com/v1';
 const DEFAULT_TIMEOUT_MS = 5000;
 
@@ -163,7 +165,10 @@ const resolverMockSunatSiTest = async (ruc, opciones = {}) => {
 };
 
 const consultarDniReniec = async (dni, opciones = {}) => {
-  const token = process.env.APIS_PERU_TOKEN;
+  const token = process.env.APIS_PERU_TOKEN?.trim();
+  if (!token && process.env.VERIFIK_API_TOKEN?.trim()) {
+    return consultarDniVerifik(dni);
+  }
   if (!token) {
     throw {
       status: 503,
@@ -305,6 +310,14 @@ const consultarRucDetallado = async (ruc, opciones = {}) => {
     };
   }
 
+  if (data?.numero_documento != null && String(data.numero_documento).trim() !== ruc) {
+    return {
+      resultado: 'no_disponible',
+      codigo: 'SUNAT_NO_DISPONIBLE',
+      mensaje: 'La respuesta tributaria no coincide con el RUC consultado.',
+    };
+  }
+
   // Algunos RUC inexistentes vuelven con 200 OK pero sin razón social.
   const razonSocial = typeof data?.razon_social === 'string' ? data.razon_social.trim() : '';
   if (!razonSocial) {
@@ -332,7 +345,12 @@ const consultarRucDetallado = async (ruc, opciones = {}) => {
 };
 
 const consultarRucSunat = async (ruc, opciones = {}) => {
-  const res = await consultarRucDetallado(ruc, opciones);
+  let res;
+  if (opciones.paraVenta && !process.env.APIS_PERU_TOKEN?.trim() && process.env.VERIFIK_API_TOKEN?.trim()) {
+    res = await resolverMockSunatSiTest(ruc, opciones);
+    if (!res) return consultarRucVerifik(ruc);
+  }
+  res ||= await consultarRucDetallado(ruc, opciones);
   if (res.resultado === 'encontrado') {
     return res.datos;
   }
