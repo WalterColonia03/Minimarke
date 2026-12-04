@@ -167,7 +167,8 @@ const resolverMockSunatSiTest = async (ruc, opciones = {}) => {
 
 const consultarDniReniec = async (dni, opciones = {}) => {
   const token = process.env.APIS_PERU_TOKEN?.trim();
-  if (!token && process.env.VERIFIK_API_TOKEN?.trim()) {
+  const verifikDisponible = Boolean(process.env.VERIFIK_API_TOKEN?.trim());
+  if (!token && verifikDisponible) {
     return consultarDniVerifik(dni);
   }
   if (!token) {
@@ -186,6 +187,7 @@ const consultarDniReniec = async (dni, opciones = {}) => {
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
+    if (verifikDisponible) return consultarDniVerifik(dni);
     console.error(`Error de red/timeout al consultar RENIEC (${err?.name || 'Error'})`);
     throw {
       status: 503,
@@ -198,6 +200,9 @@ const consultarDniReniec = async (dni, opciones = {}) => {
     throw { status: 404, codigo: 'RENIEC_NO_ENCONTRADO', mensaje: 'DNI no encontrado en RENIEC' };
   }
   if (!response.ok) {
+    if (verifikDisponible && ([401, 403, 429].includes(response.status) || response.status >= 500)) {
+      return consultarDniVerifik(dni);
+    }
     console.error(`Error HTTP al consultar RENIEC: status=${response.status}`);
     throw {
       status: 503,
@@ -210,6 +215,7 @@ const consultarDniReniec = async (dni, opciones = {}) => {
   try {
     data = await response.json();
   } catch {
+    if (verifikDisponible) return consultarDniVerifik(dni);
     console.error('Respuesta de RENIEC no es JSON válido');
     throw {
       status: 503,
@@ -347,10 +353,19 @@ const consultarRucDetallado = async (ruc, opciones = {}) => {
 
 const consultarRucSunat = async (ruc, opciones = {}) => {
   let res;
-  if (opciones.paraVenta && (cromaConfigurado() ||
-      (!process.env.APIS_PERU_TOKEN?.trim() && process.env.VERIFIK_API_TOKEN?.trim()))) {
+  const verifikDisponible = opciones.paraVenta && Boolean(process.env.VERIFIK_API_TOKEN?.trim());
+  const usarCroma = opciones.paraVenta && cromaConfigurado();
+  if (usarCroma || (verifikDisponible && !process.env.APIS_PERU_TOKEN?.trim())) {
     res = await resolverMockSunatSiTest(ruc, opciones);
-    if (!res) return cromaConfigurado() ? consultarRucCroma(ruc) : consultarRucVerifik(ruc);
+    if (!res) {
+      if (!usarCroma) return { ...await consultarRucVerifik(ruc), proveedor: 'Verifik' };
+      try {
+        return await consultarRucCroma(ruc, verifikDisponible ? 12000 : undefined);
+      } catch (error) {
+        if (!verifikDisponible || error.status !== 503) throw error;
+        return { ...await consultarRucVerifik(ruc), proveedor: 'Verifik' };
+      }
+    }
   }
   res ||= await consultarRucDetallado(ruc, opciones);
   if (res.resultado === 'encontrado') {

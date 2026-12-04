@@ -23,6 +23,10 @@ test.beforeEach(async () => {
   solicitudes = [];
   globalThis.fetch = async (url, opciones) => {
     const destino = new URL(url);
+    if (destino.origin === 'https://api.decolecta.com' && destino.pathname === '/v1/reniec/dni') {
+      solicitudes.push(destino.pathname);
+      return Response.json({}, { status: 401 });
+    }
     if (destino.origin === 'https://api.mercadopago.com') {
       if (destino.pathname === '/v1/orders' && opciones.method === 'POST') {
         const solicitud = JSON.parse(opciones.body);
@@ -196,7 +200,17 @@ test('RUC de Croma en factura exige ficha coincidente, activa, habida y cotejada
   let fichaCroma = { ...datos, found: false };
   let statusCroma = 200;
   let consultasTrabajo = 0;
+  let consultasRespaldo = 0;
+  let respaldoDisponible = false;
   globalThis.fetch = async (url, opciones) => {
+    if (url.origin === origen && url.pathname === '/v3/pe/company') {
+      consultasRespaldo += 1;
+      expect(url.searchParams.get('documentNumber')).toBe(ruc);
+      return respaldoDisponible
+        ? Response.json({ data: { documentType: 'RUC', documentNumber: ruc, businessName: 'Empresa de respaldo',
+          stateTaxpayer: 'ACTIVO', conditionTaxpayer: 'HABIDO', address: datos.fiscal_address } })
+        : Response.json({}, { status: 503 });
+    }
     if (url.href === 'https://api.croma.run/jobs/run_prueba') {
       consultasTrabajo += 1;
       expect(opciones.method).toBeUndefined();
@@ -220,15 +234,20 @@ test('RUC de Croma en factura exige ficha coincidente, activa, habida y cotejada
   await consultar().expect(400);
   fichaCroma = { ...datos, status: 'BAJA DE OFICIO' };
   await consultar().expect(400);
+  expect(consultasRespaldo).toBe(0);
   statusCroma = 429;
   const indisponible = await consultar().expect(503);
   expect(indisponible.body).not.toHaveProperty('prueba_identidad');
+  respaldoDisponible = true;
+  const respaldada = await consultar().expect(200);
+  expect(respaldada.body).toMatchObject({ proveedor: 'Verifik', razon_social: 'Empresa de respaldo', prueba_identidad: expect.any(String) });
+  expect(consultasRespaldo).toBe(2);
 
   fichaCroma = datos;
   statusCroma = 202;
   const ficha = await consultar().expect('Cache-Control', 'no-store').expect(200);
   expect(consultasTrabajo).toBe(2);
-  expect(ficha.body).toMatchObject({ ruc, razon_social: datos.name, direccion: datos.fiscal_address, prueba_identidad: expect.any(String) });
+  expect(ficha.body).toMatchObject({ ruc, proveedor: 'Croma', razon_social: datos.name, direccion: datos.fiscal_address, prueba_identidad: expect.any(String) });
   const confirmada = await request(app).post('/api/consulta/confirmar-identidad').set('Authorization', auth)
     .send({ tipo: 'RUC', numero: ruc, nombres: datos.name, apellidos: datos.fiscal_address, prueba_identidad: ficha.body.prueba_identidad }).expect(200);
   const venta = { metodo_pago: 'Efectivo', monto_recibido: 10, tipo_comprobante: 'Factura', cliente_ruc: ruc,
@@ -390,10 +409,12 @@ test('Mercado Pago exige identidad del proveedor antes de crear la orden y confi
 
 test('la clave de Verifik cubre DNI y RUC de caja sin Decolecta', async () => {
   const auth = 'Bearer ' + vendedor.token;
+  process.env.APIS_PERU_TOKEN = 'credencial-sintetica-rechazada';
   const dni = await request(app).get('/api/consulta/dni/45678912')
     .set('Authorization', auth).expect(200);
   expect(dni.body).toMatchObject({ nombres: 'Eva Prueba', apellidos: 'Ejemplo DNI', prueba_identidad: expect.any(String) });
   expect(dni.body).not.toHaveProperty('dateOfBirth');
+  process.env.APIS_PERU_TOKEN = '';
 
   const baseRuc = '2051122334';
   const { calcularDigitoVerificadorRuc } = await import('../../server/utils/ruc.js');
@@ -420,7 +441,7 @@ test('la clave de Verifik cubre DNI y RUC de caja sin Decolecta', async () => {
   const cobrada = await request(app).post('/api/ventas').set('Authorization', auth)
     .send({ ...venta, prueba_identidad: confirmada.body.prueba_identidad }).expect(201);
   expect(cobrada.body).toMatchObject({ cliente_ruc: ruc, cliente_razon_social: 'Empresa Verifik de Prueba', cliente_direccion: 'Av. Pruebas 123' });
-  expect(solicitudes).toEqual(['/v3/pe/cedula', '/v3/pe/company', '/v3/pe/company']);
+  expect(solicitudes).toEqual(['/v1/reniec/dni', '/v3/pe/cedula', '/v3/pe/company', '/v3/pe/company']);
   const { Venta, MovimientoCaja, Producto, EntradaMercaderia } = getModels();
   expect(await Venta.count()).toBe(1);
   expect(await MovimientoCaja.sum('monto', { where: { tipo: 'Venta', metodo: 'Efectivo' } })).toBe(10);

@@ -1020,7 +1020,7 @@ export default function VentasPage() {
       if (data.direccion) setClienteDireccion(data.direccion);
       setRucValidado(true);
       setPruebaConsulta(data.prueba_identidad);
-      setRucInfo({ razon_social: data.razon_social, condicion: data.condicion, estado: data.estado });
+      setRucInfo({ razon_social: data.razon_social, condicion: data.condicion, estado: data.estado, proveedor: data.proveedor });
     } catch (err) {
       if (reqSeq !== rucReqSeqRef.current) return;
       if (err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError' || err?.name === 'AbortError') return;
@@ -2091,6 +2091,7 @@ export default function VentasPage() {
                   {rucValidado && rucInfo && (
                     <p className="mt-1 text-xs font-medium text-emerald-600">
                       ✓ {rucInfo.razon_social} — {rucInfo.estado} / {rucInfo.condicion}
+                      {rucInfo.proveedor && ` · Fuente: ${rucInfo.proveedor}`}
                     </p>
                   )}
                 </div>

@@ -29,13 +29,13 @@ async function esperarConsulta(job, opciones, signal) {
   return null;
 }
 
-async function consultarCroma(ruta, campos) {
+async function consultarCroma(ruta, campos, timeoutMs = 40000) {
   const token = tokenCroma();
   const noDisponible = () => errorConsulta(503, 'Croma no está disponible para esta consulta. Vuelve a intentarlo.');
   if (!token) throw noDisponible();
 
   const headers = { Authorization: 'Bearer ' + token, Accept: 'application/json' };
-  const signal = AbortSignal.timeout(40000);
+  const signal = AbortSignal.timeout(timeoutMs);
   const opciones = { headers, redirect: 'error', signal };
   let datos;
   try {
@@ -58,8 +58,8 @@ async function consultarCroma(ruta, campos) {
   return datos;
 }
 
-async function consultarRucCroma(ruc) {
-  const datos = await consultarCroma('/pe/sunat/ruc/v1', { ruc });
+async function consultarRucCroma(ruc, timeoutMs) {
+  const datos = await consultarCroma('/pe/sunat/ruc/v1', { ruc }, timeoutMs);
   if (!datos.found) throw errorConsulta(404, 'RUC no encontrado en SUNAT mediante Croma.');
   const razonSocial = texto(datos.name);
   if (texto(datos.ruc) !== ruc || !razonSocial) {
@@ -72,6 +72,7 @@ async function consultarRucCroma(ruc) {
     estado: texto(datos.status),
     condicion: texto(datos.condition),
     direccion: texto(datos.fiscal_address),
+    proveedor: 'Croma',
   };
 }
 
