@@ -115,7 +115,8 @@ function coincideCarritoMercadoPago(pago, body) {
 // ─── GET /api/pagos/flow/config ──────────────────────────────────────────────
 const obtenerConfig = async (req, res) => {
   try {
-    const info = flowService.obtenerConfigPublicaFlow(opcionesFlowDesdeRequest(req));
+    const cobrosHistoricos = req.app.locals.cobrosHistoricos;
+    const usarMercadoPago = process.env.MP_CHECKOUT_ENABLED === 'true';
     const pendiente = await PagoFlow.findOne({
       where: { usuario_id: req.usuario.id, proveedor_pago: 'MercadoPago', en_espera_desde: null, estado: { [Op.in]: ['Pendiente', 'Conflicto'] } },
       order: [['id', 'DESC']],
@@ -150,9 +151,16 @@ const obtenerConfig = async (req, res) => {
         order: [['id', 'ASC']],
       });
     }
-    if (!pendiente && process.env.MP_CHECKOUT_ENABLED !== 'true') return res.status(200).json({ ...info, ...revision });
+    if (cobrosHistoricos && !pendiente && !usarMercadoPago) {
+      return res.status(200).json({
+        ...flowService.obtenerConfigPublicaFlow(opcionesFlowDesdeRequest(req)),
+        cobros_historicos: true,
+        ...revision,
+      });
+    }
     return res.status(200).json({
-      habilitado: mercadoPago.configurado(), moneda: 'PEN', proveedor_pago: 'MercadoPago',
+      habilitado: usarMercadoPago && mercadoPago.configurado(),
+      cobros_historicos: cobrosHistoricos, moneda: 'PEN', proveedor_pago: 'MercadoPago',
       ambiente: process.env.MP_ENVIRONMENT === 'production' ? 'produccion' : 'sandbox',
       orden_abierta: pendiente ? serializarPagoFlow(pendiente) : null,
       ...revision,
@@ -166,10 +174,12 @@ const obtenerConfig = async (req, res) => {
 // ─── POST /api/pagos/flow/crear ──────────────────────────────────────────────
 const crearOrden = async (req, res) => {
   let idempotencyKey = null;
+  const usarMercadoPago = process.env.MP_CHECKOUT_ENABLED === 'true';
+  const cobrosHistoricos = req.app.locals.cobrosHistoricos;
   const emailPagadorFinal = typeof req.body?.email_pagador === 'string' ? req.body.email_pagador.trim().toLowerCase() : '';
   try {
     if (!reembolsos.correoValido(emailPagadorFinal)) {
-      return res.status(400).json({ mensaje: 'Ingresa el correo del comprador para el pago y las devoluciones de Flow.' });
+      return res.status(400).json({ mensaje: 'Ingresa el correo del comprador para el cobro digital.' });
     }
 
     const idemp = extraerIdempotencyKey(req);
@@ -200,6 +210,13 @@ const crearOrden = async (req, res) => {
           idempotente: true,
         });
       }
+    }
+
+    if (!usarMercadoPago && !cobrosHistoricos) {
+      return res.status(503).json({ mensaje: 'Mercado Pago no está habilitado para cobros nuevos.' });
+    }
+    if (usarMercadoPago && !mercadoPago.configurado()) {
+      return res.status(503).json({ mensaje: 'Mercado Pago aún no está configurado en el servidor.' });
     }
 
     const {
@@ -364,10 +381,6 @@ const crearOrden = async (req, res) => {
       direccionFinal = datosRuc.direccion || null;
     }
 
-    const usarMercadoPago = process.env.MP_CHECKOUT_ENABLED === 'true';
-    if (usarMercadoPago && !mercadoPago.configurado()) {
-      return res.status(503).json({ mensaje: 'Configura el entorno y las credenciales de Mercado Pago en el servidor.' });
-    }
     const moneda = usarMercadoPago ? 'PEN' : flowService.obtenerMonedaConfigurada();
     const montoDecimal = centavosADecimalString(montoTotalCentavos);
     const commerceOrder = `MMK-${turnoActivo.id}-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`.slice(0, 64);
@@ -642,7 +655,7 @@ const confirmarPagoFlowPorToken = async (token, { req = null, origen = 'pos' } =
         body: {
           estado: 'Pendiente',
           ...(flowStatus.esperaPago && {
-            permite_espera: true,
+            permite_espera: req?.app?.locals?.cobrosHistoricos === true,
             mensaje: 'Pago pendiente. El código de pago está generado. Espera la acreditación de Mercado Pago antes de entregar los productos.',
           }),
           ...(flowStatus.permiteReintento && {
@@ -1185,6 +1198,9 @@ const reembolsarConflicto = async (req, res) => {
 };
 
 async function dejarEnEspera(req, res) {
+  if (!req.app.locals.cobrosHistoricos) {
+    return res.status(409).json({ mensaje: 'Resuelve la compra actual antes de atender a otro cliente.' });
+  }
   try {
     const pago = await PagoFlow.findOne({
       where: { flow_token: req.params.token, usuario_id: req.usuario.id, proveedor_pago: 'MercadoPago' },

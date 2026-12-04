@@ -7,6 +7,40 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+it('la caja vigente conserva efectivo y rechaza otros cobros digitales si Mercado Pago está deshabilitado', async () => {
+  await prepareCleanDatabase();
+  vi.stubEnv('MP_CHECKOUT_ENABLED', 'false');
+  vi.stubEnv('FLOW_MOCK_MODE', 'pagado');
+  const proveedor = vi.fn(async () => { throw Error('No se debe llamar a proveedores'); });
+  vi.stubGlobal('fetch', proveedor);
+  const app = createTestApp({ cobrosHistoricos: false });
+  const admin = await loginAs(app, 'CTA-ADM');
+  const vendedor = await loginAs(app, 'CTA-VEN1');
+  const { producto, entrada } = await createProductWithStock(app, admin.token, { precio: 10, cantidad: 2 });
+  const auth = 'Bearer ' + vendedor.token;
+  const post = (url, body) => request(app).post(url).set('Authorization', auth).send(body);
+  const items = [{ producto_id: producto.id, cantidad: 1 }];
+  await post('/api/caja/abrir', { monto_apertura: 100 }).expect(201);
+  const { body: config } = await request(app).get('/api/pagos/flow/config').set('Authorization', auth).expect(200);
+  expect(config).toMatchObject({ proveedor_pago: 'MercadoPago', habilitado: false, cobros_historicos: false });
+  await post('/api/pagos/flow/crear', { items, email_pagador: 'cliente@ejemplo.test' }).expect(503);
+  await post('/api/pagos/flow/mercadopago/orden-sintetica/espera', {}).expect(409);
+  for (const metodo_pago of ['Yape', 'Flow', 'MercadoPago']) {
+    await post('/api/ventas', { items, metodo_pago, referencia_pago: '002500' }).expect(400);
+  }
+  const { PagoFlow, Venta, Producto, EntradaMercaderia, MovimientoCaja } = getModels();
+  expect(proveedor).not.toHaveBeenCalled();
+  expect(await PagoFlow.count()).toBe(0);
+  expect(await Venta.count()).toBe(0);
+  expect(await MovimientoCaja.count({ where: { tipo: 'Venta' } })).toBe(0);
+  expect((await Producto.findByPk(producto.id)).stock).toBe(2);
+  expect((await EntradaMercaderia.findByPk(entrada.id)).cantidad_restante).toBe(2);
+  await post('/api/ventas', { items, metodo_pago: 'Efectivo', monto_recibido: 10 }).expect(201);
+  expect(await MovimientoCaja.sum('monto', { where: { tipo: 'Venta', metodo: 'Efectivo' } })).toBe(10);
+  expect((await Producto.findByPk(producto.id)).stock).toBe(1);
+  expect((await EntradaMercaderia.findByPk(entrada.id)).cantidad_restante).toBe(1);
+});
+
 it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmación una sola vez', async () => {
   await prepareCleanDatabase();
   vi.stubEnv('MP_CHECKOUT_ENABLED', 'true');
@@ -31,6 +65,7 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
       const body = JSON.parse(options.body);
       expect(options.headers['X-Idempotency-Key']).toBe(body.external_reference);
       expect(body).toMatchObject({ type: 'online', processing_mode: 'manual', total_amount: '25.00' });
+      expect(body.config.payment_method).toEqual({ not_allowed_types: ['ticket'], not_allowed_ids: ['pagoefectivo_atm', 'paycash'] });
       expect(body.items).toEqual([{ title: 'Compra Minimarket', unit_price: '25.00', quantity: 1 }]);
       creaciones.push(body.external_reference);
       if (perderSiguienteRespuesta) {

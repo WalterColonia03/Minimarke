@@ -255,14 +255,18 @@ const registrar = async (req, res) => {
       return res.status(400).json({ mensaje: 'La caja admite un solo medio por venta. Revisa los abonos antes de cobrar.' });
     }
 
+    if (metodo_pago === 'Yape' && req.app?.locals?.cobrosHistoricos !== true) {
+      return res.status(400).json({ mensaje: 'Para un cobro digital nuevo usa Mercado Pago desde Ventas.' });
+    }
+
     if (metodo_pago === 'Flow') {
       return res.status(400).json({
-        mensaje: 'Los pagos digitales con Flow Perú deben iniciarse y confirmarse mediante /api/pagos/flow.',
+        mensaje: 'Los cobros digitales deben iniciarse y confirmarse mediante el checkout de Mercado Pago.',
       });
     }
 
     if (!METODOS_PAGO_REGISTRO_DIRECTO.includes(metodo_pago)) {
-      return res.status(400).json({ mensaje: 'El método de pago debe ser Efectivo o Yape (para Flow usa /api/pagos/flow)' });
+      return res.status(400).json({ mensaje: 'Registra efectivo en caja o inicia el cobro digital desde el checkout de Mercado Pago.' });
     }
 
     const tipoComprobanteFinal =

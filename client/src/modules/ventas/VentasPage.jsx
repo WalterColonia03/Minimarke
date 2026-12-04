@@ -399,13 +399,13 @@ export default function VentasPage() {
   const [referenciaAbono, setReferenciaAbono] = useState('');
 
   // Pasarela digital Flow Perú (web.flow.cl/es-pe/)
-  const [flowConfig, setFlowConfig] = useState({ habilitado: false, moneda: 'PEN', ambiente: 'sandbox' });
+  const [flowConfig, setFlowConfig] = useState({ habilitado: false, proveedor_pago: 'MercadoPago', moneda: 'PEN', ambiente: 'sandbox' });
   const esMercadoPago = flowConfig.proveedor_pago === 'MercadoPago';
   const nombrePasarela = esMercadoPago ? 'Mercado Pago' : 'Flow Perú';
   const [flowEmailPagador, setFlowEmailPagador] = useState('');
   const [flowOrden, setFlowOrden] = useState(null);
   const cobroMercadoPagoAbierto = flowOrden?.proveedor_pago === 'MercadoPago';
-  const mostrarPasarela = flowConfig.habilitado || Boolean(flowOrden);
+  const mostrarPasarela = !flowConfig.cobros_historicos || flowConfig.habilitado || Boolean(flowOrden);
   const [qrGenerado, setQrGenerado] = useState(null);
   const flowQrDataUrl = qrGenerado && qrGenerado.enlace === flowOrden?.checkout_url ? qrGenerado.imagen : '';
   const [verificandoFlow, setVerificandoFlow] = useState(false);
@@ -1305,7 +1305,7 @@ export default function VentasPage() {
         setFlowOrden(data);
         setFlowMensajeEstado(`Orden creada en ${nombrePasarela}. Escanea el QR o abre el enlace para completar el pago.`);
       } catch (err) {
-        setError(err.response?.data?.mensaje || 'No se pudo iniciar el cobro con Flow Perú.');
+        setError(err.response?.data?.mensaje || `No se pudo iniciar el cobro con ${nombrePasarela}.`);
       } finally {
         setLoading(false);
       }
@@ -1995,6 +1995,7 @@ export default function VentasPage() {
             )}
 
             <select
+              aria-label="Medio de pago"
               value={metodoPago}
               disabled={cobroMercadoPagoAbierto || consultaPendiente}
               onChange={(e) => {
@@ -2011,8 +2012,8 @@ export default function VentasPage() {
               className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
             >
               <option value="Efectivo">Efectivo</option>
-              <option value="Yape">Yape / Plin (QR del comercio)</option>
-              {mostrarPasarela && <option value="Flow" disabled={Boolean(ordenCancelada)}>{nombrePasarela} (checkout)</option>}
+              {flowConfig.cobros_historicos && <option value="Yape">Yape / Plin (QR del comercio)</option>}
+              {mostrarPasarela && <option value="Flow" disabled={Boolean(ordenCancelada)}>{nombrePasarela}</option>}
             </select>
 
             {metodoPago === 'Flow' && (
@@ -2020,11 +2021,15 @@ export default function VentasPage() {
                 {avisoFlowInvalidado && !flowOrden && (
                   <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
                     <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    <span>El carrito cambió: genera un nuevo cobro en Flow Perú por S/ {total.toFixed(2)}.</span>
+                    <span>El carrito cambió: genera un nuevo cobro en {nombrePasarela} por S/ {total.toFixed(2)}.</span>
                   </div>
                 )}
 
-                {!flowOrden ? (
+                {!flowOrden && !flowConfig.habilitado ? (
+                  <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+                    Mercado Pago no está disponible en esta caja. Puedes cobrar en efectivo.
+                  </p>
+                ) : !flowOrden ? (
                   <div className="space-y-3 rounded-xl border-2 border-dashed border-sky-200 bg-sky-50/70 p-4">
                     <div className="flex items-center justify-between gap-2 text-sky-800">
                       <span className="flex items-center gap-1.5 text-sm font-semibold">
@@ -2140,7 +2145,7 @@ export default function VentasPage() {
               </div>
             )}
 
-            {metodoPago === 'Yape' && (
+            {flowConfig.cobros_historicos && metodoPago === 'Yape' && (
               <div className="mt-3 space-y-3">
                 {avisoYapeInvalidado && !yapeConfirmado && (
                   <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">

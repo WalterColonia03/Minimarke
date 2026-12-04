@@ -607,6 +607,7 @@ describe('[Bloque 3] Rutas y controladores Caja + Ventas (DEC-CAJ-01..03, DEC-VE
   const ventaRoutes = require('../../server/routes/venta.routes');
 
   const app = express();
+  app.locals.cobrosHistoricos = true;
   app.use(express.json());
   app.use('/api/caja', cajaRoutes);
   app.use('/api/ventas', ventaRoutes);

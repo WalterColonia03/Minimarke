@@ -15,7 +15,7 @@ const inicial = {
   transactions: { payments: [{ status: 'action_required', payment_method: { id: 'pagoefectivo_atm' } }] },
 };
 
-test.beforeEach(async () => {
+test.beforeEach(async ({}, testInfo) => {
   await prepareCleanDatabase();
   orden = structuredClone(inicial);
   Object.assign(process.env, entornoSimulado);
@@ -37,7 +37,7 @@ test.beforeEach(async () => {
     if (url === api + '/' + orden.id) return Response.json(orden);
     throw Error('Servicio inesperado en la prueba de cola');
   };
-  const app = createTestApp({ serveClientDist: true });
+  const app = createTestApp({ serveClientDist: true, cobrosHistoricos: !testInfo.tags.includes('@mostrador') });
   const admin = await loginAs(app, 'CTA-ADM');
   const vendedor = await loginAs(app, 'CTA-VEN1');
   ({ producto, entrada } = await createProductWithStock(app, admin.token, { precio: 10, cantidad: 2 }));
@@ -147,6 +147,40 @@ test('mismo cliente: cancelar primero, vincular la venta y conservar el lote', a
   await saldo();
   const { PagoFlow, Venta } = getModels();
   expect((await PagoFlow.findOne()).venta_alternativa_id).toBe((await Venta.findOne()).id);
+});
+
+test('mostrador: efectivo y un único checkout digital que acredita antes de registrar la venta', { tag: '@mostrador' }, async ({ page }) => {
+  await ingresar(page);
+  await agregar(page);
+  const selector = page.getByRole('combobox', { name: 'Medio de pago' });
+  await expect(selector.locator('option')).toHaveText(['Efectivo', 'Mercado Pago']);
+  await selector.selectOption('Flow');
+  await page.getByLabel(/correo del comprador/i).fill('prueba@ejemplo.test');
+  await page.getByRole('button', { name: /generar cobro en mercado pago/i }).click();
+  await expect(page.getByRole('img', { name: 'QR de cobro Mercado Pago' })).toBeVisible();
+  await page.getByRole('button', { name: /verificar pago en mercado pago/i }).click();
+  await expect(page.getByText(/pago pendiente/i)).toBeVisible();
+  await expect(page.getByRole('button', { name: /dejar en espera/i })).toHaveCount(0);
+  await expect(selector).toBeDisabled();
+  const { PagoFlow, Venta, Producto, EntradaMercaderia, MovimientoCaja } = getModels();
+  expect(await Venta.count()).toBe(0);
+  expect(await MovimientoCaja.count({ where: { tipo: 'Venta' } })).toBe(0);
+  expect((await Producto.findByPk(producto.id)).stock).toBe(2);
+  expect((await EntradaMercaderia.findByPk(entrada.id)).cantidad_restante).toBe(2);
+
+  Object.assign(orden, { status: 'processed', status_detail: 'accredited', total_paid_amount: '10.00' });
+  orden.transactions.payments = [{ status: 'processed', status_detail: 'accredited', payment_method: { id: 'yape' } }];
+  await page.getByRole('button', { name: /verificar pago en mercado pago/i }).click();
+  await expect(page.getByText(/pago verificado por mercado pago/i)).toBeVisible();
+  expect(await Venta.count({ where: { proveedor_pago: 'MercadoPago', monto_total: 10 } })).toBe(1);
+  expect(await PagoFlow.count({ where: { proveedor_pago: 'MercadoPago', estado: 'Pagado' } })).toBe(1);
+  expect(await MovimientoCaja.sum('monto', { where: { tipo: 'Venta', metodo: 'Flow' } })).toBe(10);
+  expect(await MovimientoCaja.count({ where: { tipo: 'Venta', metodo: 'Efectivo' } })).toBe(0);
+  expect((await Producto.findByPk(producto.id)).stock).toBe(1);
+  expect((await EntradaMercaderia.findByPk(entrada.id)).cantidad_restante).toBe(1);
+  const cierre = await cerrar(page, 100);
+  expect(cierre.status()).toBe(200);
+  expect(Number((await cierre.json()).monto_esperado_efectivo)).toBe(100);
 });
 
 test('recarga tras perder respuesta de caja', async ({ page }) => {

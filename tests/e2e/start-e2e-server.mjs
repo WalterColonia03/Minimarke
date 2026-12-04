@@ -35,7 +35,7 @@ async function main() {
   const { createApp } = require(path.join(ROOT, 'server', 'app.js'));
   const port = Number(process.env.E2E_PORT || 4173);
   const host = '127.0.0.1';
-  const app = createApp({ serveClientDist: true });
+  const app = createApp({ serveClientDist: true, cobrosHistoricos: true });
 
   const server = app.listen(port, host, () => {
     console.log(`[e2e-server] Listening on http://${host}:${port} (SERVE_CLIENT_DIST=true)`);

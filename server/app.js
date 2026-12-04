@@ -63,6 +63,7 @@ const buildCorsOptions = (rawOrigin) => {
 
 const createApp = (options = {}) => {
   const app = express();
+  app.locals.cobrosHistoricos = process.env.NODE_ENV === 'test' && options.cobrosHistoricos === true;
   app.disable('x-powered-by');
 
   // Detrás de proxy inverso (Vercel o Nginx en Docker), confiar en 1 salto para

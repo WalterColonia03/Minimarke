@@ -31,7 +31,7 @@ export function getModels() {
 
 export function createTestApp(options = {}) {
   const appModule = getAppModule();
-  return appModule.createApp({ serveClientDist: false, ...options });
+  return appModule.createApp({ serveClientDist: false, cobrosHistoricos: true, ...options });
 }
 
 export async function prepareCleanDatabase() {
