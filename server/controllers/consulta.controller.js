@@ -1,5 +1,6 @@
 const { consultarDniReniec, consultarRucSunat } = require('../services/consulta.service');
 const { consultarCeVerifik, leerPasaporteVerifik } = require('../services/verifik.service');
+const { cromaConfigurado, consultarCeCroma } = require('../services/croma.service');
 const { registrarAuditoria } = require('../services/auditoria.service');
 const { emitirPruebaIdentidad, confirmarPruebaIdentidad, MENSAJE_VERIFICACION } = require('../services/identidadBoleta.service');
 const { validarRucPeru } = require('../utils/ruc');
@@ -78,7 +79,7 @@ const consultarRuc = async (req, res) => {
   }
 };
 
-async function responderVerifik(req, res, consulta, tipo) {
+async function responderConsultaDocumento(req, res, consulta, tipo, origen = 'verifik') {
   res.set('Cache-Control', 'no-store');
   let status = 200;
   let cuerpo;
@@ -88,20 +89,25 @@ async function responderVerifik(req, res, consulta, tipo) {
     cuerpo.prueba_identidad = emitirPruebaIdentidad(req, tipo, numero, cuerpo.nombres, cuerpo.apellidos, 'consultada');
   } catch (err) {
     status = err.status || 503;
-    cuerpo = { mensaje: err.mensaje || 'No se pudo consultar Verifik. Reintenta antes de emitir la boleta identificada.' };
+    cuerpo = { mensaje: err.mensaje || 'No se pudo consultar el documento. Reintenta antes de emitir la boleta identificada.' };
   }
   await registrarAuditoria({
     accion: 'datos_personales_consulta',
     entidad: 'Cliente',
     resultado: status === 200 ? 'exito' : 'fallo',
-    detalle: 'origen=verifik tipo=' + tipo,
+    detalle: 'origen=' + origen + ' tipo=' + tipo,
     req,
   });
   return res.status(status).json(cuerpo);
 }
 
-const consultarCe = (req, res) => responderVerifik(req, res, consultarCeVerifik, 'CE');
-const leerPasaporte = (req, res) => responderVerifik(req, res, leerPasaporteVerifik, 'Pasaporte');
+const consultarCe = (req, res) => {
+  if (cromaConfigurado() && typeof req.body?.numero === 'string' && /^\d{8}$/.test(req.body.numero)) {
+    return responderConsultaDocumento(req, res, consultarCeCroma, 'CE', 'croma');
+  }
+  return responderConsultaDocumento(req, res, consultarCeVerifik, 'CE');
+};
+const leerPasaporte = (req, res) => responderConsultaDocumento(req, res, leerPasaporteVerifik, 'Pasaporte');
 
 async function confirmarIdentidad(req, res) {
   res.set('Cache-Control', 'no-store');

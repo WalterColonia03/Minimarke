@@ -7,6 +7,7 @@
 // en logs del servidor.
 
 const { consultarDniVerifik, consultarRucVerifik } = require('./verifik.service');
+const { cromaConfigurado, consultarRucCroma } = require('./croma.service');
 
 const BASE_URL = 'https://api.decolecta.com/v1';
 const DEFAULT_TIMEOUT_MS = 5000;
@@ -346,9 +347,10 @@ const consultarRucDetallado = async (ruc, opciones = {}) => {
 
 const consultarRucSunat = async (ruc, opciones = {}) => {
   let res;
-  if (opciones.paraVenta && !process.env.APIS_PERU_TOKEN?.trim() && process.env.VERIFIK_API_TOKEN?.trim()) {
+  if (opciones.paraVenta && (cromaConfigurado() ||
+      (!process.env.APIS_PERU_TOKEN?.trim() && process.env.VERIFIK_API_TOKEN?.trim()))) {
     res = await resolverMockSunatSiTest(ruc, opciones);
-    if (!res) return consultarRucVerifik(ruc);
+    if (!res) return cromaConfigurado() ? consultarRucCroma(ruc) : consultarRucVerifik(ruc);
   }
   res ||= await consultarRucDetallado(ruc, opciones);
   if (res.resultado === 'encontrado') {

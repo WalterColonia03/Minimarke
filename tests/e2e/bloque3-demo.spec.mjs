@@ -284,7 +284,7 @@ test.describe('[BLOQUE-3-E2E] Demostraciones críticas en navegador real + Postg
       prueba_identidad: pruebaIdentidadSintetica(tokenCajero, 'CE', numeroCe, 'Elena Maria', 'Quispe Torres', 'consultada'),
     } }));
     await idBox.getByPlaceholder('Ej. 001234567').fill(numeroCe);
-    await idBox.getByText(/consultar carné en Verifik/i).click();
+    await idBox.getByText('Consultar carné de extranjería').click();
     await idBox.getByLabel('Fecha de nacimiento para la consulta').fill('1990-01-01');
     await idBox.getByRole('button', { name: 'Enviar consulta' }).click();
     await expect(idBox.getByPlaceholder('Nombres del adquirente')).toHaveValue('Elena Maria');

@@ -59,15 +59,16 @@ export default function ConsultaVerifik({ tipo, numero, bloqueado, iniciarConsul
       aplicarDatos(data);
       if (esCe) {
         setFecha('');
+        const proveedor = data.proveedor === 'Croma' ? 'Croma' : 'Verifik';
         setMensaje(data.vigencia === 'vencido'
-          ? 'El carné figura vencido en Verifik. Revisa el documento antes de continuar.'
-          : 'Carné encontrado en Verifik. Revisa los nombres y apellidos.');
+          ? `El carné figura vencido en ${proveedor}. Revisa el documento antes de continuar.`
+          : `Carné encontrado en ${proveedor}. Revisa los nombres y apellidos.`);
       } else {
         setMensaje('Datos leídos por OCR. Compáralos con el pasaporte físico.');
       }
     } catch (error) {
       if (!controller.signal.aborted) {
-        setMensaje(error.response?.data?.mensaje || 'No se pudo consultar Verifik. Reintenta antes de emitir la boleta identificada.');
+        setMensaje(error.response?.data?.mensaje || 'No se pudo consultar el documento. Reintenta antes de emitir la boleta identificada.');
       }
     } finally {
       if (solicitud.current === controller) {
@@ -82,7 +83,7 @@ export default function ConsultaVerifik({ tipo, numero, bloqueado, iniciarConsul
   return (
     <details className="space-y-2 rounded-lg border border-gray-200 bg-white p-2 text-xs text-gray-700">
       <summary className="cursor-pointer font-medium text-indigo-700">
-        {esCe ? 'Consultar carné en Verifik' : 'Leer pasaporte con Verifik'}
+        {esCe ? 'Consultar carné de extranjería' : 'Leer pasaporte con Verifik'}
       </summary>
       {esCe ? (
         <label className="block">
@@ -108,7 +109,7 @@ export default function ConsultaVerifik({ tipo, numero, bloqueado, iniciarConsul
           />
         </label>
       )}
-      <p>{esCe ? 'Se envían el número y la fecha de nacimiento a Verifik.' : 'Verifik recibe la imagen para extraer los datos.'}</p>
+      <p>{esCe ? 'Se consulta el número del carné y se coteja la fecha de nacimiento.' : 'Verifik recibe la imagen para extraer los datos.'}</p>
       <button
         type="button"
         onClick={consultar}

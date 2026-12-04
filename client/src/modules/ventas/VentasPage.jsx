@@ -399,9 +399,9 @@ export default function VentasPage() {
   // Abono recibido por QR del comercio, registrado para conciliación.
   const [referenciaAbono, setReferenciaAbono] = useState('');
 
-  // Pasarela digital Flow Perú (web.flow.cl/es-pe/)
+  // Flow se muestra como medio nuevo solo en los ensayos explícitos de cobros históricos.
   const [flowConfig, setFlowConfig] = useState({ habilitado: false, proveedor_pago: 'MercadoPago', moneda: 'PEN', ambiente: 'sandbox' });
-  const esMercadoPago = flowConfig.proveedor_pago === 'MercadoPago';
+  const esMercadoPago = flowConfig.proveedor_pago === 'MercadoPago' || flowConfig.cobros_historicos !== true;
   const nombrePasarela = esMercadoPago ? 'Mercado Pago' : 'Flow Perú';
   const [flowEmailPagador, setFlowEmailPagador] = useState('');
   const [flowOrden, setFlowOrden] = useState(null);
@@ -509,7 +509,11 @@ export default function VentasPage() {
     if (esSoloLectura) return;
     api.get('/pagos/flow/config')
       .then(({ data }) => {
-        if (data && typeof data === 'object') setFlowConfig(data);
+        if (data && typeof data === 'object') {
+          const cobrosHistoricos = data.cobros_historicos === true;
+          const reconocePasarela = data.proveedor_pago === 'MercadoPago' || cobrosHistoricos;
+          setFlowConfig({ ...data, cobros_historicos: cobrosHistoricos, habilitado: reconocePasarela && data.habilitado === true });
+        }
         if (data?.orden_abierta) {
           setMetodoPago('Flow');
           setFlowOrden(data.orden_abierta);
@@ -2169,7 +2173,7 @@ export default function VentasPage() {
 
                 {!flowOrden && !flowConfig.habilitado ? (
                   <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
-                    Mercado Pago no está disponible en esta caja. Puedes cobrar en efectivo.
+                    {nombrePasarela} no está disponible en esta caja. Puedes cobrar en efectivo.
                   </p>
                 ) : !flowOrden ? (
                   <div className="space-y-3 rounded-xl border-2 border-dashed border-sky-200 bg-sky-50/70 p-4">

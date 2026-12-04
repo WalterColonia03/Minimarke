@@ -7,7 +7,7 @@ const origen = 'https://api.verifik.co';
 const token = 'token-verifik-sintetico';
 const imagen = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==';
 const originalFetch = globalThis.fetch;
-const pagosSimulados = { MP_CHECKOUT_ENABLED: 'true', MP_ENVIRONMENT: 'test', MP_ACCESS_TOKEN: 'sintetico', APIS_PERU_TOKEN: '' };
+const pagosSimulados = { MP_CHECKOUT_ENABLED: 'true', MP_ENVIRONMENT: 'test', MP_ACCESS_TOKEN: 'sintetico', APIS_PERU_TOKEN: '', CROMA_API_KEY: '' };
 const anterior = new Map(Object.keys(pagosSimulados).map(nombre => [nombre, process.env[nombre]]));
 let ordenDigital, direccionVerifik;
 let respuestaCe, solicitudes, server, app, base, producto, entrada, credencialAnterior, vendedor;
@@ -126,6 +126,124 @@ async function verificarVenta(page, tipo, numero) {
   expect((await EntradaMercaderia.findByPk(entrada.id)).cantidad_restante).toBe(2);
 }
 
+test('mostrador mantiene Mercado Pago como pasarela única cuando está desactivada o recibe configuración antigua', async ({ page }) => {
+  process.env.MP_CHECKOUT_ENABLED = 'false';
+  const apiConfig = await request(app).get('/api/pagos/flow/config')
+    .set('Authorization', 'Bearer ' + vendedor.token).expect(200);
+  expect(apiConfig.body).toMatchObject({ proveedor_pago: 'MercadoPago', habilitado: false, cobros_historicos: false });
+
+  await prepararBoleta(page, 'DNI');
+  const selector = page.getByLabel('Medio de pago');
+  await expect(selector.locator('option')).toHaveText(['Efectivo', 'Mercado Pago']);
+  await selector.selectOption({ label: 'Mercado Pago' });
+  await expect(page.getByText(/Mercado Pago no está disponible/i)).toBeVisible();
+  await expect(page.getByRole('button', { name: /generar cobro/i })).toHaveCount(0);
+
+  await page.route('**/api/pagos/flow/config', route => route.fulfill({ json: {
+    proveedor_pago: 'Flow', habilitado: true, moneda: 'PEN', ambiente: 'produccion',
+  } }));
+  await page.reload();
+  await page.getByRole('button', { name: /mostrar lista de productos/i }).click();
+  await page.getByText(producto.nombre, { exact: true }).first().click();
+  await expect(selector.locator('option')).toHaveText(['Efectivo', 'Mercado Pago']);
+  await selector.selectOption({ label: 'Mercado Pago' });
+  await expect(page.getByText(/Mercado Pago no está disponible/i)).toBeVisible();
+  await expect(page.getByRole('button', { name: /generar cobro/i })).toHaveCount(0);
+});
+
+test('Croma coteja el carné de ocho dígitos y una respuesta ajena no habilita el cobro', async ({ page }) => {
+  process.env.CROMA_API_KEY = 'clave-croma-sintetica';
+  const numero = '00123456';
+  const fecha = '1990-01-01';
+  let dato = { found: true, card_number: numero, birth_date: '1990-01-02', expiration_date: '2090-01-01',
+    first_name: 'Eva Sintética', last_name: 'Ejemplo RREE', nationality: 'dato innecesario' };
+  globalThis.fetch = async (url, opciones) => {
+    expect(url.href).toBe('https://api.croma.run/pe/rree/foreigner-cards/v1');
+    expect(opciones.headers.Authorization).toBe('Bearer clave-croma-sintetica');
+    expect(JSON.parse(opciones.body)).toEqual({ document_number: numero });
+    return Response.json({ data: dato });
+  };
+  await prepararBoleta(page, 'CE');
+  await page.getByPlaceholder('Ej. 001234567').fill(numero);
+  await page.getByText('Consultar carné de extranjería').click();
+  await page.getByLabel('Fecha de nacimiento para la consulta').fill(fecha);
+  await page.getByPlaceholder('Monto recibido').fill('10');
+  const consultar = page.getByRole('button', { name: 'Enviar consulta' });
+  await consultar.click();
+  await expect(page.getByText(/ficha de Croma no coincide/i)).toBeVisible();
+  await expect(page.getByRole('button', { name: /realizar venta/i })).toBeDisabled();
+  const { LogAcceso, Venta, MovimientoCaja } = getModels();
+  expect(await Venta.count()).toBe(0);
+  expect(await MovimientoCaja.count({ where: { tipo: 'Venta' } })).toBe(0);
+
+  dato = { ...dato, birth_date: fecha };
+  await consultar.click();
+  await expect(page.getByText(/carné encontrado en Croma/i)).toBeVisible();
+  await expect(page.getByPlaceholder('Nombres del adquirente')).toHaveValue('Eva Sintética');
+  await expect(page.getByPlaceholder('Nombres del adquirente')).not.toBeEditable();
+  await verificarVenta(page, 'CE', numero);
+  const registro = await LogAcceso.findOne({ where: { accion: 'datos_personales_consulta', detalle_tecnico: 'origen=croma tipo=CE', resultado: 'exito' } });
+  expect(registro.usuario_id).toBe(vendedor.usuario.id);
+});
+
+test('RUC de Croma en factura exige ficha coincidente, activa, habida y cotejada', async () => {
+  process.env.CROMA_API_KEY = 'clave-croma-sintetica';
+  const { calcularDigitoVerificadorRuc } = await import('../../server/utils/ruc.js');
+  const baseRuc = '2051122334';
+  const ruc = baseRuc + calcularDigitoVerificadorRuc(baseRuc);
+  const auth = 'Bearer ' + vendedor.token;
+  const datos = { found: true, ruc, name: 'Empresa Croma Sintética', status: 'ACTIVO', condition: 'HABIDO', fiscal_address: 'Av. Prueba 100' };
+  let fichaCroma = { ...datos, found: false };
+  let statusCroma = 200;
+  let consultasTrabajo = 0;
+  globalThis.fetch = async (url, opciones) => {
+    if (url.href === 'https://api.croma.run/jobs/run_prueba') {
+      consultasTrabajo += 1;
+      expect(opciones.method).toBeUndefined();
+      return consultasTrabajo === 1
+        ? Response.json({ job: { status: 'running' } }, { headers: { 'Retry-After': '1' } })
+        : Response.json({ job: { status: 'completed' }, data: fichaCroma });
+    }
+    expect(url.href).toBe('https://api.croma.run/pe/sunat/ruc/v1');
+    expect(JSON.parse(opciones.body)).toEqual({ ruc });
+    if (statusCroma === 202) {
+      return Response.json({ job: { status_url: 'https://api.croma.run/jobs/run_prueba' } }, { status: 202 });
+    }
+    return Response.json({ data: fichaCroma }, { status: statusCroma });
+  };
+  const consultar = () => request(app).get('/api/consulta/ruc/' + ruc).query({ uso: 'venta' }).set('Authorization', auth);
+  const ausente = await consultar().expect(404);
+  expect(ausente.body).not.toHaveProperty('prueba_identidad');
+  fichaCroma = { ...datos, ruc: '20511223340' };
+  await consultar().expect(422);
+  fichaCroma = { ...datos, condition: 'NO HABIDO' };
+  await consultar().expect(400);
+  fichaCroma = { ...datos, status: 'BAJA DE OFICIO' };
+  await consultar().expect(400);
+  statusCroma = 429;
+  const indisponible = await consultar().expect(503);
+  expect(indisponible.body).not.toHaveProperty('prueba_identidad');
+
+  fichaCroma = datos;
+  statusCroma = 202;
+  const ficha = await consultar().expect('Cache-Control', 'no-store').expect(200);
+  expect(consultasTrabajo).toBe(2);
+  expect(ficha.body).toMatchObject({ ruc, razon_social: datos.name, direccion: datos.fiscal_address, prueba_identidad: expect.any(String) });
+  const confirmada = await request(app).post('/api/consulta/confirmar-identidad').set('Authorization', auth)
+    .send({ tipo: 'RUC', numero: ruc, nombres: datos.name, apellidos: datos.fiscal_address, prueba_identidad: ficha.body.prueba_identidad }).expect(200);
+  const venta = { metodo_pago: 'Efectivo', monto_recibido: 10, tipo_comprobante: 'Factura', cliente_ruc: ruc,
+    cliente_direccion: datos.fiscal_address, cliente_razon_social: datos.name, prueba_identidad: confirmada.body.prueba_identidad,
+    items: [{ producto_id: producto.id, cantidad: 1 }] };
+  await request(app).post('/api/ventas').set('Authorization', auth).send({ ...venta, cliente_razon_social: 'Otro nombre' }).expect(400);
+  const cobrada = await request(app).post('/api/ventas').set('Authorization', auth).send(venta).expect(201);
+  expect(cobrada.body).toMatchObject({ cliente_ruc: ruc, cliente_razon_social: datos.name, cliente_direccion: datos.fiscal_address });
+  const { Venta, MovimientoCaja, Producto, EntradaMercaderia } = getModels();
+  expect(await Venta.count()).toBe(1);
+  expect(await MovimientoCaja.sum('monto', { where: { tipo: 'Venta', metodo: 'Efectivo' } })).toBe(10);
+  expect((await Producto.findByPk(producto.id)).stock).toBe(2);
+  expect((await EntradaMercaderia.findByPk(entrada.id)).cantidad_restante).toBe(2);
+});
+
 test('consulta CE bloquea el cobro identificado sin respuesta del proveedor y conserva el carrito', async ({ page }) => {
   const datos = { numero: '000123456', fecha_nacimiento: '1990-01-01' };
   const gerente = await loginAs(app, 'CTA-GER');
@@ -170,7 +288,7 @@ test('consulta CE bloquea el cobro identificado sin respuesta del proveedor y co
 
   await prepararBoleta(page, 'CE');
   await page.getByPlaceholder('Ej. 001234567').fill(datos.numero);
-  await page.getByText(/consultar carné en Verifik/i).click();
+  await page.getByText('Consultar carné de extranjería').click();
   await page.getByLabel('Fecha de nacimiento para la consulta').fill(datos.fecha_nacimiento);
   respuestaCe = 404;
   await page.getByRole('button', { name: 'Enviar consulta' }).click();
@@ -236,7 +354,7 @@ test('Mercado Pago exige identidad del proveedor antes de crear la orden y confi
   const generar = page.getByRole('button', { name: /generar cobro en mercado pago/i });
   await expect(generar).toBeDisabled();
   await page.getByPlaceholder('Ej. 001234567').fill('000123456');
-  await page.getByText(/consultar carné en Verifik/i).click();
+  await page.getByText('Consultar carné de extranjería').click();
   await page.getByLabel('Fecha de nacimiento para la consulta').fill('1990-01-01');
   await page.getByRole('button', { name: 'Enviar consulta' }).click();
   await expect(generar).toBeDisabled();
