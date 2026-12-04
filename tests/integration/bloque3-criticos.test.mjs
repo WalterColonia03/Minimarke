@@ -262,14 +262,12 @@ describe('[BLOQUE-3] Verificación de integración en PostgreSQL real', () => {
       });
     expect(v1Res.status).toBe(201);
     expect(v1Res.body.referencia_pago).toBe('00002501-A');
-    const previo = await producto.reload();
     const ref = (valor) => request(app).post('/api/ventas').set('Authorization', `Bearer ${ven1.token}`)
       .send({ metodo_pago: 'Yape', referencia_pago: valor, items: [{ producto_id: producto.id, cantidad: 1 }] });
     for (const valor of ['', 'INVÁLIDA', 'A'.repeat(33), 2501, '00002501-A']) {
       await ref(valor).expect(400);
     }
-    expect((await producto.reload()).stock).toBe(19);
-    expect(previo.stock).toBe(19);
+    expect((await Producto.findByPk(producto.id)).stock).toBe(19);
     expect(await getModels().EntradaMercaderia.sum('cantidad_restante', { where: { producto_id: producto.id } })).toBe(19);
     expect(await getModels().MovimientoCaja.count({ where: { turno_id: turnoId, tipo: 'Venta', metodo: 'Yape' } })).toBe(1);
     expect(v1Res.body.yape_verificado).toBe(false);
