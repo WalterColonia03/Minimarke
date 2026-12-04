@@ -297,6 +297,8 @@ Cada número identifica el endpoint exacto de 5.3. El nombre anterior a `#` iden
 | `modules/usuarios/UsuariosPage.jsx#UsuariosPage.cargarUsuarios` | 9 |
 | `modules/usuarios/UsuariosPage.jsx#UsuariosPage.toggleEstado` | 15, 16 |
 | `modules/usuarios/UsuariosPage.jsx#UsuariosPage.forzarCierreSesion` | 14 |
+| `modules/ventas/HistorialVentasPage.jsx#HistorialVentasPage.revisar` | 86 |
+| `modules/ventas/HistorialVentasPage.jsx#HistorialVentasPage.devolverCobro` | 90 |
 | `modules/ventas/HistorialVentasPage.jsx#HistorialVentasPage.cargarVentas` | 38 |
 | `modules/ventas/HistorialVentasPage.jsx#HistorialVentasPage.verDetalle` | 39 |
 | `modules/ventas/HistorialVentasPage.jsx#HistorialVentasPage.conciliarYape` | 40 |
@@ -334,7 +336,7 @@ Los identificadores de las reglas remiten a los módulos de 4, a los invariantes
 | CONFIG · Datos del negocio y series | 67, 68 | 4.16, NOR-RUC | configuracion, ventas | unit/bloque3-auth-cli-cfg.test.mjs, integration/bloque3-criticos.test.mjs |
 | CAJA · Apertura, movimientos, cierre y supervisión de turnos | 69, 70, 71, 72, 73, 74, 75, 76 | 4.12, 4.13, INV-02, INV-11 | turnos, movimientos_caja, configuracion | unit/caja.pu-caj-01.test.mjs, unit/bloque3-caja-ventas.test.mjs, integration/venta-conciliada.pi-ven-01.test.mjs, e2e/bloque3-demo.spec.mjs |
 | DATOS · Protección de datos y retención | 79, 80, 81 | 4.4, NOR-PRIV | logs_acceso, usuarios | unit/bloque4-auditoria.test.mjs, integration/bloque4-auditoria-hostil.test.mjs, e2e/bloque4-demo.spec.mjs |
-| FLOW · Checkout, verificación y reembolso | 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92 | 4.17, INV-03, INV-08, INV-09, INV-10, INV-11, INV-12 | pagos_flow, ventas, turnos, movimientos_caja, entradas_mercaderia | unit/flow-y-cierre.test.mjs, integration/invariantes-negocio.test.mjs, integration/mercado-pago-checkout.test.mjs, e2e/cierre-flow-invariantes.spec.mjs |
+| FLOW · Checkout, verificación y reembolso | 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92 | 4.17, INV-03, INV-08, INV-09, INV-10, INV-11, INV-12 | pagos_flow, ventas, turnos, movimientos_caja, entradas_mercaderia | unit/flow-y-cierre.test.mjs, integration/invariantes-negocio.test.mjs, integration/mercado-pago-checkout.test.mjs, integration/mercado-pago-diferido.test.mjs, e2e/cierre-flow-invariantes.spec.mjs |
 
 ### 5.6 Índice inverso por operación
 
@@ -427,7 +429,7 @@ Los identificadores de operación corresponden a 5.5. Cada referencia de una fil
 | Suite | unit/flow-y-cierre.test.mjs | FLOW |
 
 | API | 91, 92 | FLOW |
-| Suite | integration/mercado-pago-checkout.test.mjs | FLOW |
+| Suite | integration/mercado-pago-checkout.test.mjs, integration/mercado-pago-diferido.test.mjs | FLOW |
 
 ---
 
@@ -552,3 +554,13 @@ La [lista de 23 presentaciones](../scripts/db/datos/catalogo-peru-2026-12-03.jso
 | Producto cuyo lote vence hoy o ya venció | Validar el lote antes de confirmar la devolución con reposición. | Rechazar la reposición. Seleccionar «Vencido» y separar el producto del stock vendible. [Prueba de lotes y devolución](../tests/integration/invariantes-negocio.test.mjs). |
 | Compra por Mercado Pago con devolución aceptada | Solicitar reembolso digital. Si se pierde la respuesta, la conciliación confirma el movimiento una sola vez. La gaveta conserva el efectivo. | Elegir el destino según el estado de cada línea antes de confirmar. Se ejercitó la reposición de producto apto en la [prueba con pasarela simulada](../tests/integration/mercado-pago-checkout.test.mjs). |
 | Cliente conserva parte de la compra o entrega unidades de una misma línea en estados distintos | La operación disponible anula el importe íntegro. Una devolución parcial requiere otro flujo. | El control actual indica un solo destino para toda la cantidad de cada línea. No ejecutar la anulación completa para resolver ese caso. |
+
+### Pago en banca o agente y acreditación tardía
+
+| Rol y pasos para la demostración | Resultado esperado y observado |
+| --- | --- |
+| Vendedor · Generar una orden de S/ 10 con PagoEfectivo o PayCash, interrumpir la consulta y confirmar cuatro veces al recuperarse. | El código pendiente bloqueó el cobro alternativo y el cierre. Con la acreditación se creó una venta y salió una unidad. La gaveta cerró con los S/ 100 de apertura. |
+| Vendedor y administrador · Vencer la orden, cobrar en efectivo y recibir después la acreditación digital. Abrir el historial y solicitar la devolución. | Se conservó la venta en efectivo. La acreditación quedó en conflicto, sin otra salida de inventario. Dos solicitudes sucesivas y otro aviso produjeron un solo reembolso en el proveedor simulado. |
+| Administrador · Abrir el historial con un cobro en conflicto sin venta y cancelar el diálogo de devolución. | Chromium mostró turno, monto y motivo. La orden siguió en revisión al desistir. |
+
+El servicio y la integración con PostgreSQL se verificaron sobre c054fce con Mercado Pago simulado. La prueba de navegador se incorporó en adaed92. Pasaron 43 pruebas de integración, 190 unitarias y 27 en Chromium. Las aserciones de montos incluyen un céntimo de más o de menos, tres decimales, moneda distinta y referencia u orden ajena. La acreditación comercial real requiere una compra del titular o comprador y conciliación en la cuenta del vendedor.
