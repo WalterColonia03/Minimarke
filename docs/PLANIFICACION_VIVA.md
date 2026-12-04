@@ -564,3 +564,18 @@ La [lista de 23 presentaciones](../scripts/db/datos/catalogo-peru-2026-12-03.jso
 | Administrador · Abrir el historial con un cobro en conflicto sin venta y cancelar el diálogo de devolución. | Chromium mostró turno, monto y motivo. La orden siguió en revisión al desistir. |
 
 El servicio y la integración con PostgreSQL se verificaron sobre c054fce con Mercado Pago simulado. La prueba de navegador se incorporó en adaed92. Pasaron 43 pruebas de integración, 190 unitarias y 27 en Chromium. Las aserciones de montos incluyen un céntimo de más o de menos, tres decimales, moneda distinta y referencia u orden ajena. La acreditación comercial real requiere una compra del titular o comprador y conciliación en la cuenta del vendedor.
+
+### Sustentación comercial del 3 de diciembre de 2026
+
+La tienda de la universidad es ficticia. Para la demostración local se utiliza un trabajador por función. El segundo vendedor sintético queda disponible para pruebas de concurrencia. El público observa o propone incidencias al cajero. El número de asistentes no mide la capacidad del sistema bajo carga.
+
+| Pregunta del dueño | Cómo responder frente al mostrador |
+| --- | --- |
+| ¿Con cuánto vuelto y cuántos productos termina el cajero? | En el entorno de demostración hay servilletas de S/ 4 y papel toalla de S/ 5. Anotar stock y saldo iniciales, vender un paquete de cada uno con S/ 10, entregar S/ 1 de vuelto y comparar el historial, una unidad menos de cada producto y S/ 9 más en la gaveta. Este recorrido queda preparado para la exposición. |
+| ¿Puedo seguir atendiendo si un cliente se va con su código para pagar en un agente? | La orden pendiente bloquea otro cobro en efectivo de esa caja y el cierre. Con un solo vendedor esto puede detener la fila. Antes de ofrecer pagos diferidos en un comercio hay que decidir si se necesitan pedidos en espera independientes del turno. |
+| ¿Puedo cobrar parte por Yape y parte en efectivo? ¿Puedo devolver solo una botella de un paquete? | El POS registra un medio por venta y admite anulación total. La reposición o merma se define por línea completa. Un comercio que requiera pagos mixtos o devoluciones parciales necesitará ampliar esos dos flujos. |
+| ¿Puede el cajero sacar dinero sin que lo vea el dueño? | El egreso manual requiere un administrador autorizado. El vendedor realiza su cierre ordinario. Para aprobar o forzar el cierre de un turno propio se requiere otra persona autorizada. |
+
+El 3 de diciembre se ejecutaron 10 pruebas de integración sobre 6473a57 en PostgreSQL desechable con las suites bloque3-criticos, mercado-pago-diferido y devolucion-productos. Los casos de banca y agentes usaron un proveedor simulado. La venta en efectivo de S/ 9 de la tabla es un guion con importes esperados. El entorno de demostración y la cuenta real del vendedor se verifican por separado.
+
+Para instalar en una tienda, el dueño debe identificar su canal de emisión tributaria, su procedimiento de atención de reclamos y sus obligaciones como responsable de datos personales. El recibo del POS es interno. Fuentes oficiales consultadas el 3 de diciembre de 2026: [boleta electrónica de SUNAT](https://cpe.sunat.gob.pe/tipos_de_comprobantes/boleta), [Libro de Reclamaciones de Indecopi](https://consumidor.gob.pe/libro-de-reclamaciones/) y [Reglamento de la Ley 29733](https://www.gob.pe/institucion/smv/normas-legales/6426760-016-2024-jus).
