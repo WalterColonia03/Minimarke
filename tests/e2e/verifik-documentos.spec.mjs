@@ -7,16 +7,36 @@ const origen = 'https://api.verifik.co';
 const token = 'token-verifik-sintetico';
 const imagen = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==';
 const originalFetch = globalThis.fetch;
+const pagosSimulados = { MP_CHECKOUT_ENABLED: 'true', MP_ENVIRONMENT: 'test', MP_ACCESS_TOKEN: 'sintetico' };
+const anterior = new Map(Object.keys(pagosSimulados).map(nombre => [nombre, process.env[nombre]]));
+let ordenDigital;
 let respuestaCe, solicitudes, server, app, base, producto, entrada, credencialAnterior, vendedor;
 
 test.beforeEach(async () => {
   await prepareCleanDatabase();
   credencialAnterior = process.env.VERIFIK_API_TOKEN;
+  Object.assign(process.env, pagosSimulados);
+  ordenDigital = null;
   process.env.VERIFIK_API_TOKEN = token;
   respuestaCe = 200;
   solicitudes = [];
   globalThis.fetch = async (url, opciones) => {
     const destino = new URL(url);
+    if (destino.origin === 'https://api.mercadopago.com') {
+      if (destino.pathname === '/v1/orders' && opciones.method === 'POST') {
+        const solicitud = JSON.parse(opciones.body);
+        ordenDigital = {
+          id: 'ORDTST01KS5AJ6HTK2HRQ3XJ3C2JCKP9',
+          currency: 'PEN', total_amount: solicitud.total_amount,
+          external_reference: solicitud.external_reference, status: 'created',
+          checkout_url: 'https://www.mercadopago.com.pe/checkout/v1/redirect',
+          transactions: { payments: [] },
+        };
+        return Response.json(ordenDigital, { status: 201 });
+      }
+      if (destino.pathname === '/v1/orders/' + ordenDigital?.id) return Response.json(ordenDigital);
+      throw new Error('Operación de pasarela inesperada');
+    }
     expect(destino.origin).toBe(origen);
     expect(opciones.headers.Authorization).toBe('Bearer ' + token);
     solicitudes.push(destino.pathname);
@@ -51,6 +71,10 @@ test.beforeEach(async () => {
 
 test.afterEach(async () => {
   globalThis.fetch = originalFetch;
+  for (const [nombre, valor] of anterior) {
+    if (valor === undefined) delete process.env[nombre];
+    else process.env[nombre] = valor;
+  }
   if (credencialAnterior === undefined) delete process.env.VERIFIK_API_TOKEN;
   else process.env.VERIFIK_API_TOKEN = credencialAnterior;
   if (server?.listening) await new Promise(resolve => server.close(resolve));
@@ -82,7 +106,7 @@ async function verificarVenta(page, tipo, numero) {
   expect((await EntradaMercaderia.findByPk(entrada.id)).cantidad_restante).toBe(2);
 }
 
-test('consulta CE devuelve solo datos necesarios y la caída conserva la boleta manual', async ({ page }) => {
+test('consulta CE bloquea el cobro identificado sin respuesta del proveedor y conserva el carrito', async ({ page }) => {
   const datos = { numero: '000123456', fecha_nacimiento: '1990-01-01' };
   const gerente = await loginAs(app, 'CTA-GER');
   await request(app).post('/api/consulta/ce').set('Authorization', 'Bearer ' + gerente.token).send(datos).expect(403);
@@ -92,7 +116,7 @@ test('consulta CE devuelve solo datos necesarios y la caída conserva la boleta 
 
   const consulta = await request(app).post('/api/consulta/ce')
     .set('Authorization', 'Bearer ' + vendedor.token).send(datos).expect('Cache-Control', 'no-store').expect(200);
-  expect(consulta.body).toEqual({ nombres: 'Eva Prueba', apellidos: 'Ejemplo CE', resultado: 'encontrado', vigencia: 'vigente' });
+  expect(consulta.body).toEqual({ nombres: 'Eva Prueba', apellidos: 'Ejemplo CE', resultado: 'encontrado', vigencia: 'vigente', prueba_identidad: expect.any(String) });
   const { LogAcceso } = getModels();
   const registro = await LogAcceso.findOne({ where: { accion: 'datos_personales_consulta', resultado: 'exito' } });
   expect(registro.usuario_id).toBe(vendedor.usuario.id);
@@ -100,6 +124,27 @@ test('consulta CE devuelve solo datos necesarios y la caída conserva la boleta 
   expect(registro.detalle_tecnico).toContain('origen=verifik');
   expect(registro.detalle_tecnico).toContain('tipo=CE');
   expect(registro.detalle_tecnico).not.toMatch(/000123456|1990|Eva/);
+
+  const intento = {
+    metodo_pago: 'Efectivo', monto_recibido: 10, tipo_comprobante: 'Boleta', identificacion_solicitada: true,
+    cliente_tipo_doc: 'CE', cliente_doc: datos.numero, cliente_nombres: 'Eva Prueba', cliente_apellidos: 'Ejemplo CE',
+    items: [{ producto_id: producto.id, cantidad: 1 }],
+  };
+  await request(app).post('/api/ventas').set('Authorization', 'Bearer ' + vendedor.token)
+    .send(intento).expect(400);
+  const alterada = await request(app).post('/api/ventas').set('Authorization', 'Bearer ' + vendedor.token)
+    .send({ ...intento, cliente_nombres: 'Nombre escrito', prueba_identidad: consulta.body.prueba_identidad }).expect(400);
+  expect(alterada.body.codigo).toBe('IDENTIDAD_NO_VERIFICADA');
+  const nuevoVendedor = await loginAs(app, 'CTA-VEN2');
+  await request(app).post('/api/caja/abrir').set('Authorization', 'Bearer ' + nuevoVendedor.token)
+    .send({ monto_apertura: 100 }).expect(201);
+  await request(app).post('/api/ventas').set('Authorization', 'Bearer ' + nuevoVendedor.token)
+    .send({ ...intento, prueba_identidad: consulta.body.prueba_identidad }).expect(400);
+  const { Venta, MovimientoCaja, Producto, EntradaMercaderia } = getModels();
+  expect(await Venta.count()).toBe(0);
+  expect(await MovimientoCaja.count({ where: { tipo: 'Venta' } })).toBe(0);
+  expect((await Producto.findByPk(producto.id)).stock).toBe(3);
+  expect((await EntradaMercaderia.findByPk(entrada.id)).cantidad_restante).toBe(3);
 
   await prepararBoleta(page, 'CE');
   await page.getByPlaceholder('Ej. 001234567').fill(datos.numero);
@@ -115,8 +160,16 @@ test('consulta CE devuelve solo datos necesarios y la caída conserva la boleta 
   await expect(page.getByLabel('Fecha de nacimiento para la consulta')).toHaveValue('');
   await expect(page.getByRole('button', { name: 'Enviar consulta' })).toBeDisabled();
   await page.getByPlaceholder('Ej. 001234567').fill(datos.numero);
-  await page.getByPlaceholder('Nombres del adquirente').fill('Eva Manual');
-  await page.getByPlaceholder('Apellidos del adquirente').fill('Ejemplo Manual');
+  await page.getByPlaceholder('Monto recibido').fill('10');
+  await expect(page.getByPlaceholder('Nombres del adquirente')).not.toBeEditable();
+  await expect(page.getByPlaceholder('Apellidos del adquirente')).not.toBeEditable();
+  await expect(page.getByRole('button', { name: /realizar venta/i })).toBeDisabled();
+  await expect(page.getByText(producto.nombre, { exact: true }).first()).toBeVisible();
+
+  respuestaCe = 200;
+  await page.getByLabel('Fecha de nacimiento para la consulta').fill(datos.fecha_nacimiento);
+  await page.getByRole('button', { name: 'Enviar consulta' }).click();
+  await expect(page.getByPlaceholder('Nombres del adquirente')).toHaveValue('Eva Prueba');
   await verificarVenta(page, 'CE', datos.numero);
 });
 
@@ -133,10 +186,61 @@ test('pasaporte completa la boleta a partir de una lectura OCR de imagen sintét
   const respuesta = page.waitForResponse(r => r.url().endsWith('/api/consulta/pasaporte'));
   await page.getByRole('button', { name: 'Enviar imagen y leer' }).click();
   expect(await (await respuesta).json()).toEqual({
-    nombres: 'Alex Prueba', apellidos: 'Ejemplo PA', numero: 'ZZ900001', resultado: 'lectura_ocr',
+    nombres: 'Alex Prueba', apellidos: 'Ejemplo PA', numero: 'ZZ900001', resultado: 'lectura_ocr', prueba_identidad: expect.any(String),
   });
   await expect(page.getByText(/datos leídos por OCR/i)).toBeVisible();
   await expect(page.getByPlaceholder('Nombres del adquirente')).toHaveValue('Alex Prueba');
+  await expect(page.getByPlaceholder('Nombres del adquirente')).not.toBeEditable();
+  await expect(page.getByPlaceholder('Ej. 001234567')).not.toBeEditable();
+  await expect(page.getByPlaceholder('Ej. 001234567')).toHaveValue('ZZ900001');
   expect(solicitudes).toEqual(['/v3/ocr/scan-studio']);
   await verificarVenta(page, 'Pasaporte', 'ZZ900001');
+});
+
+
+test('Mercado Pago exige identidad del proveedor antes de crear la orden y confirma la boleta con esos datos', async ({ page }) => {
+  const intento = {
+    tipo_comprobante: 'Boleta', identificacion_solicitada: true,
+    cliente_tipo_doc: 'CE', cliente_doc: '000123456', cliente_nombres: 'Eva Prueba', cliente_apellidos: 'Ejemplo CE',
+    items: [{ producto_id: producto.id, cantidad: 1 }],
+  };
+  const rechazo = await request(app).post('/api/pagos/flow/crear')
+    .set('Authorization', 'Bearer ' + vendedor.token).send(intento).expect(400);
+  expect(rechazo.body.codigo).toBe('IDENTIDAD_NO_VERIFICADA');
+  expect(ordenDigital).toBeNull();
+
+  await prepararBoleta(page, 'CE');
+  await page.getByRole('combobox', { name: 'Medio de pago' }).selectOption('Flow');
+  const generar = page.getByRole('button', { name: /generar cobro en mercado pago/i });
+  await expect(generar).toBeDisabled();
+  await page.getByPlaceholder('Ej. 001234567').fill('000123456');
+  await page.getByText(/consultar carné en Verifik/i).click();
+  await page.getByLabel('Fecha de nacimiento para la consulta').fill('1990-01-01');
+  await page.getByRole('button', { name: 'Enviar consulta' }).click();
+  const respuestaCheckout = page.waitForResponse(r => r.url().endsWith('/api/pagos/flow/crear'));
+  await generar.click();
+  const checkout = await respuestaCheckout;
+  expect(checkout.status()).toBe(201);
+  await expect(page.getByText('Orden Mercado Pago #1')).toBeVisible();
+
+  const headers = await checkout.request().allHeaders();
+  await request(app).post('/api/pagos/flow/crear')
+    .set('Authorization', headers.authorization)
+    .set('Idempotency-Key', headers['idempotency-key'])
+    .send({ ...checkout.request().postDataJSON(), cliente_nombres: 'Nombre escrito' }).expect(409);
+
+  Object.assign(ordenDigital, { status: 'processed', status_detail: 'accredited', total_paid_amount: '10.00' });
+  ordenDigital.transactions.payments = [{ status: 'processed', status_detail: 'accredited', payment_method: { id: 'yape' } }];
+  await page.getByRole('button', { name: /verificar pago en mercado pago/i }).click();
+  await expect(page.getByText(/pago verificado por mercado pago/i)).toBeVisible();
+  const { PagoFlow, Venta, MovimientoCaja, Producto, EntradaMercaderia } = getModels();
+  const venta = await Venta.findOne();
+  expect(venta.cliente_nombres).toBe('Eva Prueba');
+  expect(venta.cliente_apellidos).toBe('Ejemplo CE');
+  expect((await PagoFlow.findOne()).payload_venta).not.toHaveProperty('prueba_identidad');
+  expect(await Venta.count()).toBe(1);
+  expect(await MovimientoCaja.sum('monto', { where: { tipo: 'Venta', metodo: 'Flow' } })).toBe(10);
+  expect(await MovimientoCaja.count({ where: { tipo: 'Venta', metodo: 'Efectivo' } })).toBe(0);
+  expect((await Producto.findByPk(producto.id)).stock).toBe(2);
+  expect((await EntradaMercaderia.findByPk(entrada.id)).cantidad_restante).toBe(2);
 });

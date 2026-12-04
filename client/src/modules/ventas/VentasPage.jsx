@@ -426,6 +426,7 @@ export default function VentasPage() {
   const [clienteDoc, setClienteDoc] = useState('');
   const [clienteApellidos, setClienteApellidos] = useState('');
   const [clienteNombres, setClienteNombres] = useState('');
+  const [pruebaIdentidad, setPruebaIdentidad] = useState('');
   const [clienteRuc, setClienteRuc] = useState('');
   const [clienteRazonSocial, setClienteRazonSocial] = useState('');
   const [clienteDireccion, setClienteDireccion] = useState('');
@@ -453,7 +454,6 @@ export default function VentasPage() {
   const [buscandoRuc, setBuscandoRuc] = useState(false);
   const [rucValidado, setRucValidado] = useState(false);
   const [rucInfo, setRucInfo] = useState(null);
-  const [dniNoEncontrado, setDniNoEncontrado] = useState('');
   const [rucNoEncontrado, setRucNoEncontrado] = useState('');
   const [clienteNombreNoCoincide, setClienteNombreNoCoincide] = useState(false);
 
@@ -829,7 +829,7 @@ export default function VentasPage() {
     setClienteDoc('');
     setClienteApellidos('');
     setClienteNombres('');
-    setDniNoEncontrado('');
+    setPruebaIdentidad('');
     setClienteNombreNoCoincide(false);
   }, [requiereIdentificacionBoleta, cancelarConsultaDni]);
 
@@ -845,6 +845,7 @@ export default function VentasPage() {
       return (
         ['DNI', 'CE', 'Pasaporte'].includes(clienteTipoDoc) &&
         docBoletaValido() &&
+        Boolean(pruebaIdentidad) &&
         Boolean(clienteApellidos.trim()) &&
         Boolean(clienteNombres.trim())
       );
@@ -892,13 +893,13 @@ export default function VentasPage() {
     setClienteDoc('');
     setClienteApellidos('');
     setClienteNombres('');
+    setPruebaIdentidad('');
     setClienteRuc('');
     setClienteRazonSocial('');
     setClienteDireccion('');
     setRucValidado(false);
     setRucInfo(null);
     setClienteNombreNoCoincide(false);
-    setDniNoEncontrado('');
     setRucNoEncontrado('');
     setError('');
     setPdfError('');
@@ -913,10 +914,6 @@ export default function VentasPage() {
 
   const buscarDni = async () => {
     if (clienteTipoDoc !== 'DNI' || clienteDoc.length !== 8) return;
-    if (clienteDoc === dniNoEncontrado) {
-      setError('No se encontró información para ese DNI en RENIEC. Puedes ingresar apellidos y nombres manualmente.');
-      return;
-    }
     const dniConsultado = clienteDoc;
     dniAbortRef.current?.abort();
     const controller = new AbortController();
@@ -924,16 +921,20 @@ export default function VentasPage() {
     const reqSeq = ++dniReqSeqRef.current;
 
     setBuscandoDni(true);
+    setClienteApellidos('');
+    setClienteNombres('');
+    setPruebaIdentidad('');
     setClienteNombreNoCoincide(false);
     setError('');
     try {
       const { data } = await api.get(`/consulta/dni/${dniConsultado}`, { signal: controller.signal });
       if (reqSeq !== dniReqSeqRef.current) return;
 
-      const apellidosReniec = [data.apellido_paterno, data.apellido_materno].filter(Boolean).join(' ').trim();
-      const nombresReniec = (data.nombres || '').trim();
-      if (apellidosReniec) setClienteApellidos(apellidosReniec);
-      if (nombresReniec) setClienteNombres(nombresReniec);
+      const apellidosReniec = data.apellidos;
+      const nombresReniec = data.nombres;
+      setClienteApellidos(apellidosReniec);
+      setClienteNombres(nombresReniec);
+      setPruebaIdentidad(data.prueba_identidad);
 
       const nombreCompletoReniec =
         data.nombre_completo || `${nombresReniec} ${apellidosReniec}`.trim();
@@ -958,12 +959,11 @@ export default function VentasPage() {
       if (err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError' || err?.name === 'AbortError') return;
       const status = err.response?.status;
       if (status === 404) {
-        setError(err.response?.data?.mensaje || 'No se encontró información para ese DNI en RENIEC. Puedes completar los campos manualmente.');
-        setDniNoEncontrado(dniConsultado);
+        setError(err.response?.data?.mensaje || 'No se encontró información para ese DNI en RENIEC. Revisa el número.');
       } else if (status === 400) {
         setError(err.response?.data?.mensaje || 'El DNI ingresado no es válido');
       } else {
-        setError(err.response?.data?.mensaje || 'El servicio de consulta RENIEC no está disponible. Puedes ingresar apellidos y nombres manualmente.');
+        setError(err.response?.data?.mensaje || 'El servicio de consulta RENIEC no está disponible. Reintenta antes de cobrar.');
       }
     } finally {
       if (reqSeq === dniReqSeqRef.current) {
@@ -1075,6 +1075,8 @@ export default function VentasPage() {
                 ? 'El DNI del adquirente debe tener exactamente 8 dígitos numéricos.'
                 : `El número de ${clienteTipoDoc} debe tener entre 6 y 15 caracteres alfanuméricos o guiones.`
             );
+          } else if (!pruebaIdentidad) {
+            setError('Consulta el documento del comprador antes de cobrar.');
           } else if (!clienteApellidos.trim()) {
             setError('Los apellidos del adquirente son obligatorios (Art. 8.3.10 R.S. N.° 007-99/SUNAT).');
           } else if (!clienteNombres.trim()) {
@@ -1128,6 +1130,7 @@ export default function VentasPage() {
           ...(tipoComprobante === 'Boleta' && requiereIdentificacionBoleta
             ? {
                 identificacion_solicitada: identificacionSolicitada,
+                prueba_identidad: pruebaIdentidad,
                 cliente_tipo_doc: clienteTipoDoc,
                 cliente_doc: docLimpio,
                 cliente_dni: clienteTipoDoc === 'DNI' ? docLimpio : null,
@@ -1159,6 +1162,7 @@ export default function VentasPage() {
           setError('Sin respuesta del servidor. Consulta el cobro antes de reintentar.');
         } else {
           localStorage.removeItem(cobroKey);
+          if (err.response?.data?.codigo === 'IDENTIDAD_NO_VERIFICADA') setPruebaIdentidad('');
           setError(err.response?.data?.mensaje || err.response?.data?.message || 'Error al realizar venta');
         }
       } finally {
@@ -1197,6 +1201,7 @@ export default function VentasPage() {
       ...(tipoComprobante === 'Boleta' && requiereIdentificacionBoleta
         ? {
             identificacion_solicitada: identificacionSolicitada,
+            prueba_identidad: pruebaIdentidad,
             cliente_tipo_doc: clienteTipoDoc,
             cliente_doc: docLimpio,
             cliente_dni: clienteTipoDoc === 'DNI' ? docLimpio : null,
@@ -1220,6 +1225,7 @@ export default function VentasPage() {
     clienteDoc,
     clienteApellidos,
     clienteNombres,
+    pruebaIdentidad,
     clienteRuc,
   ]);
 
@@ -1335,6 +1341,7 @@ export default function VentasPage() {
         setFlowOrden(data);
         setFlowMensajeEstado(`Orden creada en ${nombrePasarela}. Escanea el QR o abre el enlace para completar el pago.`);
       } catch (err) {
+        if (err.response?.data?.codigo === 'IDENTIDAD_NO_VERIFICADA') setPruebaIdentidad('');
         setError(err.response?.data?.mensaje || `No se pudo iniciar el cobro con ${nombrePasarela}.`);
       } finally {
         setLoading(false);
@@ -1861,6 +1868,7 @@ export default function VentasPage() {
                           setClienteDoc('');
                           setClienteNombres('');
                           setClienteApellidos('');
+                          setPruebaIdentidad('');
                           setClienteNombreNoCoincide(false);
                         }}
                         className="w-full rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
@@ -1879,15 +1887,17 @@ export default function VentasPage() {
                         <input
                           type="text"
                           value={clienteDoc}
+                          readOnly={clienteTipoDoc === 'Pasaporte'}
                           onChange={(e) => {
                             cancelarConsultaDni();
                             const val =
                               clienteTipoDoc === 'DNI'
                                 ? e.target.value.replace(/\D/g, '').slice(0, 8)
                                 : e.target.value.replace(/[^A-Za-z0-9-]/g, '').slice(0, 15);
-                            if (val !== clienteDoc && clienteTipoDoc !== 'DNI') {
+                            if (val !== clienteDoc) {
                               setClienteNombres('');
                               setClienteApellidos('');
+                              setPruebaIdentidad('');
                             }
                             setClienteDoc(val);
                             setClienteNombreNoCoincide(false);
@@ -1903,8 +1913,8 @@ export default function VentasPage() {
                           <button
                             type="button"
                             onClick={buscarDni}
-                            disabled={clienteDoc.length !== 8 || buscandoDni || clienteDoc === dniNoEncontrado}
-                            title="Consultar RENIEC (opcional, editable)"
+                            disabled={clienteDoc.length !== 8 || buscandoDni}
+                            title="Consultar RENIEC"
                             className="rounded-lg bg-indigo-500 px-3 py-1.5 text-white transition-colors hover:bg-indigo-600 disabled:opacity-50"
                           >
                             {buscandoDni ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
@@ -1931,10 +1941,16 @@ export default function VentasPage() {
                         tipo={clienteTipoDoc}
                         numero={clienteDoc}
                         bloqueado={carritoBloqueado}
-                        aplicarDatos={({ numero, nombres, apellidos }) => {
+                        iniciarConsulta={() => {
+                          setPruebaIdentidad('');
+                          setClienteNombres('');
+                          setClienteApellidos('');
+                        }}
+                        aplicarDatos={({ numero, nombres, apellidos, prueba_identidad }) => {
                           if (numero) setClienteDoc(numero);
                           setClienteNombres(nombres);
                           setClienteApellidos(apellidos);
+                          setPruebaIdentidad(prueba_identidad);
                         }}
                       />
                     )}
@@ -1946,8 +1962,7 @@ export default function VentasPage() {
                       <input
                         type="text"
                         value={clienteApellidos}
-                        onChange={(e) => setClienteApellidos(e.target.value)}
-                        maxLength={150}
+                        readOnly
                         placeholder="Apellidos del adquirente"
                         className="w-full rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                       />
@@ -1960,8 +1975,7 @@ export default function VentasPage() {
                       <input
                         type="text"
                         value={clienteNombres}
-                        onChange={(e) => setClienteNombres(e.target.value)}
-                        maxLength={150}
+                        readOnly
                         placeholder="Nombres del adquirente"
                         className="w-full rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                       />

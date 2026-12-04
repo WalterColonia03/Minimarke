@@ -1,3 +1,4 @@
+const { identidadVerificada, MENSAJE_VERIFICACION } = require('../services/identidadBoleta.service');
 const { Op } = require('sequelize');
 const { sequelize, Venta, DetalleVenta, Producto, Usuario, Cliente, Turno, MovimientoCaja, Configuracion, BajaInventario, PagoFlow } = require('../models');
 const { presentarVenta } = require('../presenters/venta.presenter');
@@ -381,6 +382,9 @@ const registrar = async (req, res) => {
       });
       if (!validBoletaPrev.ok) {
         return res.status(400).json({ mensaje: validBoletaPrev.error });
+      }
+      if (!identidadVerificada(req, validBoletaPrev)) {
+        return res.status(400).json({ mensaje: MENSAJE_VERIFICACION, codigo: 'IDENTIDAD_NO_VERIFICADA' });
       }
     }
 

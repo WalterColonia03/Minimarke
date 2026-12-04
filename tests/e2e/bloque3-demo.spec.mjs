@@ -28,6 +28,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { test, expect } from '@playwright/test';
+import { pruebaIdentidadSintetica } from '../integration/helpers.mjs';
 
 const require = createRequire(import.meta.url);
 const { Client } = require('pg');
@@ -274,9 +275,19 @@ test.describe('[BLOQUE-3-E2E] Demostraciones críticas en navegador real + Postg
     await page.getByLabel(/El comprador solicita identificación/i).check();
     const idBox = page.locator('div.rounded-xl', { hasText: 'Tipo de documento' });
     await idBox.locator('select').selectOption('CE');
-    await idBox.getByPlaceholder('Ej. 001234567').fill('CE0050123');
-    await idBox.getByPlaceholder('Apellidos del adquirente').fill('Quispe Torres');
-    await idBox.getByPlaceholder('Nombres del adquirente').fill('Elena Maria');
+    const numeroCe = '000501234';
+    const tokenCajero = await page.evaluate(() => localStorage.getItem('token'));
+    await page.route('**/api/consulta/ce', route => route.fulfill({ json: {
+      nombres: 'Elena Maria',
+      apellidos: 'Quispe Torres',
+      vigencia: 'vigente',
+      prueba_identidad: pruebaIdentidadSintetica(tokenCajero, 'CE', numeroCe, 'Elena Maria', 'Quispe Torres'),
+    } }));
+    await idBox.getByPlaceholder('Ej. 001234567').fill(numeroCe);
+    await idBox.getByText(/consultar carné en Verifik/i).click();
+    await idBox.getByLabel('Fecha de nacimiento para la consulta').fill('1990-01-01');
+    await idBox.getByRole('button', { name: 'Enviar consulta' }).click();
+    await expect(idBox.getByPlaceholder('Nombres del adquirente')).toHaveValue('Elena Maria');
     await page.getByPlaceholder('Monto recibido').fill('50.00');
     await expect(page.getByRole('button', { name: /realizar venta/i })).toBeEnabled();
     await page.getByRole('button', { name: /realizar venta/i }).click();
@@ -284,7 +295,7 @@ test.describe('[BLOQUE-3-E2E] Demostraciones críticas en navegador real + Postg
     const modalComp1 = page.locator('div.fixed', { hasText: '¡Venta realizada!' });
     await expect(modalComp1).toBeVisible();
     await expect(modalComp1).toContainText('Boleta con CE');
-    await expect(modalComp1).toContainText('CE: CE0050123');
+    await expect(modalComp1).toContainText('CE: 000501234');
     await expect(modalComp1).toContainText('Elena Maria Quispe Torres');
     await expect(modalComp1).toContainText('Comprobante interno de venta — Sin validez tributaria SUNAT');
     await modalComp1.getByRole('button', { name: /nueva venta/i }).click();
@@ -530,6 +541,7 @@ test.describe('[BLOQUE-3-E2E] Demostraciones críticas en navegador real + Postg
           cliente_doc: '42345678',
           cliente_apellidos: 'Perez Lopez',
           cliente_nombres: 'Carlos',
+          prueba_identidad: pruebaIdentidadSintetica(ven.token, 'DNI', '42345678', 'Carlos', 'Perez Lopez'),
           items: [{ producto_id: p10.id, cantidad: 3 }],
         },
       })

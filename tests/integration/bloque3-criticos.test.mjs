@@ -34,6 +34,7 @@ import {
   prepareCleanDatabase,
   loginAs,
   request,
+  pruebaIdentidadSintetica,
 } from './helpers.mjs';
 
 const require = createRequire(import.meta.url);
@@ -510,6 +511,7 @@ describe('[BLOQUE-3] Verificación de integración en PostgreSQL real', () => {
         cliente_doc: '45678912',
         cliente_apellidos: 'Quispe Mamani',
         cliente_nombres: 'Rosa Elena',
+        prueba_identidad: pruebaIdentidadSintetica(ven1.token, 'DNI', '45678912', 'Rosa Elena', 'Quispe Mamani'),
         items: [
           { producto_id: prod700.id, cantidad: 1 },
           { producto_id: prodCent.id, cantidad: 1 },
@@ -550,6 +552,7 @@ describe('[BLOQUE-3] Verificación de integración en PostgreSQL real', () => {
         cliente_doc: 'CE0099887',
         cliente_apellidos: 'Gomez Perez',
         cliente_nombres: 'Luis Alberto',
+        prueba_identidad: pruebaIdentidadSintetica(ven1.token, 'CE', 'CE0099887', 'Luis Alberto', 'Gomez Perez'),
         items: [{ producto_id: prod50.id, cantidad: 1 }],
       });
     expect(v50Ok.status).toBe(201);
@@ -792,6 +795,7 @@ describe('[BLOQUE-3] Verificación de integración en PostgreSQL real', () => {
         cliente_doc: '41234567',
         cliente_apellidos: 'Vargas Rojas',
         cliente_nombres: 'Ana Maria',
+        prueba_identidad: pruebaIdentidadSintetica(ven1.token, 'DNI', '41234567', 'Ana Maria', 'Vargas Rojas'),
         items: [{ producto_id: producto.id, cantidad: 1 }],
       });
     expect(b1.status).toBe(201);
@@ -808,6 +812,7 @@ describe('[BLOQUE-3] Verificación de integración en PostgreSQL real', () => {
         cliente_doc: '41234567',
         cliente_apellidos: 'Vargas Rojas',
         cliente_nombres: 'Ana Maria',
+        prueba_identidad: pruebaIdentidadSintetica(ven1.token, 'DNI', '41234567', 'Ana Maria', 'Vargas Rojas'),
         items: [{ producto_id: producto.id, cantidad: 1 }],
       });
     expect(b2.status).toBe(201);

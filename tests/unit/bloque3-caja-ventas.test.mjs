@@ -26,6 +26,8 @@ import {
   validarComprobante,
 } from '../../client/src/utils/comprobante.js';
 
+import { pruebaIdentidadSintetica } from '../integration/helpers.mjs';
+
 const require = createRequire(import.meta.url);
 const {
   calcularResumenTurno,
@@ -847,6 +849,7 @@ describe('[Bloque 3] Rutas y controladores Caja + Ventas (DEC-CAJ-01..03, DEC-VE
         cliente_doc: '001234567',
         cliente_apellidos: 'Mendoza López',
         cliente_nombres: 'Sofía',
+        prueba_identidad: pruebaIdentidadSintetica(tokVen, 'CE', '001234567', 'Sofía', 'Mendoza López'),
         items: [{ producto_id: 2, cantidad: 1 }],
       });
     expect(bol70001ConId.status).toBe(201);

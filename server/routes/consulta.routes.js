@@ -10,7 +10,7 @@ const limitarVerifik = rateLimit({
   keyGenerator: req => String(req.usuario.id),
   standardHeaders: true,
   legacyHeaders: false,
-  message: { mensaje: 'Espera un minuto antes de volver a consultar Verifik. Puedes ingresar los datos manualmente.' },
+  message: { mensaje: 'Espera un minuto antes de volver a consultar Verifik.' },
 });
 
 router.use(verificarToken);

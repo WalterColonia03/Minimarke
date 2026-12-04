@@ -212,6 +212,14 @@ const consultarDniReniec = async (dni, opciones = {}) => {
     };
   }
 
+  if (data?.document_number !== dni) {
+    throw {
+      status: 422,
+      codigo: 'RENIEC_RESPUESTA_INCONSISTENTE',
+      mensaje: 'El DNI devuelto no coincide con la consulta. Revisa el número y vuelve a consultar.',
+    };
+  }
+
   return {
     nombres: data.first_name,
     apellido_paterno: data.first_last_name,

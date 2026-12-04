@@ -1,3 +1,4 @@
+const { identidadVerificada, MENSAJE_VERIFICACION } = require('../services/identidadBoleta.service');
 /**
  * server/controllers/flow.controller.js
  *
@@ -93,7 +94,7 @@ const serializarPagoFlow = (pago) => ({
   updatedAt: pago.updatedAt,
 });
 
-const mensajeCarritoDistinto = 'El carrito o tipo de comprobante cambió. Resuelve el cobro anterior antes de generar otro.';
+const mensajeCarritoDistinto = 'El carrito o los datos del comprobante cambiaron. Resuelve el cobro anterior antes de generar otro.';
 
 function coincideCarritoMercadoPago(pago, body) {
   if (pago.proveedor_pago !== 'MercadoPago') return true;
@@ -110,7 +111,19 @@ function coincideCarritoMercadoPago(pago, body) {
     return (typeof cantidad === 'string' || typeof cantidad === 'number') &&
       cantidades.get(id) === Number(cantidad);
   });
-  return coincide && tipo === pago.payload_venta?.tipo_comprobante;
+  if (!coincide || tipo !== pago.payload_venta?.tipo_comprobante) return false;
+
+  const texto = valor => typeof valor === 'string' ? valor.trim() : '';
+  if (tipo === 'Factura') {
+    return pago.payload_venta.factura_ruc === texto(body.cliente_ruc);
+  }
+
+  const identificacion = pago.payload_venta.identificacion_boleta;
+  return (identificacion?.cliente_tipo_doc || '') === texto(body.cliente_tipo_doc) &&
+    (identificacion?.cliente_doc || '') === (texto(body.cliente_doc) || texto(body.cliente_dni)) &&
+    (identificacion?.cliente_nombres || '') === texto(body.cliente_nombres) &&
+    (identificacion?.cliente_apellidos || '') === texto(body.cliente_apellidos) &&
+    Boolean(identificacion?.identificacion_solicitada) === Boolean(body.identificacion_solicitada);
 }
 
 // ─── GET /api/pagos/flow/config ──────────────────────────────────────────────
@@ -354,6 +367,9 @@ const crearOrden = async (req, res) => {
       });
       if (!identificacionBoleta.ok) {
         return res.status(400).json({ mensaje: identificacionBoleta.error });
+      }
+      if (!identidadVerificada(req, identificacionBoleta)) {
+        return res.status(400).json({ mensaje: MENSAJE_VERIFICACION, codigo: 'IDENTIDAD_NO_VERIFICADA' });
       }
     }
 

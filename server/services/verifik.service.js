@@ -4,7 +4,7 @@ const ORIGEN = 'https://api.verifik.co';
 const MAX_IMAGEN_BYTES = 700 * 1024;
 const NUMERO_CE = /^\d{6,15}$/;
 const NUMERO_PASAPORTE = /^[A-Za-z0-9-]{6,15}$/;
-const NO_DISPONIBLE = 'Verifik no está disponible. Puedes ingresar los datos del documento manualmente.';
+const NO_DISPONIBLE = 'Verifik no está disponible. Reintenta antes de emitir la boleta identificada.';
 
 function errorConsulta(status, mensaje) {
   return Object.assign(new Error('Consulta Verifik'), { status, mensaje });
@@ -27,10 +27,10 @@ async function pedirVerifik(url, opciones, tipo) {
   }
 
   if (respuesta.status === 404 && tipo === 'CE') {
-    throw errorConsulta(404, 'Verifik no encontró el carné. Revisa los datos o completa la boleta manualmente.');
+    throw errorConsulta(404, 'Verifik no encontró el carné. Revisa los datos de la consulta.');
   }
   if (tipo === 'Pasaporte' && [400, 404, 409, 422].includes(respuesta.status)) {
-    throw errorConsulta(422, 'Verifik no pudo leer el pasaporte. Prueba con una imagen clara o ingresa los datos manualmente.');
+    throw errorConsulta(422, 'Verifik no pudo leer el pasaporte. Prueba con una imagen clara.');
   }
   if (!respuesta.ok) throw errorConsulta(503, NO_DISPONIBLE);
 
@@ -45,7 +45,7 @@ function exportarNombres(persona) {
   const nombres = typeof persona?.firstName === 'string' ? persona.firstName.trim() : '';
   const apellidos = typeof persona?.lastName === 'string' ? persona.lastName.trim() : '';
   if (!nombres || !apellidos || nombres.length > 150 || apellidos.length > 150) {
-    throw errorConsulta(422, 'Verifik no devolvió un nombre completo. Completa los datos manualmente.');
+    throw errorConsulta(422, 'Verifik no devolvió un nombre completo. Reintenta con el documento correcto.');
   }
   return { nombres, apellidos };
 }
@@ -99,7 +99,7 @@ async function leerPasaporteVerifik({ imagen, tipo_imagen: tipo }) {
   const datos = respuesta?.documentType === 'PA' ? respuesta.OCRExtraction : null;
   const numero = typeof datos?.documentNumber === 'string' ? datos.documentNumber.trim() : '';
   if (!NUMERO_PASAPORTE.test(numero)) {
-    throw errorConsulta(422, 'Verifik no pudo leer un número de pasaporte utilizable. Ingresa los datos manualmente.');
+    throw errorConsulta(422, 'Verifik no pudo leer un número de pasaporte utilizable. Vuelve a leer la página de datos.');
   }
   return { ...exportarNombres(datos), numero, resultado: 'lectura_ocr' };
 }

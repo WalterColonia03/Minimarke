@@ -10,9 +10,9 @@ const { calcularDigitoVerificadorRuc } = require('../../server/utils/ruc.js');
 
 let server, base, producto, entrada, admin, appPruebas;
 const originalFetch = globalThis.fetch;
-const entornoSimulado = { MP_CHECKOUT_ENABLED: 'true', MP_ENVIRONMENT: 'test', MP_ACCESS_TOKEN: 'sintetico', MP_WEBHOOK_SECRET: 'firma-sintetica' };
+const entornoSimulado = { MP_CHECKOUT_ENABLED: 'true', MP_ENVIRONMENT: 'test', MP_ACCESS_TOKEN: 'sintetico', MP_WEBHOOK_SECRET: 'firma-sintetica', APIS_PERU_TOKEN: 'reniec-sintetico' };
 const entornoAnterior = new Map(Object.keys(entornoSimulado).map(nombre => [nombre, process.env[nombre]]));
-let orden, ordenesProveedor;
+let orden, ordenesProveedor, modoDni;
 const inicial = {
   id: 'ORDTST01KS5AJ6HTK2HRQ3XJ3C2JCKP9', currency: 'PEN', total_amount: '10.00',
   status: 'action_required', status_detail: 'waiting_payment',
@@ -24,8 +24,16 @@ test.beforeEach(async ({}, testInfo) => {
   await prepareCleanDatabase();
   orden = structuredClone(inicial);
   ordenesProveedor = new Map();
+  modoDni = null;
   Object.assign(process.env, entornoSimulado);
   globalThis.fetch = async (url, options) => {
+    if (url === 'https://api.decolecta.com/v1/reniec/dni?numero=45678912') {
+      if (modoDni === 'noEncontrado') return Response.json({}, { status: 404 });
+      return Response.json({
+        document_number: modoDni === 'otroDni' ? '45678913' : '45678912',
+        first_name: 'Persona Sintética', first_last_name: 'Prueba', second_last_name: 'UAT',
+      });
+    }
     const api = 'https://api.mercadopago.com/v1/orders';
     if (url === api && options.method === 'POST') {
       const pedido = JSON.parse(options.body);
@@ -291,7 +299,7 @@ test('mostrador: boleta dinámica y factura con RUC a S/ 500', { tag: '@mostrado
   await expect(aviso).toBeVisible();
   await expect(solicitud).not.toBeChecked();
   await expect(realizar).toBeDisabled();
-  await nombres.fill('Persona Sintética');
+  await expect(nombres).not.toBeEditable();
   await page.getByRole('row').filter({ hasText: producto.nombre }).getByRole('button').last().click();
   await monto.fill('700');
   await expect(aviso).toHaveCount(0);
@@ -312,8 +320,18 @@ test('mostrador: boleta dinámica y factura con RUC a S/ 500', { tag: '@mostrado
   await solicitud.check();
   await expect(realizar).toBeDisabled();
   await page.getByPlaceholder('12345678').fill('45678912');
-  await page.getByPlaceholder('Apellidos del adquirente').fill('Prueba UAT');
-  await nombres.fill('Persona Sintética');
+  const consultarDni = page.getByTitle('Consultar RENIEC');
+  modoDni = 'noEncontrado';
+  await consultarDni.click();
+  await expect(page.getByText(/DNI no encontrado/i)).toBeVisible();
+  await expect(realizar).toBeDisabled();
+  modoDni = 'otroDni';
+  await consultarDni.click();
+  await expect(page.getByText(/DNI devuelto no coincide/i)).toBeVisible();
+  await expect(realizar).toBeDisabled();
+  modoDni = null;
+  await consultarDni.click();
+  await expect(nombres).toHaveValue('Persona Sintética');
   await expect(realizar).toBeEnabled();
 
   await page.getByRole('combobox', { name: 'Tipo de comprobante' }).selectOption('Factura');

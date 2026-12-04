@@ -12,7 +12,7 @@ function leerImagen(archivo) {
   });
 }
 
-export default function ConsultaVerifik({ tipo, numero, bloqueado, aplicarDatos }) {
+export default function ConsultaVerifik({ tipo, numero, bloqueado, iniciarConsulta, aplicarDatos }) {
   const [fecha, setFecha] = useState('');
   const [mensaje, setMensaje] = useState('');
   const [cargando, setCargando] = useState(false);
@@ -40,6 +40,7 @@ export default function ConsultaVerifik({ tipo, numero, bloqueado, aplicarDatos 
       setMensaje('Selecciona una imagen JPEG o PNG de hasta 700 KB.');
       return;
     }
+    iniciarConsulta();
     const controller = new AbortController();
     solicitud.current = controller;
     setCargando(true);
@@ -54,10 +55,6 @@ export default function ConsultaVerifik({ tipo, numero, bloqueado, aplicarDatos 
       }
       if (controller.signal.aborted) return;
       const { data } = respuesta;
-      if (!esCe && numero.trim() && numero.trim().toUpperCase() !== data.numero.toUpperCase()) {
-        setMensaje('El número leído difiere del que digitaste. Revisa el pasaporte antes de continuar.');
-        return;
-      }
       if (!esCe) numeroLeido.current = data.numero;
       aplicarDatos(data);
       if (esCe) {
@@ -70,7 +67,7 @@ export default function ConsultaVerifik({ tipo, numero, bloqueado, aplicarDatos 
       }
     } catch (error) {
       if (!controller.signal.aborted) {
-        setMensaje(error.response?.data?.mensaje || 'No se pudo consultar Verifik. Puedes ingresar los datos manualmente.');
+        setMensaje(error.response?.data?.mensaje || 'No se pudo consultar Verifik. Reintenta antes de emitir la boleta identificada.');
       }
     } finally {
       if (solicitud.current === controller) {
@@ -85,7 +82,7 @@ export default function ConsultaVerifik({ tipo, numero, bloqueado, aplicarDatos 
   return (
     <details className="space-y-2 rounded-lg border border-gray-200 bg-white p-2 text-xs text-gray-700">
       <summary className="cursor-pointer font-medium text-indigo-700">
-        {esCe ? 'Consultar carné en Verifik' : 'Leer pasaporte con Verifik'} · opcional
+        {esCe ? 'Consultar carné en Verifik' : 'Leer pasaporte con Verifik'}
       </summary>
       {esCe ? (
         <label className="block">
@@ -111,7 +108,7 @@ export default function ConsultaVerifik({ tipo, numero, bloqueado, aplicarDatos 
           />
         </label>
       )}
-      <p>{esCe ? 'Se envían el número y la fecha de nacimiento a Verifik.' : 'Verifik recibe la imagen para extraer los datos.'} También puedes digitarlos.</p>
+      <p>{esCe ? 'Se envían el número y la fecha de nacimiento a Verifik.' : 'Verifik recibe la imagen para extraer los datos.'}</p>
       <button
         type="button"
         onClick={consultar}

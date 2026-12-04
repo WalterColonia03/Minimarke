@@ -1,6 +1,7 @@
 const { consultarDniReniec, consultarRucSunat } = require('../services/consulta.service');
 const { consultarCeVerifik, leerPasaporteVerifik } = require('../services/verifik.service');
 const { registrarAuditoria } = require('../services/auditoria.service');
+const { emitirPruebaIdentidad, MENSAJE_VERIFICACION } = require('../services/identidadBoleta.service');
 const { validarRucPeru } = require('../utils/ruc');
 
 const manejarError = (res, err, mensajePorDefecto) => {
@@ -23,7 +24,17 @@ const consultarDni = async (req, res) => {
     }
 
     const data = await consultarDniReniec(dni);
-    return res.status(200).json(data);
+    const nombres = typeof data.nombres === 'string' ? data.nombres.trim() : '';
+    const apellidos = [data.apellido_paterno, data.apellido_materno]
+      .filter(valor => typeof valor === 'string' && valor.trim()).map(valor => valor.trim()).join(' ');
+    if (!nombres || !apellidos || nombres.length > 150 || apellidos.length > 150) {
+      return res.status(422).json({ mensaje: MENSAJE_VERIFICACION });
+    }
+    res.set('Cache-Control', 'no-store');
+    return res.status(200).json({
+      ...data, nombres, apellidos,
+      prueba_identidad: emitirPruebaIdentidad(req, 'DNI', dni, nombres, apellidos),
+    });
   } catch (err) {
     return manejarError(res, err, 'Servicio de consulta de DNI no disponible');
   }
@@ -53,9 +64,11 @@ async function responderVerifik(req, res, consulta, tipo) {
   let cuerpo;
   try {
     cuerpo = await consulta(req.body);
+    const numero = tipo === 'CE' ? req.body.numero : cuerpo.numero;
+    cuerpo.prueba_identidad = emitirPruebaIdentidad(req, tipo, numero, cuerpo.nombres, cuerpo.apellidos);
   } catch (err) {
     status = err.status || 503;
-    cuerpo = { mensaje: err.mensaje || 'No se pudo consultar Verifik. Puedes ingresar los datos manualmente.' };
+    cuerpo = { mensaje: err.mensaje || 'No se pudo consultar Verifik. Reintenta antes de emitir la boleta identificada.' };
   }
   await registrarAuditoria({
     accion: 'datos_personales_consulta',

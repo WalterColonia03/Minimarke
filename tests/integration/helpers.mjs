@@ -34,6 +34,12 @@ export function createTestApp(options = {}) {
   return appModule.createApp({ serveClientDist: false, cobrosHistoricos: true, ...options });
 }
 
+export function pruebaIdentidadSintetica(token, tipo, numero, nombres, apellidos) {
+  const { emitirPruebaIdentidad } = require('../../server/services/identidadBoleta.service.js');
+  const sesion = require('jsonwebtoken').decode(token);
+  return emitirPruebaIdentidad({ usuario: sesion, get: () => 'Bearer ' + token }, tipo, numero, nombres, apellidos);
+}
+
 export async function prepareCleanDatabase() {
   await assertSafeTestDatabase({ env: process.env });
   return resetTestDatabase({ env: process.env });

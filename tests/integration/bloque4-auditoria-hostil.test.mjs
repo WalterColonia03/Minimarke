@@ -30,6 +30,7 @@ import {
   prepareCleanDatabase,
   loginAs,
   request,
+  pruebaIdentidadSintetica,
 } from './helpers.mjs';
 
 const require = createRequire(import.meta.url);
@@ -186,6 +187,7 @@ describe('[BLOQUE-4] Auditoría DEC-LOG-01 (Opción D Art. 46.3), dinero confirm
         cliente_doc: dniSensible,
         cliente_apellidos: 'Salazar Vega',
         cliente_nombres: 'Marta Lucia',
+        prueba_identidad: pruebaIdentidadSintetica(ven1.token, 'DNI', dniSensible, 'Marta Lucia', 'Salazar Vega'),
         items: [{ producto_id: producto.id, cantidad: 1 }],
       });
     expect(ventaYape.status).toBe(201);
