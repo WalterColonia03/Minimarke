@@ -1,13 +1,18 @@
 import { test, expect } from '@playwright/test';
 import { once } from 'node:events';
+import { createRequire } from 'node:module';
+import { createHmac } from 'node:crypto';
 import { createTestApp, createProductWithStock, loginAs, prepareCleanDatabase, request, getModels, getActorByAlias } from '../integration/helpers.mjs';
 import actores from '../../scripts/db/bootstrap-test-actors.js';
 
-let server, base, producto, entrada;
+const require = createRequire(import.meta.url);
+const { calcularDigitoVerificadorRuc } = require('../../server/utils/ruc.js');
+
+let server, base, producto, entrada, admin, appPruebas;
 const originalFetch = globalThis.fetch;
-const entornoSimulado = { MP_CHECKOUT_ENABLED: 'true', MP_ENVIRONMENT: 'test', MP_ACCESS_TOKEN: 'sintetico' };
+const entornoSimulado = { MP_CHECKOUT_ENABLED: 'true', MP_ENVIRONMENT: 'test', MP_ACCESS_TOKEN: 'sintetico', MP_WEBHOOK_SECRET: 'firma-sintetica' };
 const entornoAnterior = new Map(Object.keys(entornoSimulado).map(nombre => [nombre, process.env[nombre]]));
-let orden;
+let orden, ordenesProveedor;
 const inicial = {
   id: 'ORDTST01KS5AJ6HTK2HRQ3XJ3C2JCKP9', currency: 'PEN', total_amount: '10.00',
   status: 'action_required', status_detail: 'waiting_payment',
@@ -18,27 +23,39 @@ const inicial = {
 test.beforeEach(async ({}, testInfo) => {
   await prepareCleanDatabase();
   orden = structuredClone(inicial);
+  ordenesProveedor = new Map();
   Object.assign(process.env, entornoSimulado);
   globalThis.fetch = async (url, options) => {
     const api = 'https://api.mercadopago.com/v1/orders';
     if (url === api && options.method === 'POST') {
-      orden.external_reference = JSON.parse(options.body).external_reference;
+      const pedido = JSON.parse(options.body);
+      const numero = ordenesProveedor.size;
+      if (numero > 0) {
+        orden = structuredClone(inicial);
+        orden.id = inicial.id.slice(0, -1) + numero;
+      }
+      orden.external_reference = pedido.external_reference;
+      orden.total_amount = pedido.total_amount;
+      ordenesProveedor.set(orden.id, orden);
       return Response.json(orden, { status: 201 });
     }
-    if (url === api + '/' + orden.id + '/cancel') {
-      orden.status = 'canceled';
-      orden.transactions.payments[0].status = 'canceled';
-      return Response.json(orden);
+    const [id, accion] = String(url).slice(api.length + 1).split('/');
+    const pedida = ordenesProveedor.get(id);
+    if (pedida && accion === 'cancel') {
+      pedida.status = 'canceled';
+      pedida.transactions.payments[0].status = 'canceled';
+      return Response.json(pedida);
     }
-    if (url === api + '/' + orden.id + '/refund') {
-      Object.assign(orden, { status: 'refunded', status_detail: 'refunded' });
+    if (pedida && accion === 'refund') {
+      Object.assign(pedida, { status: 'refunded', status_detail: 'refunded' });
       throw Error('Corte después del reembolso');
     }
-    if (url === api + '/' + orden.id) return Response.json(orden);
+    if (pedida && !accion) return Response.json(pedida);
     throw Error('Servicio inesperado en la prueba de cola');
   };
   const app = createTestApp({ serveClientDist: true, cobrosHistoricos: !testInfo.tags.includes('@mostrador') });
-  const admin = await loginAs(app, 'CTA-ADM');
+  admin = await loginAs(app, 'CTA-ADM');
+  appPruebas = app;
   const vendedor = await loginAs(app, 'CTA-VEN1');
   ({ producto, entrada } = await createProductWithStock(app, admin.token, { precio: 10, cantidad: 2 }));
   await request(app).post('/api/caja/abrir').set('Authorization', 'Bearer ' + vendedor.token)
@@ -181,6 +198,160 @@ test('mostrador: efectivo y un único checkout digital que acredita antes de reg
   const cierre = await cerrar(page, 100);
   expect(cierre.status()).toBe(200);
   expect(Number((await cierre.json()).monto_esperado_efectivo)).toBe(100);
+});
+
+test('mostrador: cancelar y volver a intentar Mercado Pago sin duplicar el cobro', { tag: '@mostrador' }, async ({ page }) => {
+  await ingresar(page);
+  await agregar(page);
+  const medio = page.getByRole('combobox', { name: 'Medio de pago' });
+  const generarCobro = page.getByRole('button', { name: /generar cobro en mercado pago/i });
+  await medio.selectOption('Flow');
+  await generarCobro.click();
+  await expect(page.getByText('Orden Mercado Pago #1')).toBeVisible();
+  await page.route('**/api/pagos/flow/mercadopago/*/cancelar', async route => {
+    const cancelada = await route.fetch();
+    expect(cancelada.status()).toBe(200);
+    await route.abort('failed');
+  }, { times: 1 });
+  await page.getByRole('button', { name: /cancelar.*medio/i }).click();
+  await expect(page.getByText(/no se pudo cancelar la orden/i)).toBeVisible();
+  await page.getByRole('button', { name: /verificar pago en mercado pago/i }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Orden #1 cancelada' })).toBeVisible();
+  await expect(medio).toBeEnabled();
+  await expect(medio.locator('option[value="Flow"]')).toBeEnabled({ timeout: 3000 });
+  await expect(medio).toHaveValue('Flow');
+  await expect(page.getByText('Total: S/ 10.00')).toBeVisible();
+  await expect(generarCobro).toBeEnabled();
+
+  await page.route('**/api/pagos/flow/crear', async route => {
+    const creada = await route.fetch();
+    expect(creada.status()).toBe(201);
+    await route.abort('failed');
+  }, { times: 1 });
+  await generarCobro.click();
+  await expect(page.getByText(/no se pudo iniciar el cobro/i)).toBeVisible();
+  await generarCobro.click();
+  await expect(page.getByText('Orden Mercado Pago #2')).toBeVisible();
+  expect(ordenesProveedor.size).toBe(2);
+
+  const { PagoFlow, Venta, Producto, EntradaMercaderia, MovimientoCaja } = getModels();
+  const primera = await PagoFlow.findOne({ where: { estado: 'Anulado' } });
+  expect(primera.venta_id).toBeNull();
+  expect(await Venta.count()).toBe(0);
+  expect((await Producto.findByPk(producto.id)).stock).toBe(2);
+
+  Object.assign(orden, { status: 'processed', status_detail: 'accredited', total_paid_amount: '10.00' });
+  orden.transactions.payments = [{ status: 'processed', status_detail: 'accredited', payment_method: { id: 'yape' } }];
+  await page.getByRole('button', { name: /verificar pago en mercado pago/i }).click();
+  await expect(page.getByText(/pago verificado por mercado pago/i)).toBeVisible();
+  expect(await Venta.count({ where: { proveedor_pago: 'MercadoPago', monto_total: 10 } })).toBe(1);
+
+  const proveedorAnterior = ordenesProveedor.get(primera.mp_order_id);
+  Object.assign(proveedorAnterior, { status: 'processed', status_detail: 'accredited', total_paid_amount: '10.00' });
+  proveedorAnterior.transactions.payments = orden.transactions.payments;
+  const ts = Math.floor(Date.now() / 1000);
+  const firma = createHmac('sha256', entornoSimulado.MP_WEBHOOK_SECRET)
+    .update('id:' + primera.mp_order_id.toLowerCase() + ';request-id:aviso;ts:' + ts + ';').digest('hex');
+  await request(appPruebas).post('/api/pagos/flow/mercadopago/notificacion')
+    .query({ 'data.id': primera.mp_order_id })
+    .set('x-request-id', 'aviso').set('x-signature', 'ts=' + ts + ',v1=' + firma).expect(200);
+  await primera.reload();
+  expect(primera.estado).toBe('Conflicto');
+  expect(primera.venta_id).toBeNull();
+  expect(await Venta.count()).toBe(1);
+  expect(await MovimientoCaja.sum('monto', { where: { tipo: 'Venta', metodo: 'Flow' } })).toBe(10);
+  expect(await MovimientoCaja.count({ where: { tipo: 'Venta', metodo: 'Efectivo' } })).toBe(0);
+  expect((await Producto.findByPk(producto.id)).stock).toBe(1);
+  expect((await EntradaMercaderia.findByPk(entrada.id)).cantidad_restante).toBe(1);
+});
+
+test('mostrador: boleta dinámica y factura con RUC a S/ 500', { tag: '@mostrador' }, async ({ page }) => {
+  const canasta = await createProductWithStock(appPruebas, admin.token, {
+    categoriaNombre: 'Canastas UAT', nombre: 'Canasta S/ 700', precio: 700, cantidad: 2,
+  });
+  const pack = await createProductWithStock(appPruebas, admin.token, {
+    categoriaNombre: 'Packs UAT', nombre: 'Pack S/ 500', precio: 500, cantidad: 2,
+  });
+  await page.setExtraHTTPHeaders({ 'x-test-sunat-mode': 'activo_habido' });
+  await ingresar(page);
+  await page.getByRole('button', { name: /mostrar lista de productos/i }).click();
+  await page.getByText(canasta.producto.nombre, { exact: true }).click();
+
+  const monto = page.getByPlaceholder('Monto recibido');
+  const realizar = page.getByRole('button', { name: /realizar venta/i });
+  const solicitud = page.getByRole('checkbox', { name: /comprador solicita identificación/i });
+  const nombres = page.getByPlaceholder('Nombres del adquirente');
+  const aviso = page.getByText(/importe mayor a/i);
+  await monto.fill('700');
+  await expect(nombres).toHaveCount(0);
+  await expect(realizar).toBeEnabled();
+
+  await page.getByText(producto.nombre, { exact: true }).last().click();
+  await monto.fill('710');
+  await expect(aviso).toBeVisible();
+  await expect(solicitud).not.toBeChecked();
+  await expect(realizar).toBeDisabled();
+  await nombres.fill('Persona Sintética');
+  await page.getByRole('row').filter({ hasText: producto.nombre }).getByRole('button').last().click();
+  await monto.fill('700');
+  await expect(aviso).toHaveCount(0);
+  await expect(nombres).toHaveCount(0);
+  await expect(realizar).toBeEnabled();
+  await solicitud.check();
+  await expect(nombres).toHaveValue('');
+  await expect(realizar).toBeDisabled();
+  await solicitud.uncheck();
+  const respuestaBoleta = page.waitForResponse(r => r.url().endsWith('/api/ventas') && r.request().method() === 'POST');
+  await realizar.click();
+  expect((await respuestaBoleta).status()).toBe(201);
+
+  await page.goto(base + '/ventas');
+  await page.getByRole('button', { name: /mostrar lista de productos/i }).click();
+  await page.getByText(pack.producto.nombre, { exact: true }).click();
+  await monto.fill('500');
+  await solicitud.check();
+  await expect(realizar).toBeDisabled();
+  await page.getByPlaceholder('12345678').fill('45678912');
+  await page.getByPlaceholder('Apellidos del adquirente').fill('Prueba UAT');
+  await nombres.fill('Persona Sintética');
+  await expect(realizar).toBeEnabled();
+
+  await page.getByRole('combobox', { name: 'Tipo de comprobante' }).selectOption('Factura');
+  await expect(nombres).toHaveCount(0);
+  await expect(realizar).toBeDisabled();
+  const baseRuc = '2051122334';
+  const ruc = baseRuc + calcularDigitoVerificadorRuc(baseRuc);
+  await page.getByPlaceholder('20123456789').fill(ruc);
+  await page.getByTitle('Consultar SUNAT').click();
+  await expect(realizar).toBeEnabled();
+
+  await page.getByRole('combobox', { name: 'Medio de pago' }).selectOption('Flow');
+  await page.getByRole('button', { name: /generar cobro en mercado pago/i }).click();
+  await expect(page.getByText('Orden Mercado Pago #1')).toBeVisible();
+  await page.reload();
+  await expect(page.getByText('Orden Mercado Pago #1')).toBeVisible();
+  const documento = page.getByRole('combobox', { name: 'Tipo de comprobante' });
+  await expect(documento).toHaveValue('Factura');
+  await expect(documento).toBeDisabled();
+  Object.assign(orden, { status: 'processed', status_detail: 'accredited', total_paid_amount: '500.00' });
+  orden.transactions.payments = [{ status: 'processed', status_detail: 'accredited', payment_method: { id: 'yape' } }];
+  await page.getByRole('button', { name: /verificar pago en mercado pago/i }).click();
+  await expect(page.getByText(/pago verificado por mercado pago/i)).toBeVisible();
+
+  const { Venta, MovimientoCaja, Producto, EntradaMercaderia } = getModels();
+  const boleta = await Venta.findOne({ where: { tipo_comprobante: 'Boleta' } });
+  const factura = await Venta.findOne({ where: { tipo_comprobante: 'Factura' } });
+  expect(boleta.cliente_doc).toBeNull();
+  expect(Number(boleta.monto_total)).toBe(700);
+  expect(factura.cliente_ruc).toBe(ruc);
+  expect(Number(factura.monto_total)).toBe(500);
+  expect(await Venta.count()).toBe(2);
+  expect(await MovimientoCaja.sum('monto', { where: { tipo: 'Venta', metodo: 'Efectivo' } })).toBe(700);
+  expect(await MovimientoCaja.sum('monto', { where: { tipo: 'Venta', metodo: 'Flow' } })).toBe(500);
+  for (const comprada of [canasta, pack]) {
+    expect((await Producto.findByPk(comprada.producto.id)).stock).toBe(1);
+    expect((await EntradaMercaderia.findByPk(comprada.entrada.id)).cantidad_restante).toBe(1);
+  }
 });
 
 test('recarga tras perder respuesta de caja', async ({ page }) => {

@@ -81,6 +81,7 @@ const serializarPagoFlow = (pago) => ({
   checkout_url: pago.checkout_url,
   monto: parseFloat(pago.monto),
   moneda: pago.moneda,
+  tipo_comprobante: pago.payload_venta?.tipo_comprobante || null,
   estado: pago.estado,
   flow_status: pago.flow_status ?? null,
   flow_medio_pago: pago.flow_medio_pago || null,
