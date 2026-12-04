@@ -6,6 +6,7 @@ import {
   ScanLine, ChevronDown, ChevronUp, FileText, QrCode, AlertTriangle, Clock,
   CreditCard, ExternalLink, ShieldCheck,
 } from 'lucide-react';
+import ConsultaVerifik from './ConsultaVerifik';
 import { useAuth } from '../../context/AuthContext';
 import { useStockSync } from '../../context/StockSyncContext';
 import { useConfiguracion } from '../../hooks/useConfiguracion';
@@ -1858,6 +1859,8 @@ export default function VentasPage() {
                           cancelarConsultaDni();
                           setClienteTipoDoc(e.target.value);
                           setClienteDoc('');
+                          setClienteNombres('');
+                          setClienteApellidos('');
                           setClienteNombreNoCoincide(false);
                         }}
                         className="w-full rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
@@ -1882,6 +1885,10 @@ export default function VentasPage() {
                               clienteTipoDoc === 'DNI'
                                 ? e.target.value.replace(/\D/g, '').slice(0, 8)
                                 : e.target.value.replace(/[^A-Za-z0-9-]/g, '').slice(0, 15);
+                            if (val !== clienteDoc && clienteTipoDoc !== 'DNI') {
+                              setClienteNombres('');
+                              setClienteApellidos('');
+                            }
                             setClienteDoc(val);
                             setClienteNombreNoCoincide(false);
                           }}
@@ -1917,6 +1924,20 @@ export default function VentasPage() {
                         </p>
                       )}
                     </div>
+
+                    {clienteTipoDoc !== 'DNI' && (
+                      <ConsultaVerifik
+                        key={clienteTipoDoc}
+                        tipo={clienteTipoDoc}
+                        numero={clienteDoc}
+                        bloqueado={carritoBloqueado}
+                        aplicarDatos={({ numero, nombres, apellidos }) => {
+                          if (numero) setClienteDoc(numero);
+                          setClienteNombres(nombres);
+                          setClienteApellidos(apellidos);
+                        }}
+                      />
+                    )}
 
                     <div>
                       <label className="mb-1 block text-xs font-medium text-gray-700">

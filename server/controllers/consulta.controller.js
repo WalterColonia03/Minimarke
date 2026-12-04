@@ -1,4 +1,5 @@
 const { consultarDniReniec, consultarRucSunat } = require('../services/consulta.service');
+const { consultarCeVerifik, leerPasaporteVerifik } = require('../services/verifik.service');
 const { validarRucPeru } = require('../utils/ruc');
 
 const manejarError = (res, err, mensajePorDefecto) => {
@@ -45,4 +46,18 @@ const consultarRuc = async (req, res) => {
   }
 };
 
-module.exports = { consultarDni, consultarRuc };
+async function responderVerifik(req, res, consulta) {
+  res.set('Cache-Control', 'no-store');
+  try {
+    return res.json(await consulta(req.body));
+  } catch (err) {
+    return res.status(err.status || 503).json({
+      mensaje: err.mensaje || 'No se pudo consultar Verifik. Puedes ingresar los datos manualmente.',
+    });
+  }
+}
+
+const consultarCe = (req, res) => responderVerifik(req, res, consultarCeVerifik);
+const leerPasaporte = (req, res) => responderVerifik(req, res, leerPasaporteVerifik);
+
+module.exports = { consultarDni, consultarRuc, consultarCe, leerPasaporte };

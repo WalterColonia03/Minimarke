@@ -139,7 +139,7 @@ En backend (`verificarRol` en `server/middlewares/auth.middleware.js`) y fronten
 | 18 | `/clientes` | `ClientesPage` | `SuperAdmin`, `Administrador`, `Gerente` (sin email) | `GET /api/clientes`, `PUT /api/clientes/:id` | `E2E-B3-3`, `smoke-y-sin-turno` |
 | 19 | `*` | `HomeRedirect` (ruta comodín) | Público / Autenticado | Redirige rutas inexistentes a `/` (o `/login` si no autenticado) | `smoke-y-sin-turno` |
 
-### 5.3 Trazabilidad Inversa 100% de Endpoints API (`93/93` en `server/app.js` + `server/routes/*.js`)
+### 5.3 Trazabilidad Inversa 100% de Endpoints API (`95/95` en `server/app.js` + `server/routes/*.js`)
 
 | # | Endpoint exacto | Archivo de ruta | Roles permitidos | Regla / DB / Test principal |
 |---:|---|---|---|---|
@@ -238,6 +238,8 @@ En backend (`verificarRol` en `server/middlewares/auth.middleware.js`) y fronten
 | 92 | `POST /api/pagos/flow/mercadopago/:token/cancelar` | `flow.routes.js` | Vendedor o Administrador propietario | Cancela en Mercado Pago y vuelve a consultar el resultado |
 
 | 93 | `POST /api/pagos/flow/mercadopago/:token/espera` | `flow.routes.js` | Vendedor o administrador propietario | Confirma código pendiente en el proveedor y separa la compra del carrito activo. |
+| 94 | `POST /api/consulta/ce` | `consulta.routes.js` | Vendedor, Administrador y SuperAdmin | Consulta opcional por número y fecha de nacimiento. Devuelve nombres y vigencia, sin almacenar la fecha. |
+| 95 | `POST /api/consulta/pasaporte` | `consulta.routes.js` | Vendedor, Administrador y SuperAdmin | Lee una imagen JPEG o PNG con Verifik Scan Studio v3. Devuelve número y nombres para cotejar. |
 
 ### 5.4 Controles HTTP del cliente
 
@@ -322,6 +324,7 @@ Cada número identifica el endpoint exacto de 5.3. El nombre anterior a `#` iden
 | `modules/ventas/VentasPage.jsx#VentasPage` | 86 |
 | `modules/ventas/VentasPage.jsx#VentasPage.buscarPorCodigo` | 24 |
 | `modules/ventas/VentasPage.jsx#VentasPage.buscarDni` | 43, 77 |
+| `modules/ventas/ConsultaVerifik.jsx#ConsultaVerifik.consultar` | 94, 95 |
 | `modules/ventas/VentasPage.jsx#VentasPage.buscarRuc` | 78 |
 | `modules/ventas/VentasPage.jsx#VentasPage.realizarVenta` | 37 |
 | `modules/ventas/VentasPage.jsx#VentasPage.cancelarMercadoPago` | 92 |
@@ -344,7 +347,7 @@ Los identificadores de las reglas remiten a los módulos de 4, a los invariantes
 | CATEGORIAS · Categorías y protección de catálogo | 17, 18, 19, 20 | 4.5 | categorias, productos | unit/bloque2-catalogo-prov.test.mjs, integration/bloque2-criticos.test.mjs |
 | PRODUCTOS · Catálogo y stock vendible | 21, 22, 23, 24, 25, 26, 27, 28, 29, 30 | 4.7, INV-07, NOR-FECHA | productos, entradas_mercaderia, categorias | unit/bloque2-catalogo-prov.test.mjs, unit/bloque4-hardening.test.mjs, integration/invariantes-negocio.test.mjs, e2e/bloque2-demo.spec.mjs |
 | PROVEEDORES · Proveedor, consulta y auditoría | 31, 32, 33, 34, 35, 36, 78 | 4.6, NOR-RUC | proveedores, logs_acceso | unit/bloque2-catalogo-prov.test.mjs, integration/bloque2-criticos.test.mjs |
-| VENTA · Cobro, comprobante y consulta del adquirente | 37, 38, 39, 43, 77, 78 | 4.10, INV-01, INV-03, INV-04, INV-05, INV-09, NOR-MONEDA, NOR-BOLETA, NOR-RUC | ventas, detalle_ventas, consumos_lote, movimientos_caja, clientes, configuracion | unit/ventas-caja.block1.test.mjs, integration/venta-conciliada.pi-ven-01.test.mjs, integration/ventas-sin-turno.pi-ven-02.test.mjs, integration/invariantes-negocio.test.mjs, e2e/bloque1-demo.spec.mjs, e2e/cola-agente.spec.mjs |
+| VENTA · Cobro, comprobante y consulta del adquirente | 37, 38, 39, 43, 77, 78, 94, 95 | 4.10, INV-01, INV-03, INV-04, INV-05, INV-09, NOR-MONEDA, NOR-BOLETA, NOR-RUC | ventas, detalle_ventas, consumos_lote, movimientos_caja, clientes, configuracion | unit/ventas-caja.block1.test.mjs, integration/venta-conciliada.pi-ven-01.test.mjs, integration/ventas-sin-turno.pi-ven-02.test.mjs, integration/invariantes-negocio.test.mjs, e2e/bloque1-demo.spec.mjs, e2e/cola-agente.spec.mjs, e2e/verifik-documentos.spec.mjs |
 | ANULACION · Anulación, abono y lote devuelto | 40, 41, 83, 90 | 4.11, INV-01, INV-02, INV-05, INV-06, INV-12 | ventas, pagos_flow, productos, entradas_mercaderia, consumos_lote, bajas_inventario, movimientos_caja | unit/bloque3-caja-ventas.test.mjs, integration/invariantes-negocio.test.mjs, e2e/cierre-flow-invariantes.spec.mjs, integration/devolucion-productos.test.mjs, e2e/devolucion-productos.spec.mjs |
 | CLIENTES · Consulta y edición de clientes | 42, 43, 44 | 4.15, NOR-PRIV | clientes, ventas, logs_acceso | integration/bloque3-criticos.test.mjs, unit/bloque3-auth-cli-cfg.test.mjs |
 | INVENTARIO · Entradas, bajas y conteos | 45, 46, 47, 48, 49, 50, 51 | 4.8, NOR-FECHA | productos, entradas_mercaderia, bajas_inventario, ajustes_inventario | unit/bloque2-inventario-sol.test.mjs, integration/bloque2-criticos.test.mjs |
@@ -368,7 +371,7 @@ Los identificadores de operación corresponden a 5.5. Cada referencia de una fil
 | API | 21, 22, 23, 24, 25, 26, 27, 28, 29, 30 | PRODUCTOS |
 | API | 31, 32, 33, 34, 35, 36 | PROVEEDORES |
 | API | 78 | PROVEEDORES, VENTA |
-| API | 37, 38, 39, 77 | VENTA |
+| API | 37, 38, 39, 77, 94, 95 | VENTA |
 | API | 43 | VENTA, CLIENTES |
 | API | 40, 41 | ANULACION |
 | API | 83, 90 | ANULACION, FLOW |
@@ -447,6 +450,7 @@ Los identificadores de operación corresponden a 5.5. Cada referencia de una fil
 
 | API | 91, 92, 93 | FLOW |
 | Suite | e2e/cola-agente.spec.mjs | VENTA, FLOW, CAJA |
+| Suite | e2e/verifik-documentos.spec.mjs | VENTA |
 | Suite | integration/mercado-pago-checkout.test.mjs, integration/mercado-pago-diferido.test.mjs | FLOW |
 
 ---
