@@ -55,7 +55,7 @@ async function crearOrden({ referencia, monto, correo }) {
       external_reference: referencia,
       expiration_time: 'PT30M',
       config: { payment_method: { not_allowed_types: ['ticket'], not_allowed_ids: ['pagoefectivo_atm', 'paycash'] } },
-      payer: { email: correo },
+      ...(correo ? { payer: { email: correo } } : {}),
       items: [{ title: 'Compra Minimarket', unit_price: monto, quantity: 1 }],
     },
   });

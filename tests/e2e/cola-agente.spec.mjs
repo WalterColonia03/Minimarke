@@ -83,7 +83,7 @@ async function generar(page) {
   await agregar(page);
   const selector = page.locator('select').filter({ has: page.locator('option[value="Flow"]') });
   await selector.selectOption('Flow');
-  await page.getByLabel(/correo del comprador/i).fill('prueba@ejemplo.test');
+  await expect(page.getByLabel(/correo del comprador/i)).toHaveCount(0);
   await page.getByRole('button', { name: /generar cobro en mercado pago/i }).click();
   await page.getByRole('button', { name: /verificar pago en mercado pago/i }).click();
   await expect(page.getByText(/el código de pago está generado/i)).toBeVisible();
@@ -155,7 +155,7 @@ test('mostrador: efectivo y un único checkout digital que acredita antes de reg
   const selector = page.getByRole('combobox', { name: 'Medio de pago' });
   await expect(selector.locator('option')).toHaveText(['Efectivo', 'Mercado Pago']);
   await selector.selectOption('Flow');
-  await page.getByLabel(/correo del comprador/i).fill('prueba@ejemplo.test');
+  await expect(page.getByLabel(/correo del comprador/i)).toHaveCount(0);
   await page.getByRole('button', { name: /generar cobro en mercado pago/i }).click();
   await expect(page.getByRole('img', { name: 'QR de cobro Mercado Pago' })).toBeVisible();
   await page.getByRole('button', { name: /verificar pago en mercado pago/i }).click();
@@ -173,7 +173,7 @@ test('mostrador: efectivo y un único checkout digital que acredita antes de reg
   await page.getByRole('button', { name: /verificar pago en mercado pago/i }).click();
   await expect(page.getByText(/pago verificado por mercado pago/i)).toBeVisible();
   expect(await Venta.count({ where: { proveedor_pago: 'MercadoPago', monto_total: 10 } })).toBe(1);
-  expect(await PagoFlow.count({ where: { proveedor_pago: 'MercadoPago', estado: 'Pagado' } })).toBe(1);
+  expect(await PagoFlow.count({ where: { proveedor_pago: 'MercadoPago', estado: 'Pagado', email_pagador: null } })).toBe(1);
   expect(await MovimientoCaja.sum('monto', { where: { tipo: 'Venta', metodo: 'Flow' } })).toBe(10);
   expect(await MovimientoCaja.count({ where: { tipo: 'Venta', metodo: 'Efectivo' } })).toBe(0);
   expect((await Producto.findByPk(producto.id)).stock).toBe(1);

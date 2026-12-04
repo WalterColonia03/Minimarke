@@ -64,7 +64,7 @@ const PagoFlow = sequelize.define('PagoFlow', {
   },
   email_pagador: {
     type: DataTypes.STRING(255),
-    allowNull: false,
+    allowNull: true,
   },
   email_pagador_explicito: {
     type: DataTypes.BOOLEAN,

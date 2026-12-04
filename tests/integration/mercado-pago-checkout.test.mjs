@@ -66,6 +66,7 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
       expect(options.headers['X-Idempotency-Key']).toBe(body.external_reference);
       expect(body).toMatchObject({ type: 'online', processing_mode: 'manual', total_amount: '25.00' });
       expect(body.config.payment_method).toEqual({ not_allowed_types: ['ticket'], not_allowed_ids: ['pagoefectivo_atm', 'paycash'] });
+      expect(body).not.toHaveProperty('payer');
       expect(body.items).toEqual([{ title: 'Compra Minimarket', unit_price: '25.00', quantity: 1 }]);
       creaciones.push(body.external_reference);
       if (perderSiguienteRespuesta) {
@@ -102,7 +103,7 @@ it('crea Checkout Pro en soles, bloquea caja pendiente y aplica una confirmació
   expect(abrir.status).toBe(201);
   const iniciar = (clave, cantidad = 1) => request(app).post('/api/pagos/flow/crear').set('Authorization', autorizacion)
     .set('Idempotency-Key', clave).send({
-      items: [{ producto_id: producto.id, cantidad }], email_pagador: 'cliente@ejemplo.test',
+      items: [{ producto_id: producto.id, cantidad }],
     });
   const checkout = await iniciar('mercadopago-001');
   expect(checkout.status).toBe(201);

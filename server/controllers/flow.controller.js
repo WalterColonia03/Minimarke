@@ -176,10 +176,12 @@ const crearOrden = async (req, res) => {
   let idempotencyKey = null;
   const usarMercadoPago = process.env.MP_CHECKOUT_ENABLED === 'true';
   const cobrosHistoricos = req.app.locals.cobrosHistoricos;
-  const emailPagadorFinal = typeof req.body?.email_pagador === 'string' ? req.body.email_pagador.trim().toLowerCase() : '';
+  const emailEnviado = req.body?.email_pagador;
+  const emailPagadorFinal = typeof emailEnviado === 'string' ? emailEnviado.trim().toLowerCase() || null : null;
   try {
-    if (!reembolsos.correoValido(emailPagadorFinal)) {
-      return res.status(400).json({ mensaje: 'Ingresa el correo del comprador para el cobro digital.' });
+    if ((emailEnviado != null && typeof emailEnviado !== 'string') ||
+        (emailPagadorFinal && !reembolsos.correoValido(emailPagadorFinal))) {
+      return res.status(400).json({ mensaje: 'Revisa el formato del correo del comprador.' });
     }
 
     const idemp = extraerIdempotencyKey(req);
@@ -196,7 +198,7 @@ const crearOrden = async (req, res) => {
             mensaje: 'La clave de idempotencia ya fue utilizada por otro usuario',
           });
         }
-        if (!existente.email_pagador_explicito || existente.email_pagador !== emailPagadorFinal) {
+        if (existente.email_pagador !== emailPagadorFinal || existente.email_pagador_explicito !== Boolean(emailPagadorFinal)) {
           return res.status(409).json({ mensaje: 'La orden existente tiene otro destinatario. Genera una nueva orden.' });
         }
         if (!coincideCarritoMercadoPago(existente, req.body)) {
@@ -214,6 +216,9 @@ const crearOrden = async (req, res) => {
 
     if (!usarMercadoPago && !cobrosHistoricos) {
       return res.status(503).json({ mensaje: 'Mercado Pago no está habilitado para cobros nuevos.' });
+    }
+    if (!usarMercadoPago && !emailPagadorFinal) {
+      return res.status(400).json({ mensaje: 'Ingresa el correo del comprador para el cobro digital.' });
     }
     if (usarMercadoPago && !mercadoPago.configurado()) {
       return res.status(503).json({ mensaje: 'Mercado Pago aún no está configurado en el servidor.' });
@@ -425,7 +430,7 @@ const crearOrden = async (req, res) => {
       monto: montoDecimal,
       moneda,
       email_pagador: emailPagadorFinal,
-      email_pagador_explicito: true,
+      email_pagador_explicito: Boolean(emailPagadorFinal),
       estado: 'Pendiente',
       flow_status: flowService.STATUS_PENDIENTE,
       idempotency_key: idempotencyKey,
@@ -485,7 +490,7 @@ const crearOrden = async (req, res) => {
             mensaje: 'La clave de idempotencia ya fue utilizada por otro usuario',
           });
         }
-        if (!existente.email_pagador_explicito || existente.email_pagador !== emailPagadorFinal) {
+        if (existente.email_pagador !== emailPagadorFinal || existente.email_pagador_explicito !== Boolean(emailPagadorFinal)) {
           return res.status(409).json({ mensaje: 'La orden existente tiene otro destinatario. Genera una nueva orden.' });
         }
         if (!coincideCarritoMercadoPago(existente, req.body)) {

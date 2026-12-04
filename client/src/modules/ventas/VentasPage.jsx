@@ -1278,7 +1278,7 @@ export default function VentasPage() {
         return;
       }
       const emailTrim = flowEmailPagador.trim();
-      if (emailTrim.length > 255 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrim)) {
+      if (!esMercadoPago && (emailTrim.length > 255 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrim))) {
         setError('Ingresa el correo válido del comprador para el cobro digital.');
         return;
       }
@@ -1296,7 +1296,7 @@ export default function VentasPage() {
           '/pagos/flow/crear',
           {
             ...construirPayloadVentaBase(),
-            email_pagador: emailTrim,
+            ...(!esMercadoPago ? { email_pagador: emailTrim } : {}),
           },
           { headers: { 'Idempotency-Key': idempotencyKeyRef.current } }
         );
@@ -2043,7 +2043,7 @@ export default function VentasPage() {
                     <p className="text-xs text-gray-600">
                       Genera un enlace de <strong>{nombrePasarela}</strong> y su QR por <strong>S/ {total.toFixed(2)}</strong>. La venta se registra únicamente cuando la pasarela confirma el pago.
                     </p>
-                    <div>
+                    {!esMercadoPago && <div>
                       <label htmlFor="correo-comprador-flow" className="mb-1 block text-xs font-medium text-gray-600">
                         Correo del comprador para el cobro digital (obligatorio)
                       </label>
@@ -2057,7 +2057,7 @@ export default function VentasPage() {
                         placeholder="cliente@ejemplo.pe"
                         className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-sky-400"
                       />
-                    </div>
+                    </div>}
                     <button
                       type="button"
                       onClick={crearOrdenFlow}
