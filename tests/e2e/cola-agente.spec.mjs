@@ -5,6 +5,8 @@ import actores from '../../scripts/db/bootstrap-test-actors.js';
 
 let server, base, producto, entrada;
 const originalFetch = globalThis.fetch;
+const entornoSimulado = { MP_CHECKOUT_ENABLED: 'true', MP_ENVIRONMENT: 'test', MP_ACCESS_TOKEN: 'sintetico' };
+const entornoAnterior = new Map(Object.keys(entornoSimulado).map(nombre => [nombre, process.env[nombre]]));
 let orden;
 const inicial = {
   id: 'ORDTST01KS5AJ6HTK2HRQ3XJ3C2JCKP9', currency: 'PEN', total_amount: '10.00',
@@ -16,7 +18,7 @@ const inicial = {
 test.beforeEach(async () => {
   await prepareCleanDatabase();
   orden = structuredClone(inicial);
-  Object.assign(process.env, { MP_CHECKOUT_ENABLED: 'true', MP_ENVIRONMENT: 'test', MP_ACCESS_TOKEN: 'sintetico' });
+  Object.assign(process.env, entornoSimulado);
   globalThis.fetch = async (url, options) => {
     const api = 'https://api.mercadopago.com/v1/orders';
     if (url === api && options.method === 'POST') {
@@ -48,7 +50,11 @@ test.beforeEach(async () => {
 
 test.afterEach(async () => {
   globalThis.fetch = originalFetch;
-  server?.close();
+  for (const [nombre, valor] of entornoAnterior) {
+    if (valor === undefined) delete process.env[nombre];
+    else process.env[nombre] = valor;
+  }
+  if (server?.listening) await new Promise(resolve => server.close(resolve));
   await prepareCleanDatabase();
 });
 

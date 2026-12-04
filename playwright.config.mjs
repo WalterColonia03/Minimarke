@@ -1,7 +1,12 @@
+import { randomBytes } from 'node:crypto';
 import { defineConfig, devices } from '@playwright/test';
 
 const e2ePort = Number(process.env.E2E_PORT || 4173);
 const externalBaseUrl = process.env.E2E_BASE_URL || '';
+// Los datos sintéticos y el servidor local pertenecen a la misma ejecución.
+if (!externalBaseUrl && !process.env.JWT_SECRET) {
+  process.env.JWT_SECRET = randomBytes(32).toString('hex');
+}
 const baseURL = externalBaseUrl || `http://127.0.0.1:${e2ePort}`;
 
 export default defineConfig({
