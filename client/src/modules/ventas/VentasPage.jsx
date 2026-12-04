@@ -1443,7 +1443,7 @@ export default function VentasPage() {
           {avisoEspera} <Link className="underline" to="/ventas/historial">Ver órdenes</Link>
         </p>}
         {ordenCancelada && <p role="status" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
-          Cambio de medio de la orden #{ordenCancelada} cancelada. Cobra la misma compra o vacía el carrito para otro cliente.
+          Cambio de medio de la orden #{ordenCancelada} cancelada. Usa los mismos productos, cantidades y documento. Para otro cliente, vacía primero el carrito.
         </p>}
 
         {/* DEC-CFG-01: Bloqueo de emisión si falla la carga de configuración */}

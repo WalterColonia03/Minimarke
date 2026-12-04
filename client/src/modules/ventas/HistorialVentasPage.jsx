@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Search, X, ChevronLeft, ChevronRight, Eye, FileText, CheckCircle, XCircle,
   Banknote, Smartphone, Loader2, Ban, ShieldCheck, ArrowRightLeft,
@@ -132,6 +133,7 @@ export default function HistorialVentasPage() {
   const { toast, mostrarExito, mostrarError, cerrar } = useToast();
 
   const [ventas, setVentas] = useState([]);
+  const navegar = useNavigate();
   const [esperas, setEsperas] = useState([]);
   const [conflictos, setConflictos] = useState([]);
   const [errorRevision, setErrorRevision] = useState('');
@@ -160,6 +162,36 @@ export default function HistorialVentasPage() {
       setProcesando(false);
     }
   }
+  async function cambiarMedioEnEspera(pago) {
+    const id = usuario.id;
+    if (procesando || localStorage.getItem('pos_cobro_' + id)) {
+      mostrarError('Recupera primero el cobro pendiente de esta caja en Ventas.');
+      return;
+    }
+    const carrito = localStorage.getItem('pos_carrito_' + id);
+    const cambioPendiente = localStorage.getItem('pos_cambio_mp_' + id);
+    if ((carrito && carrito !== '[]') || (cambioPendiente && cambioPendiente !== String(pago.id))) {
+      mostrarError('Resuelve o vacía el carrito activo en Ventas antes de recuperar otra orden.');
+      return;
+    }
+    if (!window.confirm(`¿Cambiar el medio de la orden #${pago.id} por S/ ${Number(pago.monto).toFixed(2)}? Verifica que sea el mismo cliente.`)) return;
+    setProcesando(true);
+    try {
+      const { data } = await api.post(`/pagos/flow/mercadopago/${encodeURIComponent(pago.flow_token)}/cancelar`);
+      if (data.estado !== 'Anulado') {
+        mostrarError('Espera la cancelación confirmada antes de recibir dinero.');
+        return;
+      }
+      localStorage.setItem('pos_cambio_mp_' + id, String(pago.id));
+      navegar('/ventas');
+    } catch (error) {
+      mostrarError(error.response?.data?.mensaje || 'Consulta la orden y reintenta antes de cobrar.');
+    } finally {
+      await revisar();
+      setProcesando(false);
+    }
+  }
+
   async function devolverCobro(pago) {
     if (!window.confirm(`¿Devolver S/ ${Number(pago.monto).toFixed(2)} por Mercado Pago para la orden #${pago.id}?`)) return;
     setProcesando(true);
@@ -393,6 +425,12 @@ export default function HistorialVentasPage() {
                 {pago.estado === 'Pendiente' && pago.flow_token && (
                   <button disabled={procesando || Boolean(errorRevision)} onClick={() => verificarEspera(pago)}
                     className="mt-2 rounded-lg bg-sky-800 px-4 py-3 text-white disabled:opacity-50">Verificar acreditación</button>
+                )}
+                {pago.puede_cambiar_medio && (
+                  <button disabled={procesando || Boolean(errorRevision)} onClick={() => cambiarMedioEnEspera(pago)}
+                    className="mt-2 rounded-lg px-4 py-3 text-sky-900 underline disabled:opacity-50">
+                    {pago.estado === 'Anulado' ? 'Continuar cambio de medio' : 'Cancelar para cambiar de medio'}
+                  </button>
                 )}
                 {pago.estado === 'Pagado' && <p>Venta #{pago.venta_id} acreditada. Comprueba con el responsable si ya se entregó.</p>}
                 {pago.estado === 'Conflicto' && <p>Dinero por devolver. No entregar. Solicita la devolución al gerente o administrador.</p>}

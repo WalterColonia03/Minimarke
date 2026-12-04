@@ -133,10 +133,13 @@ const obtenerConfig = async (req, res) => {
       const buscar = (estado, limit) => PagoFlow.findAll({
         where: { ...comunes, estado }, attributes: atributos, order: [['id', 'DESC']], limit, raw: true,
       });
+      const turnoPropio = await Turno.findOne({ where: { usuario_id: req.usuario.id, estado: 'Abierto' }, attributes: ['id'] });
       const activas = await buscar({ [Op.in]: abiertas });
       const recientes = await buscar({ [Op.notIn]: abiertas }, 50);
       revision.ordenes_en_espera = [...activas, ...recientes].map(({ flow_token, ...pago }) => ({
         ...pago,
+        puede_cambiar_medio: pago.usuario_id === req.usuario.id && pago.turno_id === turnoPropio?.id &&
+          !pago.venta_alternativa_id && ['Pendiente', 'Anulado'].includes(pago.estado),
         ...(supervisor || pago.usuario_id === req.usuario.id ? { flow_token } : {}),
       }));
     }
@@ -1212,6 +1215,9 @@ async function cancelarMercadoPago(req, res) {
   try {
     const pago = await PagoFlow.findOne({ where: { proveedor_pago: 'MercadoPago', flow_token: req.params.token, usuario_id: req.usuario.id } });
     if (!pago) return res.status(404).json({ mensaje: 'Orden de Mercado Pago no encontrada.' });
+    if (pago.estado === 'Anulado' && !pago.venta_alternativa_id) {
+      return res.status(200).json({ estado: pago.estado, pago: serializarPagoFlow(pago) });
+    }
     if (pago.estado !== 'Pendiente') return res.status(409).json({ mensaje: 'La orden ya no admite cancelación. Verifica su estado.' });
     if (!pago.mp_order_id) await enviarOrdenMercadoPago(pago);
     const orden = await mercadoPago.obtenerOrden(pago.mp_order_id);

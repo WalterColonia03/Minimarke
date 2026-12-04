@@ -132,7 +132,13 @@ test('A se va al agente, B paga S/ 10, el vendedor cierra y el relevo revisa', a
 });
 test('mismo cliente: cancelar primero, vincular la venta y conservar el lote', async ({ page }) => {
   const selector = await generar(page);
+  await page.getByRole('button', { name: /dejar en espera/i }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Orden #1' })).toBeVisible();
+  await page.goto(base + '/ventas/historial');
+  page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: /cancelar para cambiar/i }).click();
+  await expect(page).toHaveURL(/\/ventas$/);
+  await agregar(page);
   await expect(selector).toHaveValue('Efectivo');
   await expect(page.getByRole('status').filter({ hasText: /cambio de medio/i })).toBeVisible();
   await page.getByPlaceholder('Monto recibido').fill('10');

@@ -314,6 +314,7 @@ Cada número identifica el endpoint exacto de 5.3. El nombre anterior a `#` iden
 | `modules/ventas/VentasPage.jsx#VentasPage.buscarRuc` | 78 |
 | `modules/ventas/VentasPage.jsx#VentasPage.realizarVenta` | 37 |
 | `modules/ventas/VentasPage.jsx#VentasPage.cancelarMercadoPago` | 92 |
+| `modules/ventas/HistorialVentasPage.jsx#HistorialVentasPage.cambiarMedioEnEspera` | 92 |
 | `modules/ventas/VentasPage.jsx#VentasPage.dejarEnEspera` | 93 |
 | `modules/ventas/VentasPage.jsx#VentasPage.recuperarCobro` | 38 |
 | `modules/ventas/HistorialVentasPage.jsx#HistorialVentasPage.verificarEspera` | 88 |

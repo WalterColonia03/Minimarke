@@ -205,6 +205,8 @@ it('AG-02/04/05: última unidad, avisos y devolución con respuesta perdida', as
 it('AG-03: cambio de medio enlazado a una sola venta y dinero tardío por devolver', async () => {
   const c = await preparar('paycash');
   await c.alternativo().expect(409);
+  await c.apartar().expect(200);
+  expect((await c.cancelar().expect(200)).body.estado).toBe('Anulado');
   expect((await c.cancelar().expect(200)).body.estado).toBe('Anulado');
   const venta = (await c.alternativo().expect(201)).body;
   await c.alternativo().expect(409);
