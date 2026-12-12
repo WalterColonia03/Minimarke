@@ -4,11 +4,13 @@ const { leerMonto, REGLA_MONTO, esEnteroNoNegativo } = require('../utils/numeros
  * Controlador CRUD para la gestión de productos.
  */
 
-const { Op } = require('sequelize');
+const { Op, literal, where } = require('sequelize');
 const { sequelize, Producto, Categoria, Proveedor, EntradaMercaderia } = require('../models');
 const { presentarProducto, presentarLista } = require('../presenters/producto.presenter');
 const { buscarEnApisExternas } = require('../services/barcodeService');
 const { hoyPeru } = require('../utils/fechas');
+const { columnasIdentidadProducto } = require('../utils/identidadProducto');
+const { buscarSolicitudAbierta } = require('../services/inventario.service');
 
 const INCLUDE = [
   { model: Categoria, as: 'categoria', attributes: ['id', 'nombre'] },
@@ -187,14 +189,31 @@ const obtener = async (req, res) => {
 };
 
 // ─── Crear un nuevo producto ──────────────────────────────────────────────────
+const identidadProducto = (nombre, marca) => ({
+  [Op.and]: [nombre, marca].map((valor, i) =>
+    where(literal(columnasIdentidadProducto[i]), valor.normalize('NFC').toLowerCase())),
+});
+
+const responderErrorCatalogo = (operacion, err, res) => {
+  if (err.status && err.mensaje) return res.status(err.status).json({ mensaje: err.mensaje });
+  if (err.name === 'SequelizeUniqueConstraintError') {
+    const mensaje = err.parent?.constraint === 'productos_identidad_activa'
+      ? 'Ya existe un producto activo con ese nombre y marca'
+      : 'El código de barras ya está registrado en otro producto';
+    return res.status(409).json({ mensaje });
+  }
+  console.error(operacion, err);
+  return res.status(500).json({ mensaje: 'Error interno del servidor' });
+};
+
 const crear = async (req, res) => {
   try {
     const { nombre, marca, categoria_id, precio, codigo_barras, stock_minimo, maneja_vencimiento } = req.body;
 
-    if (!nombre || !nombre.trim()) {
+    if (typeof nombre !== 'string' || !nombre.trim() || nombre.trim().length > 255) {
       return res.status(400).json({ mensaje: 'El nombre del producto es requerido' });
     }
-    if (!marca || !marca.trim()) {
+    if (typeof marca !== 'string' || !marca.trim() || marca.trim().length > 255) {
       return res.status(400).json({ mensaje: 'La marca es requerida' });
     }
     const precioNum = leerMonto(precio);
@@ -204,21 +223,24 @@ const crear = async (req, res) => {
     if (stock_minimo !== undefined && stock_minimo !== null && stock_minimo !== '' && !esEnteroNoNegativo(stock_minimo)) {
       return res.status(400).json({ mensaje: 'El stock mínimo debe ser un número entero mayor o igual a 0' });
     }
-    // iLike + trim: mismo criterio ya aplicado en Categoria/Proveedor — antes
-    // "Coca Cola" y "COCA COLA" (o con espacios de más) quedaban como
-    // productos distintos, cada uno con su propio stock y lotes.
-    const duplicado = await Producto.findOne({
-      where: { nombre: { [Op.iLike]: nombre.trim() }, marca: { [Op.iLike]: marca.trim() } },
-    });
+    const duplicado = await Producto.findOne({ where: identidadProducto(nombre.trim(), marca.trim()) });
     if (duplicado) {
       return res.status(400).json({ mensaje: 'Ya existe un producto con ese nombre y marca' });
     }
 
-    if (codigo_barras) {
-      const existe = await Producto.findOne({ where: { codigo_barras } });
+    if (codigo_barras != null && (typeof codigo_barras !== 'string' || codigo_barras.length > 255)) {
+      return res.status(400).json({ mensaje: 'Código de barras inválido' });
+    }
+    const codigo = codigo_barras?.trim() || null;
+    if (codigo) {
+      const existe = await Producto.findOne({ where: { codigo_barras: codigo } });
       if (existe) {
         return res.status(400).json({ mensaje: 'El código de barras ya está registrado en otro producto' });
       }
+    }
+
+    if (maneja_vencimiento !== undefined && typeof maneja_vencimiento !== 'boolean') {
+      return res.status(400).json({ mensaje: 'Indica si el producto maneja vencimiento' });
     }
 
     // Verificar que la categoría exista
@@ -241,134 +263,120 @@ const crear = async (req, res) => {
       categoria_id,
       precio: precioNum,
       stock: 0,
-      codigo_barras: codigo_barras || null,
+      codigo_barras: codigo,
       activo: true,
       stock_minimo: stock_minimo !== undefined && stock_minimo !== null && stock_minimo !== '' ? Number(stock_minimo) : null,
-      maneja_vencimiento: maneja_vencimiento === undefined || maneja_vencimiento === null ? true : !!maneja_vencimiento,
+      maneja_vencimiento: maneja_vencimiento ?? true,
     });
 
     const productoCompleto = await Producto.findByPk(productoCreado.id, { include: INCLUDE });
     await adjuntarProximasFechas([productoCompleto]);
     return res.status(201).json(presentarProducto(productoCompleto));
   } catch (err) {
-    if (err.status && err.mensaje) {
-      return res.status(err.status).json({ mensaje: err.mensaje });
-    }
-    console.error('Error en crear producto:', err);
-    return res.status(500).json({ mensaje: 'Error interno del servidor' });
+    return responderErrorCatalogo('Error en crear producto:', err, res);
   }
 };
 
-// ─── Actualizar un producto ───────────────────────────────────────────────────
 const actualizar = async (req, res) => {
   try {
-    const producto = await Producto.findByPk(req.params.id);
-    if (!producto) {
-      return res.status(404).json({ mensaje: 'Producto no encontrado' });
-    }
-
-    const { nombre, marca, categoria_id, proveedor_id, precio, codigo_barras, stock_minimo, maneja_vencimiento } = req.body;
-
-    const nombreFinal = nombre !== undefined ? nombre.trim() : producto.nombre;
-    const marcaFinal  = marca  !== undefined ? marca.trim()  : producto.marca;
-    if (nombre !== undefined || marca !== undefined) {
-      const duplicado = await Producto.findOne({
-        where: {
-          nombre: { [Op.iLike]: nombreFinal },
-          marca: { [Op.iLike]: marcaFinal },
-          id: { [Op.ne]: producto.id },
-        },
-      });
-      if (duplicado) {
-        return res.status(400).json({ mensaje: 'Ya existe un producto con ese nombre y marca' });
-      }
-    }
-
-    if (codigo_barras !== undefined) {
-      const existe = await Producto.findOne({ where: { codigo_barras, id: { [Op.ne]: producto.id } } });
-      if (existe) {
-        return res.status(400).json({ mensaje: 'El código de barras ya está registrado en otro producto' });
-      }
-    }
-
+    const { nombre, marca, categoria_id, proveedor_id, precio, codigo_barras, stock_minimo, maneja_vencimiento, version } = req.body;
     const precioNum = leerMonto(precio);
     if (precio !== undefined && (Number.isNaN(precioNum) || precioNum <= 0)) {
-      return res.status(400).json({ mensaje: `El precio debe ser mayor a 0. ${REGLA_MONTO}` });
+      throw { status: 400, mensaje: `El precio debe ser mayor a 0. ${REGLA_MONTO}` };
     }
-    if (stock_minimo !== undefined && stock_minimo !== null && stock_minimo !== '' && !esEnteroNoNegativo(stock_minimo)) {
-      return res.status(400).json({ mensaje: 'El stock mínimo debe ser un número entero mayor o igual a 0' });
+    if (stock_minimo != null && stock_minimo !== '' && !esEnteroNoNegativo(stock_minimo)) {
+      throw { status: 400, mensaje: 'El stock mínimo debe ser un número entero mayor o igual a 0' };
+    }
+    if (codigo_barras != null && (typeof codigo_barras !== 'string' || codigo_barras.length > 255)) {
+      throw { status: 400, mensaje: 'Código de barras inválido' };
+    }
+    if (maneja_vencimiento !== undefined && typeof maneja_vencimiento !== 'boolean') {
+      throw { status: 400, mensaje: 'Indica si el producto maneja vencimiento' };
     }
 
-    // Verificar que la categoría exista (si se proporciona)
-    if (categoria_id) {
-      const categoria = await Categoria.findByPk(categoria_id);
-      if (!categoria) {
-        return res.status(400).json({ mensaje: 'Categoría no encontrada' });
+    const id = await sequelize.transaction(async (transaction) => {
+      const producto = await Producto.findByPk(req.params.id, { transaction, lock: transaction.LOCK.NO_KEY_UPDATE });
+      if (!producto) throw { status: 404, mensaje: 'Producto no encontrado' };
+      if (version != null && version !== producto.updatedAt.getTime()) {
+        throw { status: 409, mensaje: 'El producto cambió mientras lo editabas. Actualiza la ficha antes de guardar.' };
       }
-    }
 
-    // Verificar que el proveedor exista (si se proporciona)
-    if (proveedor_id !== undefined) {
-      if (proveedor_id) {
-        const proveedor = await Proveedor.findByPk(proveedor_id);
-        if (!proveedor) {
-          return res.status(400).json({ mensaje: 'Proveedor no encontrado' });
+      const nombreFinal = nombre === undefined ? producto.nombre : (typeof nombre === 'string' ? nombre.trim() : '');
+      const marcaFinal = marca === undefined ? producto.marca : (typeof marca === 'string' ? marca.trim() : '');
+      if (!nombreFinal || !marcaFinal || nombreFinal.length > 255 || marcaFinal.length > 255) {
+        throw { status: 400, mensaje: 'Ingresa un nombre y una marca válidos' };
+      }
+      if (nombreFinal !== producto.nombre || marcaFinal !== producto.marca) {
+        const duplicado = await Producto.findOne({
+          where: { ...identidadProducto(nombreFinal, marcaFinal), id: { [Op.ne]: producto.id } },
+          transaction,
+        });
+        if (duplicado) throw { status: 409, mensaje: 'Ya existe un producto con ese nombre y marca' };
+      }
+
+      const codigo = codigo_barras?.trim() || null;
+      if (codigo && codigo !== producto.codigo_barras) {
+        const existe = await Producto.findOne({ where: { codigo_barras: codigo, id: { [Op.ne]: producto.id } }, transaction });
+        if (existe) throw { status: 409, mensaje: 'El código de barras ya está registrado en otro producto' };
+      }
+      if (categoria_id && !await Categoria.findByPk(categoria_id, { transaction })) {
+        throw { status: 400, mensaje: 'Categoría no encontrada' };
+      }
+      if (proveedor_id && !(await Proveedor.findByPk(proveedor_id, { transaction }))?.activo) {
+        throw { status: 400, mensaje: 'Proveedor no encontrado o inactivo' };
+      }
+      if (maneja_vencimiento !== undefined && maneja_vencimiento !== producto.maneja_vencimiento) {
+        if (producto.stock > 0 || await buscarSolicitudAbierta(producto.id, transaction)) {
+          throw { status: 409, mensaje: 'No se puede cambiar el control de vencimiento con stock o solicitudes abiertas' };
         }
+        producto.maneja_vencimiento = maneja_vencimiento;
       }
-      producto.proveedor_id = proveedor_id || null;
-    }
 
-    // Actualizar solo los campos recibidos
-    if (nombre !== undefined) producto.nombre = nombreFinal;
-    if (marca !== undefined) producto.marca = marcaFinal;
-    if (categoria_id !== undefined) producto.categoria_id = categoria_id;
-    if (precio !== undefined) producto.precio = precioNum;
-    if (codigo_barras !== undefined) producto.codigo_barras = codigo_barras || null;
-    if (stock_minimo !== undefined) {
-      producto.stock_minimo = stock_minimo === null || stock_minimo === '' ? null : Number(stock_minimo);
-    }
-    if (maneja_vencimiento !== undefined) producto.maneja_vencimiento = !!maneja_vencimiento;
+      producto.nombre = nombreFinal;
+      producto.marca = marcaFinal;
+      if (categoria_id !== undefined) producto.categoria_id = categoria_id || null;
+      if (proveedor_id !== undefined) producto.proveedor_id = proveedor_id || null;
+      if (precio !== undefined) producto.precio = precioNum;
+      if (codigo_barras !== undefined) producto.codigo_barras = codigo;
+      if (stock_minimo !== undefined) producto.stock_minimo = stock_minimo == null || stock_minimo === '' ? null : Number(stock_minimo);
+      await producto.save({ transaction });
+      return producto.id;
+    });
 
-    await producto.save();
-
-    const productoActualizado = await Producto.findByPk(producto.id, { include: INCLUDE });
+    const productoActualizado = await Producto.findByPk(id, { include: INCLUDE });
     await adjuntarProximasFechas([productoActualizado]);
     return res.status(200).json(presentarProducto(productoActualizado));
   } catch (err) {
-    console.error('Error en actualizar producto:', err);
-    return res.status(500).json({ mensaje: 'Error interno del servidor' });
+    return responderErrorCatalogo('Error en actualizar producto:', err, res);
   }
 };
 
-// ─── Desactivar un producto (soft delete) ─────────────────────────────────────
 const desactivar = async (req, res) => {
   try {
-    const producto = await Producto.findByPk(req.params.id);
-    if (!producto) {
-      return res.status(404).json({ mensaje: 'Producto no encontrado' });
-    }
-
-    await producto.update({ activo: false });
+    await sequelize.transaction(async (transaction) => {
+      const producto = await Producto.findByPk(req.params.id, { transaction, lock: transaction.LOCK.NO_KEY_UPDATE });
+      if (!producto) throw { status: 404, mensaje: 'Producto no encontrado' };
+      if (!producto.activo) return;
+      if (producto.stock > 0) throw { status: 409, mensaje: 'El producto tiene stock. Regulariza sus lotes antes de desactivarlo.' };
+      if (await buscarSolicitudAbierta(producto.id, transaction)) {
+        throw { status: 409, mensaje: 'Resuelve las solicitudes pendientes o aprobadas antes de desactivar el producto.' };
+      }
+      await producto.update({ activo: false }, { transaction });
+    });
     return res.status(200).json({ mensaje: 'Producto desactivado' });
   } catch (err) {
-    console.error('Error en desactivar producto:', err);
-    return res.status(500).json({ mensaje: 'Error interno del servidor' });
+    return responderErrorCatalogo('Error en desactivar producto:', err, res);
   }
 };
 
-// ─── Reactivar un producto ────────────────────────────────────────────────────
 const reactivar = async (req, res) => {
   try {
     const producto = await Producto.findByPk(req.params.id);
-    if (!producto) {
-      return res.status(404).json({ mensaje: 'Producto no encontrado' });
-    }
-
+    if (!producto) return res.status(404).json({ mensaje: 'Producto no encontrado' });
     await producto.update({ activo: true });
     return res.status(200).json({ mensaje: 'Producto reactivado' });
   } catch (err) {
-    console.error('Error en reactivar producto:', err);
-    return res.status(500).json({ mensaje: 'Error interno del servidor' });
+    return responderErrorCatalogo('Error en reactivar producto:', err, res);
   }
 };
 
@@ -420,7 +428,7 @@ const listarProximosVencer = async (req, res) => {
           proxima_fecha: null,
         };
       }
-      if (fv < hoy) {
+      if (fv <= hoy) {
         mapa[e.producto_id].stock_vencido += e.cantidad_restante;
       } else if (fv <= fechaLimite) {
         mapa[e.producto_id].stock_por_vencer += e.cantidad_restante;

@@ -1,8 +1,8 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Plus, Search, Pencil, EyeOff, Eye, X, Trash2, AlertTriangle, Loader2, Package, ScanLine, Layers } from 'lucide-react';
 import api from '../../utils/axios';
-import { formatMoneda, formatStock, formatFecha, fechaLocalISO, propsMonto, leerMonto, REGLA_MONTO } from '../../utils/format';
+import { formatMoneda, formatStock, formatFecha, fechaPeruISO, propsMonto, leerMonto, REGLA_MONTO } from '../../utils/format';
 import { useAuth } from '../../context/AuthContext';
 import { rolSatisface } from '../../utils/roles';
 import { useStockSync } from '../../context/StockSyncContext';
@@ -107,22 +107,20 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
     e.preventDefault();
     setError('');
 
+    const nombreLimpio = nombre.trim();
+    const marcaLimpia = marca.trim();
+    const precioCambio = esCreacion || precio !== String(Number(productoEditando.precio));
     const precioNum = leerMonto(precio);
-    if (Number.isNaN(precioNum) || precioNum <= 0) {
+    if (precioCambio && (Number.isNaN(precioNum) || precioNum <= 0)) {
       setError(`El precio debe ser mayor a 0. ${REGLA_MONTO}`);
       return;
     }
-    const nombreLimpio = nombre.trim();
-    const marcaLimpia = marca.trim();
-    // Chequeo local antes de golpear al backend (mismo criterio: sin
-    // mayúsculas/espacios) para feedback instantáneo, igual que ya hacen
-    // Categorías y Proveedores.
-    const duplicado = productos?.some(
-      (p) =>
-        p.id !== productoEditando?.id &&
-        p.nombre.trim().toLowerCase() === nombreLimpio.toLowerCase() &&
-        p.marca.trim().toLowerCase() === marcaLimpia.toLowerCase()
-    );
+    const identidadCambia = esCreacion || nombreLimpio !== productoEditando.nombre || marcaLimpia !== productoEditando.marca;
+    const duplicado = identidadCambia && productos?.some((p) => (
+      p.id !== productoEditando?.id &&
+      p.nombre.trim().normalize('NFC').toLowerCase() === nombreLimpio.normalize('NFC').toLowerCase() &&
+      p.marca.trim().normalize('NFC').toLowerCase() === marcaLimpia.normalize('NFC').toLowerCase()
+    ));
     if (duplicado) {
       setError('Ya existe un producto con ese nombre y marca');
       return;
@@ -132,15 +130,29 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
 
     try {
       const payload = {
-        nombre: nombreLimpio, marca: marcaLimpia, categoria_id: categoriaId, precio: precioNum, codigo_barras: codigoBarras || null,
-        stock_minimo: stockMinimo !== '' ? stockMinimo : null,
+        nombre: nombreLimpio,
+        marca: marcaLimpia,
+        categoria_id: categoriaId ? Number(categoriaId) : null,
+        codigo_barras: codigoBarras.trim() || null,
+        stock_minimo: stockMinimo !== '' ? Number(stockMinimo) : null,
         maneja_vencimiento: manejaVencimiento,
       };
+      if (precioCambio) payload.precio = precioNum;
 
       if (esCreacion) {
         await api.post('/productos', payload);
       } else {
-        await api.put(`/productos/${productoEditando.id}`, payload);
+        const anterior = {
+          ...productoEditando,
+          categoria_id: productoEditando.categoria?.id ?? productoEditando.categoria_id ?? null,
+          codigo_barras: productoEditando.codigo_barras || null,
+          stock_minimo: productoEditando.stock_minimo ?? null,
+          maneja_vencimiento: productoEditando.maneja_vencimiento !== false,
+        };
+        const cambios = Object.fromEntries(Object.entries(payload).filter(([campo, valor]) => anterior[campo] !== valor));
+        if (Object.keys(cambios).length) {
+          await api.put(`/productos/${productoEditando.id}`, { ...cambios, version: productoEditando.version });
+        }
       }
       onGuardar();
     } catch (err) {
@@ -149,6 +161,9 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
       setLoading(false);
     }
   };
+
+  const campoPrecio = propsMonto(precio, setPrecio);
+  if (!esCreacion && precio === String(Number(productoEditando.precio))) delete campoPrecio.pattern;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
@@ -289,7 +304,7 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
             <div className="relative">
               <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-gray-400">S./</span>
               <input
-                {...propsMonto(precio, setPrecio)}
+                {...campoPrecio}
                 placeholder="Ej. 10.1"
                 required
                 className="w-full rounded-lg border border-gray-200 px-4 py-2 pl-10 focus:outline-none focus:ring-2 focus:ring-indigo-400"
@@ -392,7 +407,7 @@ function ModalLotes({ abierto, onCerrar, producto }) {
 
   if (!abierto || !producto) return null;
 
-  const hoy = fechaLocalISO(new Date());
+  const hoy = fechaPeruISO(new Date());
 
   const estadoLote = (l) => {
     if (l.cantidad_restante === 0) return { texto: 'Agotado', clase: 'bg-gray-100 text-gray-500' };
@@ -580,139 +595,6 @@ function ModalSolicitud({ abierto, onCerrar, producto, proveedores, onCreada }) 
   );
 }
 
-const MOTIVOS_BAJA = ['Vencido', 'Dañado', 'Robo o faltante', 'Consumo interno', 'Otro'];
-
-function ModalBaja({ abierto, onCerrar, producto, onRegistrada }) {
-  const [cantidad, setCantidad] = useState('');
-  const [motivo, setMotivo] = useState('Vencido');
-  const [motivoDetalle, setMotivoDetalle] = useState('');
-  const [enviando, setEnviando] = useState(false);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    if (abierto && producto) {
-      setCantidad('1');
-      setMotivo('Vencido');
-      setMotivoDetalle('');
-      setError('');
-    }
-  }, [abierto, producto]);
-
-  if (!abierto || !producto) return null;
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    const c = Number(cantidad);
-    if (!/^\d+$/.test(cantidad) || c <= 0) { setError('La cantidad debe ser un número entero mayor a 0'); return; }
-    if (c > (producto.stock || 0)) { setError(`Stock insuficiente (disponible: ${producto.stock})`); return; }
-    setEnviando(true);
-    setError('');
-    try {
-      await api.post('/inventario/bajas', {
-        producto_id: producto.id,
-        cantidad: c,
-        motivo,
-        motivo_detalle: motivoDetalle || null,
-      });
-      onRegistrada();
-    } catch (err) {
-      setError(err.response?.data?.mensaje || 'Error al registrar baja');
-    } finally {
-      setEnviando(false);
-    }
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-      <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-bold text-gray-800">Dar de Baja</h2>
-          <button onClick={onCerrar} className="text-gray-400 hover:text-gray-600">
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        <div className="mb-4 space-y-1 rounded-lg bg-gray-50 p-3 text-sm">
-          <p><span className="font-medium text-gray-700">Producto:</span> {producto.nombre}</p>
-          <p><span className="font-medium text-gray-700">Stock actual:</span> {producto.stock} und(s)</p>
-        </div>
-
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="mb-1 block text-sm font-medium text-gray-700">Cantidad</label>
-            <div className="flex gap-2">
-              <input
-                type="number"
-                min={1}
-                value={cantidad}
-                onChange={(e) => setCantidad(e.target.value)}
-                required
-                className="flex-1 rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
-              />
-              {producto.stock > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setCantidad(String(producto.stock))}
-                  className="rounded-lg border border-gray-200 px-3 py-2 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-50"
-                >
-                  Todo
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-sm font-medium text-gray-700">Motivo</label>
-            <select
-              value={motivo}
-              onChange={(e) => setMotivo(e.target.value)}
-              required
-              className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
-            >
-              {MOTIVOS_BAJA.map((m) => (
-                <option key={m} value={m}>{m}</option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-sm font-medium text-gray-700">
-              Detalle <span className="text-gray-400 text-xs">(opcional)</span>
-            </label>
-            <input
-              type="text"
-              value={motivoDetalle}
-              onChange={(e) => setMotivoDetalle(e.target.value)}
-              placeholder="Ej: Lote vencido el 15/06"
-              className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
-            />
-          </div>
-
-          {error && <div className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-600">{error}</div>}
-
-          <div className="flex justify-end gap-3">
-            <button
-              type="button"
-              onClick={onCerrar}
-              className="rounded-lg bg-gray-100 px-4 py-2 text-sm text-gray-700 transition-colors hover:bg-gray-200"
-            >
-              Cancelar
-            </button>
-            <button
-              type="submit"
-              disabled={enviando}
-              className="flex items-center gap-2 rounded-lg bg-[#ef4444] px-4 py-2 text-sm text-white transition-colors hover:bg-red-600 disabled:opacity-70"
-            >
-              {enviando && <Loader2 className="h-4 w-4 animate-spin" />}
-              Registrar Baja
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
-
 export default function ProductosPage() {
   const { usuario } = useAuth();
   const { toast, mostrarExito, mostrarError, cerrar } = useToast();
@@ -732,7 +614,6 @@ export default function ProductosPage() {
   const [filtroCategoria, setFiltroCategoria] = useState('Todas');
   const [filtroEstado, setFiltroEstado] = useState('Todos');
   const [confirmarEstado, setConfirmarEstado] = useState(null);
-  const [modalBaja, setModalBaja] = useState(null);
   const [modalSolicitud, setModalSolicitud] = useState(null);
   const [modalLotes, setModalLotes] = useState(null);
   const [proveedores, setProveedores] = useState([]);
@@ -800,7 +681,8 @@ export default function ProductosPage() {
     setConfirmarEstado(null);
     try {
       await api.patch(`/productos/${p.id}/${accion}`);
-      mostrarExito(`Producto ${accion}do correctamente`);
+      mostrarExito(activo ? 'Producto desactivado' : 'Producto reactivado');
+      notificarCambioStock();
       cargarDatos();
     } catch (err) {
       mostrarError(err.response?.data?.mensaje || `Error al ${accion} producto`);
@@ -815,38 +697,14 @@ export default function ProductosPage() {
   const esAgotado = (p) => esActivo(p) && p.stock === 0;
   const esStockBajo = (p) => esActivo(p) && p.stock > 0 && p.stock <= umbralStockBajo(p);
 
-  const conteoAlertas = useMemo(() => {
-    const hoy = new Date();
-    hoy.setHours(0, 0, 0, 0);
-    const limite = new Date(hoy);
-    limite.setDate(limite.getDate() + 30);
-
-    const idsVencEntrada = new Set(datosVencimiento.filter((d) => d.stock_vencido > 0).map((d) => d.id));
-    const idsPorVencerEntrada = new Set(datosVencimiento.filter((d) => d.stock_por_vencer > 0).map((d) => d.id));
-
-    const idsVencProducto = new Set();
-    const idsPorVencerProducto = new Set();
-    for (const p of productos) {
-      if (!p.proxima_fecha_vencimiento) continue;
-      const fv = new Date(p.proxima_fecha_vencimiento + 'T00:00:00');
-      if (fv < hoy) idsVencProducto.add(p.id);
-      else if (fv <= limite) idsPorVencerProducto.add(p.id);
-    }
-
-    const agotado = productos.filter(esAgotado).length;
-    const stockBajo = productos.filter(esStockBajo).length;
-    const idsVencidos = new Set([...idsVencEntrada, ...idsVencProducto]);
-    const idsPorVencer = new Set([...idsPorVencerEntrada, ...idsPorVencerProducto]);
-    return { agotado, stockBajo, idsVencidos, idsPorVencer };
-  }, [productos, datosVencimiento]);
+  const conteoAlertas = useMemo(() => ({
+    agotado: productos.filter(esAgotado).length,
+    stockBajo: productos.filter(esStockBajo).length,
+    idsVencidos: new Set(datosVencimiento.filter((d) => d.stock_vencido > 0).map((d) => d.id)),
+    idsPorVencer: new Set(datosVencimiento.filter((d) => d.stock_por_vencer > 0).map((d) => d.id)),
+  }), [productos, datosVencimiento]);
 
   const filtrados = productos.filter((p) => {
-    const hoy = new Date();
-    hoy.setHours(0, 0, 0, 0);
-    const limite = new Date(hoy);
-    limite.setDate(limite.getDate() + 30);
-    const fvProd = p.proxima_fecha_vencimiento ? new Date(p.proxima_fecha_vencimiento + 'T00:00:00') : null;
-
     const coincideTexto =
       p.nombre?.toLowerCase().includes(busqueda.toLowerCase()) ||
       p.marca?.toLowerCase().includes(busqueda.toLowerCase());
@@ -862,8 +720,8 @@ export default function ProductosPage() {
       (filtroAlerta === 'Crítico' && (esAgotado(p) || esStockBajo(p))) ||
       (filtroAlerta === 'Agotado' && esAgotado(p)) ||
       (filtroAlerta === 'Stock bajo' && esStockBajo(p)) ||
-      (filtroAlerta === 'Vencido' && (conteoAlertas.idsVencidos.has(p.id) || (fvProd && fvProd < hoy))) ||
-      (filtroAlerta === 'Por vencer' && (conteoAlertas.idsPorVencer.has(p.id) || (fvProd && fvProd >= hoy && fvProd <= limite)));
+      (filtroAlerta === 'Vencido' && conteoAlertas.idsVencidos.has(p.id)) ||
+      (filtroAlerta === 'Por vencer' && conteoAlertas.idsPorVencer.has(p.id));
     return coincideTexto && coincideCategoria && coincideEstado && coincideAlerta;
   });
 
@@ -875,9 +733,9 @@ export default function ProductosPage() {
     paginaActual * ITEMS_POR_PAGINA
   );
 
-  const stockColor = (stock) => {
-    if (stock === 0) return 'bg-red-50';
-    if (stock <= 5) return 'bg-amber-50';
+  const stockColor = (producto) => {
+    if (esAgotado(producto)) return 'bg-red-50';
+    if (esStockBajo(producto)) return 'bg-amber-50';
     return '';
   };
 
@@ -1028,7 +886,7 @@ export default function ProductosPage() {
               </thead>
               <tbody>
                 {productosPagina.map((p, i) => (
-                  <tr key={p.id} className={`${stockColor(p.stock)} ${i % 2 === 0 ? 'bg-white' : ''}`}>
+                  <tr key={p.id} className={stockColor(p) || (i % 2 === 0 ? 'bg-white' : '')}>
                     <td className="px-4 py-3 text-gray-800">{p.nombre}</td>
                     <td className="px-4 py-3 text-gray-500">{p.marca}</td>
                     <td className="px-4 py-3 text-gray-500">
@@ -1080,16 +938,16 @@ export default function ProductosPage() {
                             <Eye className="h-4 w-4" />
                           )}
                         </button>
-                        {puedeDarBaja && (
-                          <button
-                            onClick={() => setModalBaja(p)}
+                        {puedeDarBaja && esActivo(p) && p.stock > 0 && (
+                          <Link
+                            to={`/inventario?tab=bajas&producto=${p.id}`}
                             className="rounded-lg p-1.5 text-red-500 transition-colors hover:bg-red-50"
                             title="Dar de baja"
                           >
                             <Trash2 className="h-4 w-4" />
-                          </button>
+                          </Link>
                         )}
-                        {esActivo(p) && p.stock <= 5 && (
+                        {(esAgotado(p) || esStockBajo(p)) && (
                           <button
                             onClick={() => setModalSolicitud(p)}
                             className="rounded-lg p-1.5 text-amber-600 transition-colors hover:bg-amber-50"
@@ -1157,18 +1015,6 @@ export default function ProductosPage() {
         onProductoExistente={abrirEditar}
       />
 
-      <ModalBaja
-        abierto={!!modalBaja}
-        onCerrar={() => setModalBaja(null)}
-        producto={modalBaja}
-        onRegistrada={() => {
-          setModalBaja(null);
-          mostrarExito('Baja registrada correctamente');
-          cargarDatos();
-          notificarCambioStock();
-        }}
-      />
-
       <ModalLotes
         abierto={!!modalLotes}
         onCerrar={() => setModalLotes(null)}
@@ -1184,13 +1030,16 @@ export default function ProductosPage() {
           setModalSolicitud(null);
           mostrarExito('Solicitud de reposición creada');
           cargarDatos();
+          notificarCambioStock();
         }}
       />
 
       <ConfirmDialog
         abierto={!!confirmarEstado}
         titulo={confirmarEstado ? `${esActivo(confirmarEstado) ? 'Desactivar' : 'Reactivar'} producto` : ''}
-        mensaje={confirmarEstado ? `¿${esActivo(confirmarEstado) ? 'Desactivar' : 'Reactivar'} producto "${confirmarEstado.nombre}"?` : ''}
+        mensaje={confirmarEstado && (esActivo(confirmarEstado)
+          ? `¿Desactivar "${confirmarEstado.nombre}"? Stock actual: ${confirmarEstado.stock}. El producto debe estar sin stock y sin pedidos abiertos.`
+          : `¿Reactivar "${confirmarEstado.nombre}"?`)}
         onConfirmar={toggleEstado}
         onCancelar={() => setConfirmarEstado(null)}
         colorConfirmar={confirmarEstado && esActivo(confirmarEstado) ? '#ef4444' : '#10b981'}

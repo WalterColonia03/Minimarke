@@ -1,5 +1,6 @@
-const { DataTypes } = require('sequelize');
+const { DataTypes, literal } = require('sequelize');
 const sequelize = require('../config/db');
+const { columnasIdentidadProducto } = require('../utils/identidadProducto');
 
 const Producto = sequelize.define('Producto', {
   id: {
@@ -81,6 +82,12 @@ const Producto = sequelize.define('Producto', {
   },
 }, {
   tableName: 'productos',
+  indexes: [{
+    name: 'productos_identidad_activa',
+    unique: true,
+    fields: columnasIdentidadProducto.map((expresion) => literal(expresion)),
+    where: { activo: true },
+  }],
   timestamps: true,
 });
 

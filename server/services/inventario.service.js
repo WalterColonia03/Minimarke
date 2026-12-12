@@ -1,5 +1,5 @@
 const { Op } = require('sequelize');
-const { EntradaMercaderia, ConsumoLote, Producto } = require('../models');
+const { EntradaMercaderia, ConsumoLote, Producto, SolicitudReposicion } = require('../models');
 const { hoyPeru } = require('../utils/fechas');
 const { planificarReversionConsumos } = require('../utils/reversionConsumos');
 
@@ -206,4 +206,11 @@ const calcularStockVigente = async (producto_id) => {
   return lotes.reduce((suma, l) => suma + l.cantidad_restante, 0);
 };
 
-module.exports = { crearLote, consumirStockFIFO, revertirConsumo, calcularStockVigente };
+// El llamador debe mantener el bloqueo del producto durante la consulta y la escritura.
+const buscarSolicitudAbierta = (productoId, transaction) => SolicitudReposicion.findOne({
+  attributes: ['id'],
+  where: { producto_id: productoId, estado: ['Pendiente', 'Aprobada'] },
+  transaction,
+});
+
+module.exports = { buscarSolicitudAbierta, crearLote, consumirStockFIFO, revertirConsumo, calcularStockVigente };

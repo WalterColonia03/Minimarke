@@ -135,6 +135,8 @@ Usuario.hasMany(SolicitudReposicion, {
   as: 'solicitudes_aprobadas',
 });
 
+SolicitudReposicion.belongsTo(Usuario, { foreignKey: 'usuario_cancelador_id', as: 'cancelador' });
+
 // SolicitudReposicion → SolicitudReposicion (auto-referencia: solicitud de
 // seguimiento generada cuando la original se completó con cantidad parcial)
 SolicitudReposicion.belongsTo(SolicitudReposicion, {

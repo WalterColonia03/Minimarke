@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Loader2, CheckCircle, XCircle, PackageCheck, Plus, X, Check } from 'lucide-react';
 import api from '../../utils/axios';
-import { formatFecha, fechaLocalISO, fechaPeruISO, propsMonto } from '../../utils/format';
+import { formatFecha, fechaPeruISO, propsMonto } from '../../utils/format';
 import { useAuth } from '../../context/AuthContext';
 import { useStockSync } from '../../context/StockSyncContext';
 import { rolSatisface } from '../../utils/roles';
@@ -10,13 +11,14 @@ import Spinner from '../../components/Spinner';
 import Toast from '../../components/Toast';
 import useToast from '../../hooks/useToast';
 
-const ESTADOS = ['Todos', 'Pendiente', 'Aprobada', 'Rechazada', 'Completada'];
+const ESTADOS = ['Todos', 'Pendiente', 'Aprobada', 'Rechazada', 'Completada', 'Cancelada'];
 
 const BADGE_COLORS = {
   Pendiente: 'bg-[#fef3c7] text-[#92400e]',
   Aprobada: 'bg-[#d1fae5] text-[#065f46]',
   Rechazada: 'bg-[#fee2e2] text-[#991b1b]',
   Completada: 'bg-[#f3f4f6] text-[#6b7280]',
+  Cancelada: 'bg-slate-100 text-slate-700',
 };
 
 function ModalCrearSolicitud({ abierto, onCerrar, productos, proveedores, onCreada }) {
@@ -96,7 +98,7 @@ function ModalCrearSolicitud({ abierto, onCerrar, productos, proveedores, onCrea
             >
               <option value="">Seleccionar...</option>
               {productos.map((p) => (
-                <option key={p.id} value={p.id}>{p.nombre} - {p.marca} (Stock: {p.stock})</option>
+                <option key={p.id} value={p.id}>{p.nombre} - {p.marca} · {p.codigo_barras || '#' + p.id} (Stock: {p.stock})</option>
               ))}
             </select>
           </div>
@@ -159,7 +161,7 @@ function ModalAprobar({ abierto, onCerrar, solicitud, productos, proveedores, on
 
   useEffect(() => {
     if (abierto) {
-      setProveedorId(productoCompleto?.proveedor ? String(productoCompleto.proveedor.id) : '');
+      setProveedorId(solicitud?.proveedor ? String(solicitud.proveedor.id) : '');
       setFechaEstimada('');
       setError('');
     }
@@ -169,7 +171,7 @@ function ModalAprobar({ abierto, onCerrar, solicitud, productos, proveedores, on
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (enviandoRef.current) return;
-    if (fechaEstimada < fechaLocalISO(new Date())) {
+    if (!fechaEstimada || fechaEstimada < fechaPeruISO()) {
       setError('La fecha estimada no puede ser anterior a hoy');
       return;
     }
@@ -214,6 +216,9 @@ function ModalAprobar({ abierto, onCerrar, solicitud, productos, proveedores, on
               className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
             >
               <option value="">Sin proveedor registrado</option>
+              {solicitud.proveedor?.activo === false && (
+                <option value={solicitud.proveedor.id} disabled>{solicitud.proveedor.nombre} (inactivo)</option>
+              )}
               {proveedores.map((p) => (
                 <option key={p.id} value={p.id}>{p.nombre}</option>
               ))}
@@ -229,7 +234,7 @@ function ModalAprobar({ abierto, onCerrar, solicitud, productos, proveedores, on
             <input
               type="date" value={fechaEstimada}
               onChange={(e) => setFechaEstimada(e.target.value)}
-              min={fechaLocalISO(new Date())}
+              min={fechaPeruISO()}
               required
               className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
             />
@@ -237,7 +242,7 @@ function ModalAprobar({ abierto, onCerrar, solicitud, productos, proveedores, on
           {error && <div className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-600">{error}</div>}
           <div className="flex justify-end">
             <button
-              type="submit" disabled={enviando}
+              type="submit" disabled={enviando || (solicitud.proveedor?.activo === false && proveedorId === String(solicitud.proveedor.id))}
               className="flex items-center gap-2 rounded-lg bg-[#10b981] px-4 py-2 text-sm text-white transition-colors hover:bg-emerald-600 disabled:opacity-70"
             >
               {enviando && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -250,7 +255,8 @@ function ModalAprobar({ abierto, onCerrar, solicitud, productos, proveedores, on
   );
 }
 
-function ModalRechazar({ abierto, onCerrar, solicitud, onRechazada }) {
+function ModalCerrarSolicitud({ abierto, onCerrar, solicitud, onCerrada, cancelar }) {
+  const accion = cancelar ? 'Cancelar' : 'Rechazar';
   const [motivo, setMotivo] = useState('');
   const [enviando, setEnviando] = useState(false);
   const [error, setError] = useState('');
@@ -265,17 +271,17 @@ function ModalRechazar({ abierto, onCerrar, solicitud, onRechazada }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (enviandoRef.current) return;
+    if (enviandoRef.current || !motivo.trim()) return;
     enviandoRef.current = true;
     setEnviando(true);
     setError('');
     try {
-      await api.patch(`/inventario/solicitudes/${solicitud.id}/rechazar`, {
-        motivo_rechazo: motivo,
+      await api.patch(`/inventario/solicitudes/${solicitud.id}/${accion.toLowerCase()}`, {
+        [cancelar ? 'motivo_cancelacion' : 'motivo_rechazo']: motivo.trim(),
       });
-      onRechazada();
+      onCerrada();
     } catch (err) {
-      setError(err.response?.data?.mensaje || err.response?.data?.message || 'Error al rechazar solicitud');
+      setError(err.response?.data?.mensaje || err.response?.data?.message || `Error al ${accion.toLowerCase()} la solicitud`);
     } finally {
       enviandoRef.current = false;
       setEnviando(false);
@@ -288,7 +294,7 @@ function ModalRechazar({ abierto, onCerrar, solicitud, onRechazada }) {
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={onCerrar}>
       <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-bold text-gray-800">Rechazar Solicitud</h2>
+          <h2 className="text-lg font-bold text-gray-800">{accion} solicitud</h2>
           <button onClick={onCerrar} className="text-gray-400 hover:text-gray-600"><X className="h-5 w-5" /></button>
         </div>
         <div className="mb-4 space-y-1 rounded-lg bg-gray-50 p-3 text-sm">
@@ -297,12 +303,13 @@ function ModalRechazar({ abierto, onCerrar, solicitud, onRechazada }) {
         </div>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="mb-1 block text-sm font-medium text-gray-700">Motivo del rechazo</label>
+            <label className="mb-1 block text-sm font-medium text-gray-700">Motivo {cancelar ? 'de la cancelación' : 'del rechazo'}</label>
             <textarea
               value={motivo}
               onChange={(e) => setMotivo(e.target.value)}
               required
-              placeholder="Explica el motivo del rechazo..."
+              maxLength={255}
+              placeholder="Explica el motivo..."
               rows={4}
               className="w-full resize-none rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
             />
@@ -310,11 +317,11 @@ function ModalRechazar({ abierto, onCerrar, solicitud, onRechazada }) {
           {error && <div className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-600">{error}</div>}
           <div className="flex justify-end">
             <button
-              type="submit" disabled={enviando}
+              type="submit" disabled={enviando || !motivo.trim()}
               className="flex items-center gap-2 rounded-lg bg-[#ef4444] px-4 py-2 text-sm text-white transition-colors hover:bg-red-600 disabled:opacity-70"
             >
               {enviando && <Loader2 className="h-4 w-4 animate-spin" />}
-              Rechazar
+              {accion}
             </button>
           </div>
         </form>
@@ -427,8 +434,8 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada, onYaRecibi
               className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm"
             />
             {Number(cantidadRecibida) > 0 && Number(cantidadRecibida) < solicitud.cantidad && (
-              <p className="mt-1 text-xs text-gray-500">
-                Quedarán {solicitud.cantidad - Number(cantidadRecibida)} unidades en una solicitud pendiente.
+              <p className="mt-1 text-xs text-amber-800">
+                Se creará una solicitud por las {solicitud.cantidad - Number(cantidadRecibida)} unidades faltantes.
               </p>
             )}
           </div>
@@ -497,6 +504,10 @@ export default function SolicitudesPage() {
   const { toast, mostrarExito, mostrarError, cerrar } = useToast();
   const { stockVersion, notificarCambioStock } = useStockSync();
   const rol = usuario?.rol;
+  const puedeDecidir = rolSatisface(rol, ['Administrador', 'Gerente']);
+  const puedeRecibir = rolSatisface(rol, ['Almacenero', 'Administrador']);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const solicitudFiltro = searchParams.get('solicitud');
 
   const [solicitudes, setSolicitudes] = useState([]);
   const [productos, setProductos] = useState([]);
@@ -506,7 +517,7 @@ export default function SolicitudesPage() {
   const [filtroEstado, setFiltroEstado] = useState('Todos');
   const [modalCrear, setModalCrear] = useState(false);
   const [modalAprobar, setModalAprobar] = useState(false);
-  const [modalRechazar, setModalRechazar] = useState(false);
+  const [accionCerrar, setAccionCerrar] = useState(null);
   const [solicitudSeleccionada, setSolicitudSeleccionada] = useState(null);
   const [modalCompletar, setModalCompletar] = useState(null);
 
@@ -535,9 +546,9 @@ export default function SolicitudesPage() {
     primeraCargaRef.current = false;
   }, [stockVersion]);
 
-  const solicitudesFiltradas = filtroEstado === 'Todos'
-    ? solicitudes
-    : solicitudes.filter((s) => s.estado === filtroEstado);
+  const solicitudesFiltradas = solicitudes.filter((s) =>
+    (!solicitudFiltro || String(s.id) === solicitudFiltro) && (filtroEstado === 'Todos' || s.estado === filtroEstado)
+  );
 
   const puedeCrear = rolSatisface(rol, ['Almacenero', 'Administrador']);
 
@@ -567,11 +578,17 @@ export default function SolicitudesPage() {
         <div className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">{error}</div>
       )}
 
+      {solicitudFiltro && (
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          <span className="font-medium">Solicitud #{solicitudFiltro}</span>
+          <button className="text-indigo-700 underline" onClick={() => setSearchParams({})}>Ver todas</button>
+        </div>
+      )}
       <div className="flex flex-wrap gap-2">
         {ESTADOS.map((est) => (
           <button
             key={est}
-            onClick={() => setFiltroEstado(est)}
+            onClick={() => { setSearchParams({}); setFiltroEstado(est); }}
             className={`rounded-lg px-4 py-1.5 text-sm transition-colors ${
               filtroEstado === est
                 ? 'bg-[#6366f1] text-white'
@@ -593,7 +610,8 @@ export default function SolicitudesPage() {
             <thead>
               <tr className="bg-[#6366f1] text-white">
                 <th className="px-4 py-3 font-medium">Producto</th>
-                <th className="px-4 py-3 font-medium">Cantidad</th>
+                <th className="px-4 py-3 font-medium">Pedidas</th>
+                <th className="px-4 py-3 font-medium">Recibidas</th>
                 <th className="px-4 py-3 font-medium">Estado</th>
                 <th className="px-4 py-3 font-medium">Proveedor</th>
                 <th className="px-4 py-3 font-medium">Fecha Est.</th>
@@ -606,13 +624,40 @@ export default function SolicitudesPage() {
               {solicitudesFiltradas.map((s, i) => (
                 <tr key={s.id} className={i % 2 === 0 ? 'bg-white' : 'bg-gray-50'}>
                   <td className="px-4 py-3 text-gray-800">
-                    {s.producto?.nombre} - {s.producto?.marca}
+                    <div className="font-medium">#{s.id} · {s.producto?.nombre} - {s.producto?.marca}</div>
+                    <div className="text-xs text-gray-500">Producto {s.producto?.codigo_barras || '#' + s.producto?.id}</div>
+                    {s.producto?.activo === false && <span className="text-xs text-amber-800">Producto inactivo</span>}
+                    {s.solicitud_origen_id && (
+                      <Link className="block text-xs text-indigo-700 hover:underline" to={`/solicitudes?solicitud=${s.solicitud_origen_id}`}
+                        onClick={() => setFiltroEstado('Todos')}>Seguimiento de #{s.solicitud_origen_id}</Link>
+                    )}
                   </td>
                   <td className="px-4 py-3 text-gray-800">{s.cantidad} und(s)</td>
+                  <td className="px-4 py-3 text-gray-800">
+                    {s.estado === 'Completada' ? (
+                      <>
+                        <div>{s.lotes?.length ? `${s.cantidad_recibida} und(s)` : 'Sin lote registrado'}</div>
+                        {s.lotes?.length > 0 && (puedeRecibir ? (
+                          <Link to={`/inventario?solicitud=${s.id}`} className="text-xs text-indigo-700 hover:underline">Ver entradas</Link>
+                        ) : (
+                          <div className="text-xs text-gray-500">{s.lotes.map((l) => l.codigo_lote || '#' + l.id).join(', ')}</div>
+                        ))}
+                        {solicitudes.filter((seguimiento) => seguimiento.solicitud_origen_id === s.id).map((seguimiento) => (
+                          <Link key={seguimiento.id} className="block text-xs text-indigo-700 hover:underline"
+                            to={`/solicitudes?solicitud=${seguimiento.id}`} onClick={() => setFiltroEstado('Todos')}>
+                            Faltante: #{seguimiento.id} ({seguimiento.cantidad})
+                          </Link>
+                        ))}
+                      </>
+                    ) : '—'}
+                  </td>
                   <td className="px-4 py-3">
                     <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-medium ${BADGE_COLORS[s.estado] || ''}`}>
                       {s.estado}
                     </span>
+                    {s.estado === 'Cancelada' && (
+                      <p className="mt-1 text-xs text-gray-600">{s.motivo_cancelacion} · {s.cancelador?.nombre}</p>
+                    )}
                     {s.estado === 'Rechazada' && s.motivo_rechazo && (
                       <p className="mt-1 text-xs text-gray-400 italic">{s.motivo_rechazo}</p>
                     )}
@@ -641,17 +686,19 @@ export default function SolicitudesPage() {
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-1">
-                      {s.estado === 'Pendiente' && rolSatisface(rol, ['Administrador', 'Gerente']) && (
+                      {s.estado === 'Pendiente' && puedeDecidir && (
                         <>
                           <button
+                            disabled={s.producto?.activo === false || s.solicitante?.id === usuario?.id}
+                            aria-label="Aprobar"
                             onClick={() => { setSolicitudSeleccionada(s); setModalAprobar(true); }}
-                            className="rounded p-1 text-[#10b981] transition-colors hover:bg-green-50"
-                            title="Aprobar"
+                            className="rounded p-1 text-[#10b981] transition-colors hover:bg-green-50 disabled:opacity-40"
+                            title={s.producto?.activo === false ? 'Reactiva el producto' : s.solicitante?.id === usuario?.id ? 'Debe aprobar otra persona autorizada' : 'Aprobar'}
                           >
                             <CheckCircle className="h-5 w-5" />
                           </button>
                           <button
-                            onClick={() => { setSolicitudSeleccionada(s); setModalRechazar(true); }}
+                            onClick={() => { setSolicitudSeleccionada(s); setAccionCerrar('rechazar'); }}
                             className="rounded p-1 text-[#ef4444] transition-colors hover:bg-red-50"
                             title="Rechazar"
                           >
@@ -659,11 +706,19 @@ export default function SolicitudesPage() {
                           </button>
                         </>
                       )}
-                      {s.estado === 'Aprobada' && rolSatisface(rol, ['Almacenero', 'Administrador']) && (
+                      {s.estado === 'Aprobada' && puedeDecidir && (
+                        <button type="button" title="Cancelar solicitud" className="rounded p-1 text-red-600 hover:bg-red-50"
+                          onClick={() => { setSolicitudSeleccionada(s); setAccionCerrar('cancelar'); }}>
+                          <XCircle className="h-5 w-5" />
+                        </button>
+                      )}
+                      {s.estado === 'Aprobada' && puedeRecibir && (
                         <button
+                          disabled={s.producto?.activo === false || s.proveedor?.activo === false}
+                          aria-label="Completar"
                           onClick={() => setModalCompletar(s)}
-                          className="rounded p-1 text-[#6366f1] transition-colors hover:bg-indigo-50"
-                          title="Completar"
+                          className="rounded p-1 text-[#6366f1] transition-colors hover:bg-indigo-50 disabled:opacity-40"
+                          title={s.producto?.activo === false || s.proveedor?.activo === false ? 'Producto o proveedor inactivo' : 'Completar'}
                         >
                           <PackageCheck className="h-5 w-5" />
                         </button>
@@ -691,6 +746,7 @@ export default function SolicitudesPage() {
           setModalCrear(false);
           mostrarExito('Solicitud creada correctamente');
           cargarDatos();
+          notificarCambioStock();
         }}
       />
 
@@ -705,18 +761,21 @@ export default function SolicitudesPage() {
           setSolicitudSeleccionada(null);
           mostrarExito('Solicitud aprobada correctamente');
           cargarDatos();
+          notificarCambioStock();
         }}
       />
 
-      <ModalRechazar
-        abierto={modalRechazar}
-        onCerrar={() => { setModalRechazar(false); setSolicitudSeleccionada(null); }}
+      <ModalCerrarSolicitud
+        abierto={!!accionCerrar}
+        cancelar={accionCerrar === 'cancelar'}
+        onCerrar={() => { setAccionCerrar(null); setSolicitudSeleccionada(null); }}
         solicitud={solicitudSeleccionada}
-        onRechazada={() => {
-          setModalRechazar(false);
+        onCerrada={() => {
+          mostrarExito(accionCerrar === 'cancelar' ? 'Solicitud cancelada' : 'Solicitud rechazada');
+          setAccionCerrar(null);
           setSolicitudSeleccionada(null);
-          mostrarExito('Solicitud rechazada correctamente');
           cargarDatos();
+          notificarCambioStock();
         }}
       />
 
