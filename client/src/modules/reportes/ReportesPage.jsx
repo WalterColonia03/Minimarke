@@ -281,12 +281,13 @@ export default function ReportesPage() {
         y += 4;
         autoTable(doc, {
           startY: y,
-          head: [['Motivo', 'N° Bajas', 'Cantidad Total', 'Costo Valorizado']],
+          head: [['Motivo', 'N° Bajas', 'Cantidad total', 'Costo conocido', 'Unidades sin costo']],
           body: d.mermasPorMotivo.map((m) => [
             m.motivo || '',
             String(m.num_bajas ?? 0),
             String(m.cantidad_total ?? 0),
             `S/ ${Number(m.costo_valorizado ?? 0).toFixed(2)}`,
+            String(m.unidades_sin_costo ?? 0),
           ]),
           theme: 'striped',
           headStyles: { fillColor: [239, 68, 68] },
@@ -723,7 +724,8 @@ export default function ReportesPage() {
                   <th className="px-4 py-3 font-medium">Motivo</th>
                   <th className="px-4 py-3 font-medium text-right">N° Bajas</th>
                   <th className="px-4 py-3 font-medium text-right">Cantidad Total</th>
-                  <th className="px-4 py-3 font-medium text-right">Costo Valorizado</th>
+                  <th className="px-4 py-3 font-medium text-right">Costo conocido</th>
+                  <th className="px-4 py-3 font-medium text-right">Unidades sin costo</th>
                 </tr>
               </thead>
               <tbody>
@@ -733,6 +735,7 @@ export default function ReportesPage() {
                     <td className="px-4 py-3 text-right text-gray-600">{m.num_bajas}</td>
                     <td className="px-4 py-3 text-right text-gray-600">{m.cantidad_total}</td>
                     <td className="px-4 py-3 text-right text-gray-800">S/ {Number(m.costo_valorizado).toFixed(2)}</td>
+                    <td className="px-4 py-3 text-right text-gray-600">{m.unidades_sin_costo ?? 0}</td>
                   </tr>
                 ))}
               </tbody>

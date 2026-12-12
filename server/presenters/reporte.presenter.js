@@ -55,6 +55,7 @@ const presentarMerma = (row) => ({
   num_bajas:        parseInt(row.num_bajas) || 0,
   cantidad_total:   parseInt(row.cantidad_total) || 0,
   costo_valorizado: parseFloat(row.costo_valorizado) || 0,
+  unidades_sin_costo: Number(row.unidades_sin_costo) || 0,
 });
 
 module.exports = { presentarResumenVentas, presentarProductoTop, presentarVentasPorDia, presentarMetodoPago, presentarMargenProducto, presentarMerma };

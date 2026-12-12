@@ -66,6 +66,10 @@ const EntradaMercaderia = sequelize.define('EntradaMercaderia', {
     type: DataTypes.STRING,
     allowNull: true,
   },
+  clave_recepcion: {
+    type: DataTypes.UUID,
+    allowNull: true,
+  },
   costo_unitario: {
     type: DataTypes.DECIMAL(10, 2),
     allowNull: true,
@@ -73,6 +77,7 @@ const EntradaMercaderia = sequelize.define('EntradaMercaderia', {
 }, {
   tableName: 'entradas_mercaderia',
   timestamps: true,
+  indexes: [{ name: 'entradas_usuario_clave_recepcion', unique: true, fields: ['usuario_id', 'clave_recepcion'] }],
 });
 
 module.exports = EntradaMercaderia;

@@ -13,9 +13,13 @@ const generarCodigoLote = () => {
 };
 
 // ─── Crear lote (entrada de mercadería) ───────────────────────────────────────
-const crearLote = async ({ producto_id, proveedor_id, cantidad, fecha_vencimiento, usuario_id, solicitud_id, costo_unitario, ajuste_id, codigo_lote }, t) => {
+const crearLote = async ({ producto, proveedor_id, cantidad, fecha_vencimiento, usuario_id, solicitud_id, costo_unitario, ajuste_id, codigo_lote, clave_recepcion }, t) => {
+  if (producto.stock > 2147483647 - cantidad) {
+    throw { status: 400, mensaje: 'La entrada supera el stock máximo permitido' };
+  }
+
   const lote = await EntradaMercaderia.create({
-    producto_id,
+    producto_id: producto.id,
     proveedor_id: proveedor_id || null,
     cantidad,
     cantidad_restante: cantidad,
@@ -25,9 +29,8 @@ const crearLote = async ({ producto_id, proveedor_id, cantidad, fecha_vencimient
     fecha_vencimiento: fecha_vencimiento || null,
     costo_unitario: costo_unitario ?? null,
     codigo_lote: codigo_lote?.trim() || generarCodigoLote(),
+    clave_recepcion,
   }, { transaction: t });
-
-  const producto = await Producto.findByPk(producto_id, { transaction: t, lock: t.LOCK.UPDATE });
 
   if (costo_unitario != null) {
     const stockActual = producto.stock;
@@ -61,6 +64,7 @@ const crearLote = async ({ producto_id, proveedor_id, cantidad, fecha_vencimient
 // aunque la cantidad pedida sea mayor a lo realmente vencido — en ese caso
 // esta función corta con "stock insuficiente" antes de tocar nada vigente.
 const consumirStockFIFO = async ({ producto_id, cantidad, tipo, referencia = {}, soloVigente = false, soloVencido = false, entrada_id = null }, t) => {
+  const producto = await Producto.findByPk(producto_id, { transaction: t, lock: t.LOCK.NO_KEY_UPDATE });
   const where = { producto_id, cantidad_restante: { [Op.gt]: 0 } };
   if (entrada_id) {
     where.id = entrada_id;
@@ -126,7 +130,6 @@ const consumirStockFIFO = async ({ producto_id, cantidad, tipo, referencia = {},
 
   await ConsumoLote.bulkCreate(consumosData, { transaction: t });
 
-  const producto = await Producto.findByPk(producto_id, { transaction: t, lock: t.LOCK.UPDATE });
   producto.stock -= cantidad;
   await producto.save({ transaction: t });
 
@@ -176,7 +179,7 @@ const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaI
   }
 
   if (producto_id) {
-    const producto = await Producto.findByPk(producto_id, { transaction: t, lock: t.LOCK.UPDATE });
+    const producto = await Producto.findByPk(producto_id, { transaction: t, lock: t.LOCK.NO_KEY_UPDATE });
     producto.stock += totalDevuelto;
     await producto.save({ transaction: t });
   }

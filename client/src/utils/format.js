@@ -49,6 +49,10 @@ export function fechaLocalISO(date = new Date()) {
   return `${yy}-${mm}-${dd}`;
 }
 
+export function fechaPeruISO(date = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' }).format(date);
+}
+
 // Deja solo dígitos y un único punto decimal (bloquea "e", "+", "-", letras,
 // etc. — con type="number" el navegador los deja escribir igual, ya que
 // "1e5" es notación científica válida para HTML). Limita a 6 dígitos enteros

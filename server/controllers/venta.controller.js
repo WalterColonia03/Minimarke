@@ -190,7 +190,7 @@ const registrar = async (req, res) => {
 
       const itemsOrdenados = [...items].sort((a, b) => a.producto_id - b.producto_id);
       for (const item of itemsOrdenados) {
-        const producto = await Producto.findByPk(item.producto_id, { transaction: t, lock: t.LOCK.UPDATE });
+        const producto = await Producto.findByPk(item.producto_id, { transaction: t, lock: t.LOCK.NO_KEY_UPDATE });
         if (!producto || !producto.activo) throw { status: 400, mensaje: 'Producto no encontrado o inactivo' };
 
         const cantidadBase = Number(item.cantidad);
@@ -504,7 +504,10 @@ const anular = async (req, res) => {
         throw { status: 400, mensaje: 'La venta ya fue anulada' };
       }
 
-      for (const detalle of venta.detalles) {
+      // Comparte el orden producto -> lote con salidas, entradas y ajustes.
+      const detallesOrdenados = [...venta.detalles].sort((a, b) => a.producto_id - b.producto_id);
+      for (const detalle of detallesOrdenados) {
+        await Producto.findByPk(detalle.producto_id, { transaction: t, lock: t.LOCK.NO_KEY_UPDATE });
         const decision = decisionPorDetalle.get(detalle.id);
         if (decision.reponer_stock === false) {
           const bajaCreada = await BajaInventario.create({

@@ -1,7 +1,7 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Loader2, CheckCircle, XCircle, PackageCheck, Plus, X, Check } from 'lucide-react';
 import api from '../../utils/axios';
-import { formatFecha, fechaLocalISO } from '../../utils/format';
+import { formatFecha, fechaLocalISO, fechaPeruISO } from '../../utils/format';
 import { useAuth } from '../../context/AuthContext';
 import { useStockSync } from '../../context/StockSyncContext';
 import { rolSatisface } from '../../utils/roles';
@@ -325,15 +325,16 @@ function ModalRechazar({ abierto, onCerrar, solicitud, onRechazada }) {
 
 const DIAS_ALERTA_VENCIMIENTO_CERCANO = 7;
 
-function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada }) {
+function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada, onYaRecibida }) {
+  const [fechaVencimiento, setFechaVencimiento] = useState('');
   const [cantidadRecibida, setCantidadRecibida] = useState('');
   const [costoUnitario, setCostoUnitario] = useState('');
-  const [fechaVencimiento, setFechaVencimiento] = useState('');
   const [enviando, setEnviando] = useState(false);
   const [error, setError] = useState('');
   const enviandoRef = useRef(false);
 
-  const fechaHoy = useMemo(() => fechaLocalISO(new Date()), []);
+  const fechaHoy = fechaPeruISO();
+  const fechaMinimaVencimiento = fechaPeruISO(new Date(Date.now() + 86400000));
   const manejaVencimiento = solicitud?.producto?.maneja_vencimiento !== false;
   // Advertencia no bloqueante para fechas muy próximas (posible error de
   // digitación), sin impedir registrar productos de vida corta legítimos.
@@ -343,9 +344,9 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada }) {
 
   useEffect(() => {
     if (abierto && solicitud) {
-      setCantidadRecibida(String(solicitud.cantidad));
-      setCostoUnitario('');
       setFechaVencimiento('');
+      setCantidadRecibida('');
+      setCostoUnitario('');
       setError('');
     }
   }, [abierto, solicitud]);
@@ -356,13 +357,8 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada }) {
     e.preventDefault();
     if (enviandoRef.current) return;
     const cr = Number(cantidadRecibida);
-    if (!Number.isSafeInteger(cr) || cr <= 0) {
-      setError('Ingresa una cantidad recibida entera mayor a 0');
-      return;
-    }
-    const costo = Number(costoUnitario);
-    if (costoUnitario && (!Number.isFinite(costo) || costo <= 0)) {
-      setError('El costo unitario debe ser mayor a 0');
+    if (!Number.isInteger(cr) || cr < 1 || cr > solicitud.cantidad) {
+      setError('Ingresa la cantidad recibida, entre 1 y la cantidad aprobada');
       return;
     }
     if (manejaVencimiento) {
@@ -370,8 +366,8 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada }) {
         setError('La fecha de vencimiento es obligatoria para este producto');
         return;
       }
-      if (fechaVencimiento < fechaHoy) {
-        setError('La fecha de vencimiento no puede ser anterior a hoy');
+      if (fechaVencimiento <= fechaPeruISO()) {
+        setError('La fecha de vencimiento debe ser posterior a hoy');
         return;
       }
     }
@@ -381,12 +377,16 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada }) {
     try {
       const { data } = await api.patch(`/inventario/solicitudes/${solicitud.id}/completar`, {
         cantidad_recibida: cr,
-        costo_unitario: costoUnitario ? costo : null,
+        costo_unitario: costoUnitario || null,
         fecha_vencimiento: manejaVencimiento ? (fechaVencimiento || null) : null,
       });
       onCompletada(data);
     } catch (err) {
-      setError(err.response?.data?.mensaje || 'Error al completar solicitud');
+      if (err.response?.status === 409) {
+        onYaRecibida(err.response.data.mensaje);
+      } else {
+        setError(err.response?.data?.mensaje || 'No se pudo confirmar la recepción. Puedes volver a intentarlo.');
+      }
     } finally {
       enviandoRef.current = false;
       setEnviando(false);
@@ -413,38 +413,38 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada }) {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label htmlFor="recepcion-cantidad" className="mb-1 block text-sm font-medium text-gray-700">
+            <label className="mb-1 block text-sm font-medium text-gray-700">
               Cantidad recibida
             </label>
             <input
-              id="recepcion-cantidad"
               type="number"
               min="1"
+              max={solicitud.cantidad}
               step="1"
-              required
               value={cantidadRecibida}
               onChange={(e) => setCantidadRecibida(e.target.value)}
+              required
               className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm"
             />
             {Number(cantidadRecibida) > 0 && Number(cantidadRecibida) < solicitud.cantidad && (
               <p className="mt-1 text-xs text-gray-500">
-                Se creará una solicitud por las {solicitud.cantidad - Number(cantidadRecibida)} unidades faltantes.
+                Quedarán {solicitud.cantidad - Number(cantidadRecibida)} unidades en una solicitud pendiente.
               </p>
             )}
           </div>
 
           <div>
-            <label htmlFor="recepcion-costo" className="mb-1 block text-sm font-medium text-gray-700">
-              Costo unitario (S/, opcional)
+            <label className="mb-1 block text-sm font-medium text-gray-700">
+              Costo unitario (S/) <span className="text-xs font-normal text-gray-400">(opcional)</span>
             </label>
             <input
-              id="recepcion-costo"
-              type="number"
-              min="0.01"
-              step="0.01"
+              type="text"
+              inputMode="decimal"
+              pattern="[0-9]+([.,][0-9]{1,2})?"
               value={costoUnitario}
               onChange={(e) => setCostoUnitario(e.target.value)}
-              className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm"
+              placeholder="0,00"
+              className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
             />
           </div>
 
@@ -456,7 +456,7 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada }) {
               type="date"
               value={fechaVencimiento}
               onChange={(e) => setFechaVencimiento(e.target.value)}
-              min={fechaHoy}
+              min={fechaMinimaVencimiento}
               required={manejaVencimiento}
               disabled={!manejaVencimiento}
               className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400 disabled:bg-gray-50 disabled:text-gray-400"
@@ -728,6 +728,12 @@ export default function SolicitudesPage() {
         abierto={!!modalCompletar}
         onCerrar={() => setModalCompletar(null)}
         solicitud={modalCompletar}
+        onYaRecibida={(mensaje) => {
+          setModalCompletar(null);
+          mostrarError(mensaje);
+          cargarDatos();
+          notificarCambioStock();
+        }}
         onCompletada={(data) => {
           setModalCompletar(null);
           // Si llegó menos de lo pedido, el backend generó automáticamente

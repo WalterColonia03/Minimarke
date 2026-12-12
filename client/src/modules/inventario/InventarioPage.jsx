@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Loader2, Filter, X, AlertTriangle } from 'lucide-react';
 import api from '../../utils/axios';
-import { formatFechaHora, fechaLocalISO } from '../../utils/format';
+import { formatFechaHora, fechaPeruISO } from '../../utils/format';
 import { useStockSync } from '../../context/StockSyncContext';
 import { useAuth } from '../../context/AuthContext';
 import Breadcrumb from '../../components/Breadcrumb';
@@ -43,6 +43,9 @@ export default function InventarioPage() {
   const [motivo, setMotivo] = useState('Vencido');
   const [motivoDetalle, setMotivoDetalle] = useState('');
   const [fechaVencimiento, setFechaVencimiento] = useState('');
+  const [costoUnitario, setCostoUnitario] = useState('');
+  const claveRecepcion = useRef(null);
+  const enviandoEntrada = useRef(false);
   const [codigoLote, setCodigoLote] = useState(() => generarCodigoLote());
   const [loteId, setLoteId] = useState('');
   const [lotesProductoSeleccionado, setLotesProductoSeleccionado] = useState([]);
@@ -51,7 +54,8 @@ export default function InventarioPage() {
   const [observaciones, setObservaciones] = useState('');
   const [enviando, setEnviando] = useState(false);
 
-  const fechaHoy = useMemo(() => fechaLocalISO(new Date()), []);
+  const fechaHoy = fechaPeruISO();
+  const fechaMinimaVencimiento = fechaPeruISO(new Date(Date.now() + 86400000));
 
   // Filtros — Entradas
   const [filtroEntradaDesde, setFiltroEntradaDesde] = useState('');
@@ -212,44 +216,41 @@ export default function InventarioPage() {
 
   const registrarEntrada = async (e) => {
     e.preventDefault();
+    if (enviandoEntrada.current) return;
     setError('');
     const manejaVencimientoEntrada = productoSeleccionado?.maneja_vencimiento !== false;
-    if (manejaVencimientoEntrada) {
-      if (!fechaVencimiento) {
-        setError('La fecha de vencimiento es obligatoria para este producto');
-        return;
-      }
-      if (fechaVencimiento < fechaHoy) {
-        setError('La fecha de vencimiento no puede ser anterior a hoy');
-        return;
-      }
+    if (manejaVencimientoEntrada && (!fechaVencimiento || fechaVencimiento <= fechaPeruISO())) {
+      setError('La fecha de vencimiento debe ser posterior a hoy');
+      return;
     }
+
+    enviandoEntrada.current = true;
     setEnviando(true);
     try {
+      claveRecepcion.current ??= crypto.randomUUID();
       await api.post('/inventario/entradas', {
         producto_id: productoId,
         proveedor_id: proveedorId || null,
-        cantidad: parseInt(cantidad, 10),
-        fecha_vencimiento: manejaVencimientoEntrada ? (fechaVencimiento || null) : null,
-        costo_unitario: null,
+        cantidad,
+        fecha_vencimiento: manejaVencimientoEntrada ? fechaVencimiento : null,
+        costo_unitario: costoUnitario || null,
         codigo_lote: codigoLote,
+        clave_recepcion: claveRecepcion.current,
       });
-      mostrarExito('Entrada registrada correctamente');
+      claveRecepcion.current = null;
       setProductoId('');
       setProveedorId('');
       setCantidad('');
       setFechaVencimiento('');
+      setCostoUnitario('');
       setCodigoLote(generarCodigoLote());
-      const [rP, rE] = await Promise.all([
-        api.get('/productos/activos'),
-        api.get('/inventario/entradas'),
-      ]);
-      setProductos(Array.isArray(rP.data) ? rP.data : []);
-      setEntradas(Array.isArray(rE.data) ? rE.data : []);
       notificarCambioStock();
+      mostrarExito('Entrada registrada correctamente');
     } catch (err) {
-      mostrarError(err.response?.data?.mensaje || err.response?.data?.message || 'Error al registrar entrada');
+      if (err.response?.status === 409) notificarCambioStock();
+      mostrarError(err.response?.data?.mensaje || 'No se pudo confirmar la entrada. Reintenta para consultar el resultado.');
     } finally {
+      enviandoEntrada.current = false;
       setEnviando(false);
     }
   };
@@ -388,8 +389,8 @@ export default function InventarioPage() {
         setError('La fecha de vencimiento es obligatoria para este producto');
         return;
       }
-      if (fechaVencimientoAjuste < fechaHoy) {
-        setError('La fecha de vencimiento no puede ser anterior a hoy');
+      if (fechaVencimientoAjuste <= fechaPeruISO()) {
+        setError('La fecha de vencimiento debe ser posterior a hoy');
         return;
       }
     }
@@ -528,13 +529,27 @@ export default function InventarioPage() {
                 </div>
                 <div>
                   <label className="mb-1 block text-sm font-medium text-gray-700">
+                    Costo unitario (S/) <span className="text-xs font-normal text-gray-400">(opcional)</span>
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    pattern="[0-9]+([.,][0-9]{1,2})?"
+                    value={costoUnitario}
+                    onChange={(e) => setCostoUnitario(e.target.value)}
+                    placeholder="0,00"
+                    className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-sm font-medium text-gray-700">
                     Vencimiento {productoSeleccionado?.maneja_vencimiento !== false && <span className="text-red-500">*</span>}
                   </label>
                   <input
                     type="date"
                     value={fechaVencimiento}
                     onChange={(e) => setFechaVencimiento(e.target.value)}
-                    min={fechaHoy}
+                    min={fechaMinimaVencimiento}
                     required={productoSeleccionado?.maneja_vencimiento !== false}
                     disabled={productoSeleccionado?.maneja_vencimiento === false}
                     className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400 disabled:bg-gray-50 disabled:text-gray-400"
@@ -1087,7 +1102,7 @@ export default function InventarioPage() {
                       type="date"
                       value={fechaVencimientoAjuste}
                       onChange={(e) => setFechaVencimientoAjuste(e.target.value)}
-                      min={fechaHoy}
+                      min={fechaMinimaVencimiento}
                       required={manejaVencimientoAjuste}
                       disabled={!manejaVencimientoAjuste}
                       className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400 disabled:bg-gray-50 disabled:text-gray-400"
