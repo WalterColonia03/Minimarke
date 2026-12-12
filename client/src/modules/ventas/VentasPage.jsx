@@ -14,7 +14,7 @@ import { generarComprobantePDF, construirNumeroComprobante } from '../../utils/c
 import { calcularMontosCaja, crearIdOperacionCaja } from '../../utils/caja';
 import { propsMonto, leerMonto, REGLA_MONTO } from '../../utils/format';
 import {
-  rucValido, razonSocialValida, direccionValida, datosFacturaValidos,
+  rucValido, titularValido, direccionValida, datosFacturaValidos,
   UMBRAL_IDENTIFICACION, TIPOS_DOCUMENTO, normalizarDocumento, documentoValido, nombreValido, referenciaValida, exigeIdentificacion,
 } from '../../utils/documentos';
 
@@ -996,12 +996,12 @@ export default function VentasPage() {
                   }}
                   className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                 >
-                  <option value="BoletaSimple">Boleta simple</option>
+                  <option value="BoletaSimple" disabled={requiereIdentificacion}>Boleta simple</option>
                   <option value="BoletaDocumento">Boleta con documento</option>
                   <option value="Factura">Factura</option>
                 </select>
                 <p className="mt-1 text-xs text-slate-600">
-                  PDF simulado sin valor tributario.
+                  PDF interno sin valor tributario. Usa solo datos ficticios.
                 </p>
               </div>
 
@@ -1039,29 +1039,26 @@ export default function VentasPage() {
                     inputMode={tipoDocumento === 'DNI' ? 'numeric' : 'text'}
                     value={numeroDocumento}
                     onChange={(e) => {
-                      setNumeroDocumento(tipoDocumento === 'DNI'
-                        ? e.target.value.replace(/\D/g, '').slice(0, 8)
-                        : e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 15));
+                      setNumeroDocumento(e.target.value);
                       setNombreDocumento('');
                     }}
                     placeholder={tipoDocumento === 'DNI' ? 'DNI de 8 dígitos' : 'Número de documento'}
                     className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                   />
                   {numeroDocumento && !documentoValido(tipoDocumento, numeroDocumento) && (
-                    <p className="text-xs text-red-600">Revisa el formato del documento.</p>
+                    <p className="text-xs text-red-600">{tipoDocumento === 'DNI' ? 'Ingresa 8 dígitos y evita un DNI de solo ceros.' : tipoDocumento === 'CE' ? 'Usa entre 9 y 12 letras o dígitos.' : tipoDocumento === 'PASAPORTE' ? 'Usa entre 6 y 12 letras o dígitos.' : 'Usa entre 6 y 15 letras o dígitos.'}</p>
                   )}
                   <input
                     type="text"
                     aria-label="Apellidos y nombres"
                     value={nombreDocumento}
-                    maxLength={150}
                     onChange={(e) => setNombreDocumento(e.target.value)}
                     placeholder="Apellidos y nombres"
                     className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                   />
-                  <p className="text-xs text-slate-600">Datos ficticios para la simulación; no se consulta RENIEC.</p>
+                  <p className="text-xs text-slate-600">El nombre y el documento se guardan con la venta.</p>
                   {nombreDocumento && !nombreValido(nombreDocumento) && (
-                    <p className="text-xs text-red-600">Escribe los nombres y apellidos sin números, con al menos 3 caracteres.</p>
+                    <p className="text-xs text-red-600">Escribe nombres y apellidos separados por espacios, sin números ni signos repetidos.</p>
                   )}
                 </div>
               )}
@@ -1074,7 +1071,7 @@ export default function VentasPage() {
                     aria-label="RUC del comprador"
                     value={clienteRuc}
                     onChange={(e) => {
-                      setClienteRuc(e.target.value.replace(/\D/g, '').slice(0, 11));
+                      setClienteRuc(e.target.value);
                       setClienteRazonSocial('');
                       setClienteDireccion('');
                     }}
@@ -1086,27 +1083,25 @@ export default function VentasPage() {
                   )}
                   <input
                     type="text"
-                    aria-label="Razón social"
+                    aria-label={clienteRuc.startsWith('10') ? 'Apellidos y nombres' : 'Razón social'}
                     value={clienteRazonSocial}
-                    maxLength={150}
                     onChange={(e) => setClienteRazonSocial(e.target.value)}
-                    placeholder="Razón social ficticia"
+                    placeholder="Nombre completo o razón social"
                     className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                   />
-                  {clienteRazonSocial && !razonSocialValida(clienteRazonSocial) && (
-                    <p className="text-xs text-red-600">Revisa la razón social. Debe incluir letras y al menos 2 caracteres.</p>
+                  {clienteRazonSocial && !titularValido(clienteRuc, clienteRazonSocial) && (
+                    <p className="text-xs text-red-600">{clienteRuc.startsWith('10') ? 'Escribe los apellidos y nombres de la persona con RUC.' : 'Ingresa una razón social de 2 a 150 caracteres que incluya letras.'}</p>
                   )}
                   <input
                     type="text"
                     aria-label="Dirección del comprador"
                     value={clienteDireccion}
-                    maxLength={200}
                     onChange={(e) => setClienteDireccion(e.target.value)}
                     placeholder="Dirección (opcional)"
                     className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                   />
-                  <p className="text-xs text-slate-600">Datos ficticios; solo se valida el formato local. No se consulta SUNAT.</p>
-                  {clienteDireccion && !direccionValida(clienteDireccion) && (
+                  <p className="text-xs text-slate-600">Para personas o empresas con RUC. Solo se comprueba el formato.</p>
+                  {clienteDireccion.trim() && !direccionValida(clienteDireccion) && (
                     <p className="text-xs text-red-600">Si ingresas una dirección, debe incluir letras y al menos 3 caracteres.</p>
                   )}
                 </div>
@@ -1192,8 +1187,8 @@ export default function VentasPage() {
                   </label>
                   <label className="block">
                     <span className="mb-1 block font-medium">{yapeDividido ? 'Nº de operación del primer depósito' : 'Nº de operación'}</span>
-                    <input type="text" value={referenciaPrimer} maxLength={30}
-                      onChange={(e) => { setReferenciaPrimer(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '')); setDepositoConfirmado(null); }}
+                    <input type="text" value={referenciaPrimer}
+                      onChange={(e) => { setReferenciaPrimer(e.target.value); setDepositoConfirmado(null); }}
                       placeholder="Como aparece en la app del negocio" className="w-full rounded-lg border border-gray-200 px-3 py-2" />
                   </label>
                   <label className="flex items-start gap-2">
@@ -1215,8 +1210,8 @@ export default function VentasPage() {
                       </label>
                       <label className="block">
                         <span className="mb-1 block font-medium">Nº de operación del segundo depósito</span>
-                        <input type="text" value={referenciaSegundo} maxLength={30}
-                          onChange={(e) => { setReferenciaSegundo(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '')); setSegundoConfirmado(null); }}
+                        <input type="text" value={referenciaSegundo}
+                          onChange={(e) => { setReferenciaSegundo(e.target.value); setSegundoConfirmado(null); }}
                           className="w-full rounded-lg border border-gray-200 px-3 py-2" />
                       </label>
                       <label className="flex items-start gap-2">
@@ -1233,6 +1228,9 @@ export default function VentasPage() {
                   )}
                   {((montoDigital && !(primerImporte > 0)) || (yapeDividido && segundoMonto && !(segundoImporte > 0))) && (
                     <p className="text-red-700">Cada depósito debe ser mayor a cero. {REGLA_MONTO}</p>
+                  )}
+                  {!referenciasValidas && (referenciaPrimer || referenciaSegundo) && (
+                    <p className="text-red-700">Usa de 6 a 30 letras o dígitos por operación, con números distintos para cada depósito.</p>
                   )}
                   {digitalExcedeMaximo && <p className="text-red-700">La suma de los depósitos excede el importe máximo.</p>}
                   {yapeDividido && primeroConfirmado && !segundoMonto && saldoDigital > primerDepositoDecimos && (

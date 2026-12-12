@@ -106,6 +106,9 @@ function precioEnDecimos(producto) {
 const registrar = async (req, res) => {
   let hashSolicitud = null;
   try {
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      return res.status(400).json({ mensaje: 'Faltan los datos de la venta.' });
+    }
     const { metodo_pago, monto_recibido, total_esperado, items, tipo_comprobante, cliente_dni, cliente_nombre, cliente_ruc, pago_digital_verificado, monto_digital, monto_efectivo, devolucion_transferencia, operacion_id, depositos_yape, referencia_digital, cliente_tipo_documento, cliente_numero_documento } = req.body;
 
     if (!Array.isArray(items) || items.length === 0) {
@@ -128,6 +131,11 @@ const registrar = async (req, res) => {
     const totalEsperado = total_esperado === undefined ? null : leerMonto(total_esperado);
     if (Number.isNaN(totalEsperado)) return res.status(400).json({ mensaje: `Total esperado inválido. ${REGLA_MONTO}` });
 
+    if ((!esDigital && [monto_digital, monto_efectivo, devolucion_transferencia, referencia_digital, pago_digital_verificado].some(v => v != null)) ||
+        (esDigital && monto_recibido != null) ||
+        (depositos_yape !== undefined && (referencia_digital != null || pago_digital_verificado != null))) {
+      return res.status(400).json({ mensaje: 'Los importes y referencias deben corresponder al método de pago seleccionado.' });
+    }
     const yapeDividido = depositos_yape !== undefined;
     if (yapeDividido && (
       metodo_pago !== 'Yape' || monto_digital != null ||
@@ -196,8 +204,8 @@ const registrar = async (req, res) => {
       return res.status(400).json({ mensaje: 'Los datos del comprador no corresponden al comprobante seleccionado.' });
     }
 
-    let razonSocialFinal = esFactura ? normalizarNombre(cliente_razon_social) : null;
-    let direccionFinal = esFactura ? (normalizarNombre(cliente_direccion) || null) : null;
+    const razonSocialFinal = esFactura ? normalizarNombre(cliente_razon_social) : null;
+    const direccionFinal = esFactura ? (normalizarNombre(cliente_direccion) || null) : null;
     let tipoDocFinal = null;
     let numeroDocFinal = null;
     let nombreFinal = null;
@@ -205,16 +213,19 @@ const registrar = async (req, res) => {
       if (!rucValido(cliente_ruc)) {
         return res.status(400).json({ mensaje: 'Revisa los 11 dígitos del RUC, incluido el dígito verificador.' });
       }
+      if (cliente_ruc.startsWith('10') && !NOMBRE_VALIDO.test(razonSocialFinal)) {
+        return res.status(400).json({ mensaje: 'Ingresa los apellidos y nombres de la persona con RUC.' });
+      }
       if (!razonSocialValida(razonSocialFinal) || (direccionFinal && !direccionValida(direccionFinal))) {
         return res.status(400).json({ mensaje: 'Revisa la razón social del comprador y, si ingresaste dirección, su formato.' });
       }
     } else if (datosBoleta.some(presente)) {
       tipoDocFinal = cliente_tipo_documento || (cliente_dni ? 'DNI' : null);
       numeroDocFinal = normalizarNumeroDocumento(cliente_numero_documento || cliente_dni);
-      if (cliente_dni && (tipoDocFinal !== 'DNI' || normalizarNumeroDocumento(cliente_dni) !== numeroDocFinal)) {
+      if (cliente_dni && (tipoDocFinal !== 'DNI' || cliente_dni.trim() !== numeroDocFinal)) {
         return res.status(400).json({ mensaje: 'El DNI no coincide con el documento del comprador.' });
       }
-      const errorDocumento = validarDocumento(tipoDocFinal, numeroDocFinal);
+      const errorDocumento = validarDocumento(tipoDocFinal, cliente_numero_documento || cliente_dni);
       if (errorDocumento) return res.status(400).json({ mensaje: errorDocumento });
       nombreFinal = normalizarNombre(cliente_nombre);
       if (!NOMBRE_VALIDO.test(nombreFinal)) {
@@ -237,19 +248,6 @@ const registrar = async (req, res) => {
       }
       return res.status(200).json(presentarVenta(ventaRegistrada));
     }
-
-    // Los comprobantes de este proyecto son simulados: la identidad se valida
-    // por formato local y no se consulta ni se presenta como verificada ante
-    // SUNAT o RENIEC.
-    // El hash conserva los datos ficticios capturados para detectar reintentos distintos.
-    hashSolicitud = hashSolicitudVenta({
-      turno_id,
-      razonSocialFinal, direccionFinal,
-      metodo_pago, montoRecibido, totalEsperado, items, tipo_comprobante, cliente_ruc,
-      cliente_tipo_documento, cliente_numero_documento, cliente_dni,
-      cliente_nombre: nombreFinal || cliente_nombre,
-      esDigital, montosDigitales, referencias, depositos, efectivo, devolucion,
-    });
 
     // ─── Turno de caja obligatorio ─────────────────────────────────────────
     // Validación de negocio (no solo de UI): sin un turno abierto del propio

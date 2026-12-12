@@ -36,6 +36,18 @@ test('S/ 700 exactos admite boleta simple y la venta mayor requiere identificaci
   assert.ok(crearPDF(venta).getNumberOfPages() > 1);
 });
 
+test('cada identificación conserva el tipo y el número en el QR del PDF interno', () => {
+  for (const [tipo, codigo, numero] of [
+    ['DNI', '1', '00112233'], ['CE', '4', 'AB1234567'], ['PASAPORTE', '7', 'PAS123'],
+    ['PTP', 'F', 'TMP123'], ['CPP', 'H', 'CPP123'], ['OTRO', 'B', 'RES123'],
+  ]) {
+    const venta = { ...ejemplo(), cliente_tipo_documento: tipo,
+      cliente_numero_documento: numero, cliente_nombre: 'Ana Pérez' };
+    assert.ok(contenidoQR(venta).endsWith('|' + codigo + '|' + numero + '||'));
+    assert.equal(crearPDF(venta).getNumberOfPages(), 1);
+  }
+});
+
 test('bloquea anulaciones e importes o impuestos incoherentes al descargar', () => {
   const venta = ejemplo();
   assert.throws(() => crearPDF({ ...venta, estado: 'Anulada' }), /anulada/);

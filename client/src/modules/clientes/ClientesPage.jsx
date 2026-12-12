@@ -51,14 +51,15 @@ export default function ClientesPage() {
   };
 
   const guardarEmail = async (id) => {
-    if (emailEdit && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailEdit)) {
+    const email = emailEdit.trim();
+    if (email && (email.length > 254 || email.includes('..') || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
       setError('Formato de email inválido');
       return;
     }
     setGuardando(true);
     setError('');
     try {
-      const { data } = await api.put(`/clientes/${id}`, { email: emailEdit });
+      const { data } = await api.put(`/clientes/${id}`, { email });
       setClientes((prev) => prev.map((c) => (c.id === id ? { ...c, email: data.email } : c)));
       setEditando(null);
       setExito('Email actualizado');

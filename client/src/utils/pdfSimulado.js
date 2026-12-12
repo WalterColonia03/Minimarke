@@ -69,7 +69,7 @@ export function crearPDF(venta) {
   const { iso, hora } = fechaLima(venta);
   const empresa = emision?.empresa;
   const factura = esFacturaVenta(venta);
-  const titulo = factura ? 'FACTURA ELECTRÓNICA' : 'BOLETA DE VENTA ELECTRÓNICA';
+  const titulo = factura ? 'FACTURA SIMULADA' : 'BOLETA DE VENTA SIMULADA';
   const numero = construirNumeroComprobante(venta);
   const qr = contenidoQR(venta);
   const pdf = new jsPDF({ unit: 'mm', format: 'a4', compress: true, putOnlyUsedFonts: true, precision: 3 });

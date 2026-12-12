@@ -31,7 +31,7 @@ const actualizar = async (req, res) => {
   try {
     const { nombre_empresa, ruc, direccion, telefono, igv, serie_boleta, serie_factura, monto_minimo_apertura } = req.body;
 
-    if (typeof nombre_empresa !== 'string' || !nombre_empresa.trim() || nombre_empresa.length > 255) return res.status(400).json({ mensaje: 'El nombre de empresa es requerido' });
+    if (typeof nombre_empresa !== 'string' || !/\p{L}/u.test(nombre_empresa) || nombre_empresa.length > 255) return res.status(400).json({ mensaje: 'El nombre de empresa es requerido' });
     // RUC 20 (persona jurídica) o 10 (persona natural con negocio): un
     // comerciante, peruano o extranjero residente, puede operar con RUC 10.
     if (!rucValido(ruc) || !/^(10|20)/.test(ruc)) return res.status(400).json({ mensaje: 'Revisa el RUC del emisor y su dígito de control.' });
@@ -39,13 +39,14 @@ const actualizar = async (req, res) => {
     if (!Number.isFinite(minimoApertura) || minimoApertura < 0 || minimoApertura > 5000) {
       return res.status(400).json({ mensaje: `El monto mínimo de apertura debe estar entre S/ 0 y S/ 5000. ${REGLA_MONTO}` });
     }
-    if (typeof direccion !== 'string' || !direccion.trim() || direccion.length > 255) return res.status(400).json({ mensaje: 'La dirección es requerida' });
+    if (typeof direccion !== 'string' || !/\p{L}/u.test(direccion) || direccion.trim().length < 3 || direccion.length > 255) return res.status(400).json({ mensaje: 'La dirección es requerida' });
     if (typeof telefono !== 'string' || !telefono.trim()) return res.status(400).json({ mensaje: 'El teléfono es requerido' });
     if (!TELEFONO_REGEX.test(telefono.trim())) {
       return res.status(400).json({ mensaje: 'El teléfono debe ser un celular (9XXXXXXXX) o un fijo con código de área (ej. 044-123456)' });
     }
     const igvNum = Number(igv);
-    if (igvNum !== 18) return res.status(400).json({ mensaje: 'La simulación aplica el 18 % a productos gravados.' });
+    if (![18, '18'].includes(igv)) return res.status(400).json({ mensaje: 'La simulación aplica el 18 % a productos gravados.' });
+    if (typeof serie_boleta !== 'string' || typeof serie_factura !== 'string') return res.status(400).json({ mensaje: 'Revisa las series.' });
     const serieBoleta = String(serie_boleta ?? '').trim().toUpperCase();
     const serieFactura = String(serie_factura ?? '').trim().toUpperCase();
     if (!/^B[A-Z0-9]{3}$/.test(serieBoleta) || !/^F[A-Z0-9]{3}$/.test(serieFactura)) {
