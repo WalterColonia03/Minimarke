@@ -158,7 +158,7 @@ test('regresiones de inventario, reportes y sesiones en PostgreSQL', {
     const merma = await api('GET', '/reportes/inventario/mermas-por-motivo');
     assert.equal(merma.status, 200);
     assert.deepEqual(merma.data, [
-      { motivo: 'Dañado', num_bajas: 1, cantidad_total: 2, costo_valorizado: 8 },
+      { motivo: 'Dañado', num_bajas: 1, cantidad_total: 2, costo_valorizado: 8, unidades_sin_costo: 0 },
     ]);
   });
 

@@ -267,6 +267,18 @@ const margenProductos = async (req, res) => {
     }
 
     const sql = `
+      WITH costo_por_detalle AS (
+        -- Una línea de venta puede consumirse desde varios lotes. Agrupar
+        -- primero evita repetir su cantidad y subtotal por cada lote FIFO.
+        SELECT
+          cl.detalle_venta_id,
+          SUM(cl.cantidad * em.costo_unitario) AS costo_total
+        FROM consumos_lote cl
+        JOIN entradas_mercaderia em ON em.id = cl.entrada_id
+          AND em.costo_unitario IS NOT NULL
+        WHERE cl.tipo = 'Venta'
+        GROUP BY cl.detalle_venta_id
+      )
       SELECT
         p.id,
         p.nombre,
@@ -274,18 +286,16 @@ const margenProductos = async (req, res) => {
         cat.nombre AS categoria,
         CAST(SUM(dv.cantidad) AS INTEGER) AS total_vendido,
         SUM(dv.subtotal) AS ingreso_total,
-        SUM(cl.cantidad * em.costo_unitario) AS costo_total
+        SUM(COALESCE(cpd.costo_total, 0)) AS costo_total
       FROM detalle_ventas dv
       JOIN ventas v ON v.id = dv.venta_id
         AND v.estado = 'Completada'
         ${condicionFecha}
-      JOIN consumos_lote cl ON cl.detalle_venta_id = dv.id AND cl.tipo = 'Venta'
-      JOIN entradas_mercaderia em ON em.id = cl.entrada_id
-        AND em.costo_unitario IS NOT NULL
+      LEFT JOIN costo_por_detalle cpd ON cpd.detalle_venta_id = dv.id
       JOIN productos p ON p.id = dv.producto_id
       LEFT JOIN categorias cat ON cat.id = p.categoria_id
       GROUP BY p.id, p.nombre, p.marca, cat.nombre
-      ORDER BY (SUM(dv.subtotal) - SUM(cl.cantidad * em.costo_unitario)) DESC
+      ORDER BY (SUM(dv.subtotal) - SUM(COALESCE(cpd.costo_total, 0))) DESC
     `;
 
     const rows = await sequelize.query(sql, {
