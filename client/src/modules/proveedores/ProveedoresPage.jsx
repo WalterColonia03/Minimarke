@@ -60,11 +60,6 @@ function ModalProveedor({ abierto, onCerrar, onGuardar, proveedorEditando, prove
   const [verificandoRuc, setVerificandoRuc] = useState(false);
   const [rucValidado, setRucValidado] = useState(false);
   const [razonSocialRuc, setRazonSocialRuc] = useState('');
-  // true cuando "nombre" refleja la razón social oficial de SUNAT: en ese
-  // caso el campo queda de solo lectura. Independiente de rucValidado (que
-  // gobierna si se puede enviar el formulario) para poder ofrecer un escape
-  // manual sin invalidar la verificación del RUC.
-  const [nombreBloqueado, setNombreBloqueado] = useState(false);
   const esCreacion = !proveedorEditando;
 
   useEffect(() => {
@@ -88,7 +83,6 @@ function ModalProveedor({ abierto, onCerrar, onGuardar, proveedorEditando, prove
 
       // Un proveedor ya guardado se asume verificado; solo se re-exige si cambian el RUC.
       setRucValidado(esCreacion ? false : true);
-      setNombreBloqueado(esCreacion ? false : true);
       setRazonSocialRuc('');
       setError('');
       setErrorRuc('');
@@ -100,35 +94,38 @@ function ModalProveedor({ abierto, onCerrar, onGuardar, proveedorEditando, prove
   if (!abierto) return null;
 
   const verificarRuc = async () => {
-    if (ruc.length !== 11) return;
+    if (!esCreacion || ruc.length !== 11) return;
     setErrorRuc('');
     setRucValidado(false);
-    setNombreBloqueado(false);
     setRazonSocialRuc('');
-    if (ruc.startsWith('10')) {
-      setErrorRuc('RUC de persona natural (10) no válido para proveedor; debe ser RUC de empresa (20)');
+    setNombre('');
+    if (!ruc.startsWith('20')) {
+      setErrorRuc('El proveedor debe tener un RUC de empresa (20)');
       return;
     }
     setVerificandoRuc(true);
     try {
       const { data } = await api.get(`/consulta/ruc/${ruc}`);
-      if (data.estado && data.estado.toUpperCase() !== 'ACTIVO') {
-        setErrorRuc(`RUC dado de baja en SUNAT (estado: ${data.estado})`);
+      if (String(data.ruc || '').replace(/\D/g, '') !== ruc) {
+        setErrorRuc('La consulta no confirmó el mismo RUC. Vuelve a intentarlo.');
         return;
       }
-      if (data.condicion && data.condicion.toUpperCase() !== 'HABIDO') {
-        setErrorRuc(`RUC con domicilio no habido en SUNAT (condición: ${data.condicion})`);
+      if (String(data.estado || '').trim().toUpperCase() !== 'ACTIVO') {
+        setErrorRuc(`El RUC debe estar ACTIVO en SUNAT (estado recibido: ${data.estado || 'sin dato'})`);
         return;
       }
-      setRazonSocialRuc(data.razon_social || '');
+      if (String(data.condicion || '').trim().toUpperCase() !== 'HABIDO') {
+        setErrorRuc(`El RUC debe tener condición HABIDO en SUNAT (recibida: ${data.condicion || 'sin dato'})`);
+        return;
+      }
+      if (typeof data.razon_social !== 'string' || !data.razon_social.trim()) {
+        setErrorRuc('La consulta no devolvió la razón social oficial. No se puede registrar el proveedor.');
+        return;
+      }
+      const razonSocial = data.razon_social.trim().replace(/\s+/g, ' ');
+      setRazonSocialRuc(razonSocial);
+      setNombre(razonSocial);
       setRucValidado(true);
-      // A partir de acá el campo Nombre queda de solo lectura (ver input más
-      // abajo), así que el nombre real siempre debe ser el oficial de SUNAT,
-      // no lo que el usuario haya tecleado antes de verificar.
-      if (data.razon_social) {
-        setNombre(data.razon_social);
-        setNombreBloqueado(true);
-      }
     } catch (err) {
       setErrorRuc(err.response?.data?.mensaje || 'No se encontró información para ese RUC en SUNAT');
     } finally {
@@ -162,9 +159,8 @@ function ModalProveedor({ abierto, onCerrar, onGuardar, proveedorEditando, prove
       setError('El nombre no puede estar vacío');
       return;
     }
-    // Chequeo local antes de golpear al backend (mismo criterio: sin
-    // mayúsculas/espacios) — relevante sobre todo cuando se usa "Editar
-    // manualmente" para salir del nombre bloqueado por SUNAT.
+    // Chequeo local para dar feedback rápido; el servidor resuelve la razón
+    // social directamente de SUNAT y no confía en este valor enviado.
     const duplicado = proveedores?.some(
       (p) => p.id !== proveedorEditando?.id && p.nombre.trim().toLowerCase() === nombreLimpio.toLowerCase()
     );
@@ -208,18 +204,13 @@ function ModalProveedor({ abierto, onCerrar, onGuardar, proveedorEditando, prove
             <input
               type="text"
               value={nombre}
-              onChange={(e) => setNombre(e.target.value)}
-              readOnly={nombreBloqueado}
+              readOnly
               required
-              className={`w-full rounded-lg border px-4 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-400 ${
-                nombreBloqueado ? 'border-gray-200 bg-gray-50 text-gray-600' : 'border-gray-200'
-              }`}
+              className="w-full rounded-lg border border-gray-200 bg-gray-50 px-4 py-2 text-gray-600"
             />
-            {nombreBloqueado && (
-              <p className="mt-1 text-xs text-gray-400">
-                Nombre oficial según SUNAT — no editable.
-              </p>
-            )}
+            <p className="mt-1 text-xs text-gray-500">
+              Razón social consultada a SUNAT; no editable. En una edición solo puedes cambiar el contacto.
+            </p>
           </div>
 
           <div>
@@ -232,24 +223,27 @@ function ModalProveedor({ abierto, onCerrar, onGuardar, proveedorEditando, prove
                 onChange={(e) => {
                   setRuc(e.target.value.replace(/\D/g, ''));
                   setRucValidado(false);
-                  setNombreBloqueado(false);
                   setRazonSocialRuc('');
+                  setNombre('');
                   setErrorRuc('');
                 }}
+                readOnly={!esCreacion}
                 onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), verificarRuc())}
                 required
                 placeholder="00000000000"
-                className="flex-1 rounded-lg border border-gray-200 px-4 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                className={`flex-1 rounded-lg border border-gray-200 px-4 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-400 ${!esCreacion ? 'bg-gray-50 text-gray-600' : ''}`}
               />
-              <button
-                type="button"
-                onClick={verificarRuc}
-                disabled={ruc.length !== 11 || verificandoRuc}
-                title="Verificar RUC en SUNAT"
-                className="rounded-lg bg-indigo-500 px-3 py-2 text-white transition-colors hover:bg-indigo-600 disabled:opacity-50"
-              >
-                {verificandoRuc ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-              </button>
+              {esCreacion && (
+                <button
+                  type="button"
+                  onClick={verificarRuc}
+                  disabled={ruc.length !== 11 || verificandoRuc}
+                  title="Verificar RUC en SUNAT"
+                  className="rounded-lg bg-indigo-500 px-3 py-2 text-white transition-colors hover:bg-indigo-600 disabled:opacity-50"
+                >
+                  {verificandoRuc ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+                </button>
+              )}
             </div>
             {errorRuc && (
               <p className="mt-1 text-xs text-red-500">{errorRuc}</p>
