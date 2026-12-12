@@ -76,6 +76,12 @@ router.patch(
 );
 
 router.patch(
+  '/solicitudes/:id/cancelar',
+  verificarRol('Administrador', 'Gerente'),
+  inventarioController.cancelarSolicitud
+);
+
+router.patch(
   '/solicitudes/:id/completar',
   verificarRol('Almacenero', 'Administrador'),
   inventarioController.completarSolicitud

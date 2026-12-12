@@ -45,6 +45,12 @@ test('regresiones de inventario, reportes y sesiones en PostgreSQL', {
     rol: 'Administrador',
   });
 
+  const solicitante = await Usuario.create({
+    nombre: 'Solicitante de prueba', email: 'solicitante@example.invalid',
+    password_hash: 'solo-pruebas', rol: 'Almacenero',
+  });
+  const { hoyPeru } = require('../utils/fechas');
+
   const indices = () => sequelize.query(
       "SELECT indexname FROM pg_indexes WHERE schemaname = 'public' ORDER BY indexname",
       { type: sequelize.QueryTypes.SELECT },
@@ -126,8 +132,9 @@ test('regresiones de inventario, reportes y sesiones en PostgreSQL', {
   await t.test('una aprobación y un rechazo simultáneos solo deciden una vez', async () => {
     const item = await producto('Decisión de prueba');
     const orden = await solicitud(item.id, 'Pendiente');
+    await orden.update({ usuario_solicitante_id: solicitante.id });
     const responses = await solicitudesEnParalelo(orden.id, [
-      ['aprobar', {}], ['rechazar', { motivo_rechazo: 'Prueba de concurrencia' }],
+      ['aprobar', { fecha_estimada: hoyPeru() }], ['rechazar', { motivo_rechazo: 'Prueba de concurrencia' }],
     ]);
     assert.deepEqual(responses.map((row) => row.status).sort(), [200, 409]);
   });

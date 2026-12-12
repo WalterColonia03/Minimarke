@@ -59,14 +59,21 @@ const presentarSolicitud = (solicitud) => ({
     nombre: solicitud.producto.nombre,
     marca:  solicitud.producto.marca,
     maneja_vencimiento: solicitud.producto.maneja_vencimiento !== false,
+    activo: solicitud.producto.activo,
+    codigo_barras: solicitud.producto.codigo_barras || null,
   },
   cantidad:   solicitud.cantidad,
+  cantidad_recibida: (solicitud.entradas || []).reduce((total, entrada) => total + entrada.cantidad, 0),
+  lotes: (solicitud.entradas || []).map(({ id, codigo_lote }) => ({ id, codigo_lote })),
   estado:     solicitud.estado,
   proveedor:  solicitud.proveedor
-    ? { id: solicitud.proveedor.id, nombre: solicitud.proveedor.nombre }
+    ? { id: solicitud.proveedor.id, nombre: solicitud.proveedor.nombre, activo: solicitud.proveedor.activo }
     : null,
   fecha_estimada: solicitud.fecha_estimada,
   motivo_rechazo: solicitud.motivo_rechazo,
+  motivo_cancelacion: solicitud.motivo_cancelacion,
+  fecha_cancelacion: solicitud.fecha_cancelacion,
+  cancelador: solicitud.cancelador ? { id: solicitud.cancelador.id, nombre: solicitud.cancelador.nombre } : null,
   solicitante: {
     id:     solicitud.solicitante.id,
     nombre: solicitud.solicitante.nombre,

@@ -10,17 +10,31 @@ const {
   AjusteInventario,
 } = require('../models');
 const { presentarEntrada, presentarBaja, presentarSolicitud, presentarAjuste } = require('../presenters/inventario.presenter');
-const { crearLote, consumirStockFIFO } = require('../services/inventario.service');
+const { crearLote, consumirStockFIFO, buscarSolicitudAbierta } = require('../services/inventario.service');
 const { inicioDiaPeru, finDiaPeruExclusivo, hoyPeru } = require('../utils/fechas');
 const { leerMonto, REGLA_MONTO } = require('../utils/numeros');
 
 const AÑOS_MAXIMOS_VENCIMIENTO = 15;
 const MAX_CANTIDAD = 2147483647;
 
-const leerEnteroPositivo = (valor) => {
+const leerEnteroNoNegativo = (valor) => {
   if (!['number', 'string'].includes(typeof valor) || !/^\d+$/.test(String(valor))) return null;
   const numero = Number(valor);
-  return numero > 0 && numero <= MAX_CANTIDAD ? numero : null;
+  return numero <= MAX_CANTIDAD ? numero : null;
+};
+
+const leerEnteroPositivo = (valor) => leerEnteroNoNegativo(valor) || null;
+
+const esFechaISO = (fecha) => {
+  if (typeof fecha !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return false;
+  const utc = new Date(fecha + 'T00:00:00Z');
+  return Number.isFinite(utc.getTime()) && utc.toISOString().slice(0, 10) === fecha;
+};
+
+const leerMotivo = (texto, etiqueta) => {
+  const motivo = typeof texto === 'string' ? texto.trim() : '';
+  if (!motivo || motivo.length > 255) throw { status: 400, mensaje: `${etiqueta} es obligatorio y debe tener hasta 255 caracteres` };
+  return motivo;
 };
 
 const leerCostoUnitario = (valor) => {
@@ -46,13 +60,7 @@ const leerCodigoLote = (valor) => {
 const validarFechaVencimiento = (fecha, manejaVencimiento) => {
   if (!manejaVencimiento) return null;
   if (!fecha) return 'La fecha de vencimiento es obligatoria para este producto';
-  if (typeof fecha !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(fecha)) {
-    return 'Fecha de vencimiento inválida';
-  }
-  const fechaUTC = new Date(fecha + 'T00:00:00Z');
-  if (!Number.isFinite(fechaUTC.getTime()) || fechaUTC.toISOString().slice(0, 10) !== fecha) {
-    return 'Fecha de vencimiento inválida';
-  }
+  if (!esFechaISO(fecha)) return 'Fecha de vencimiento inválida';
 
   const hoy = hoyPeru();
   if (fecha <= hoy) return 'La fecha de vencimiento debe ser posterior a hoy';
@@ -137,15 +145,11 @@ const registrarEntrada = async (req, res) => {
         if (anterior) return { entrada: presentarEntrada(anterior), creada: false };
       }
 
-      if (req.usuario.rol === 'Almacenero') {
-        const entradaPrevia = await EntradaMercaderia.findOne({
-          attributes: ['id'],
-          where: { producto_id: productoId },
-          transaction: t,
-        });
-        if (entradaPrevia) {
-          throw { status: 403, mensaje: 'Este producto ya tiene una entrada. Usa una solicitud de reposición para agregar stock.' };
-        }
+      const entradaPrevia = await EntradaMercaderia.findOne({
+        attributes: ['id'], where: { producto_id: productoId }, transaction: t,
+      });
+      if (entradaPrevia || producto.stock > 0 || await buscarSolicitudAbierta(productoId, t)) {
+        throw { status: 409, mensaje: 'Para reponer este producto, recibe una solicitud aprobada. La entrada directa solo admite la primera carga sin pedidos abiertos.' };
       }
 
       await obtenerProveedorActivo(proveedorId, t);
@@ -176,7 +180,7 @@ const registrarEntrada = async (req, res) => {
 
 const listarEntradas = async (req, res) => {
   try {
-    const { fecha_inicio, fecha_hasta, producto_id } = req.query;
+    const { fecha_inicio, fecha_hasta, producto_id, solicitud_id } = req.query;
     const where = {};
 
     if (fecha_inicio && fecha_hasta) {
@@ -189,6 +193,12 @@ const listarEntradas = async (req, res) => {
 
     if (producto_id) {
       where.producto_id = producto_id;
+    }
+
+    if (solicitud_id !== undefined) {
+      const id = leerEnteroPositivo(solicitud_id);
+      if (!id) return res.status(400).json({ mensaje: 'Solicitud inválida' });
+      where.solicitud_id = id;
     }
 
     const entradas = await EntradaMercaderia.findAll({
@@ -348,20 +358,23 @@ const listarBajas = async (req, res) => {
 
 const registrarAjuste = async (req, res) => {
   try {
-    const { producto_id, cantidad_contada, observaciones } = req.body;
-
-    if (!Number.isInteger(Number(cantidad_contada)) || Number(cantidad_contada) < 0) {
-      return res.status(400).json({ mensaje: 'La cantidad contada debe ser un número entero mayor o igual a 0' });
+    const { producto_id, cantidad_contada, stock_esperado, version_esperada, observaciones } = req.body;
+    const productoId = leerEnteroPositivo(producto_id);
+    const cantidadContada = leerEnteroNoNegativo(cantidad_contada);
+    const stockEsperado = leerEnteroNoNegativo(stock_esperado);
+    if (!productoId || cantidadContada === null || stockEsperado === null) {
+      return res.status(400).json({ mensaje: 'Indica un producto, el stock al iniciar y un conteo entero mayor o igual a cero' });
     }
+    const motivo = leerMotivo(observaciones, 'El motivo del ajuste');
 
     const ajuste = await sequelize.transaction(async (t) => {
-      const producto = await Producto.findByPk(producto_id, { transaction: t, lock: t.LOCK.NO_KEY_UPDATE });
-      if (!producto || !producto.activo) {
-        throw { status: 404, mensaje: 'Producto no encontrado o inactivo' };
+      const producto = await Producto.findByPk(productoId, { transaction: t, lock: t.LOCK.NO_KEY_UPDATE });
+      if (!producto?.activo) throw { status: 404, mensaje: 'Producto no encontrado o inactivo' };
+      if (stockEsperado !== producto.stock || (version_esperada != null && version_esperada !== producto.updatedAt.getTime())) {
+        throw { status: 409, mensaje: 'El inventario cambió mientras contabas. Actualiza el saldo y vuelve a confirmar el conteo.' };
       }
 
       const cantidadSistema = producto.stock;
-      const cantidadContada = Number(cantidad_contada);
       const diferencia = cantidadContada - cantidadSistema;
 
       if (diferencia === 0) {
@@ -374,17 +387,26 @@ const registrarAjuste = async (req, res) => {
       // el sistema FEFO nunca trata como vencido.
       let fechaVencimientoAjuste = null;
       if (diferencia > 0) {
+        if (await buscarSolicitudAbierta(producto.id, t)) {
+          throw { status: 409, mensaje: 'Resuelve las solicitudes abiertas antes de registrar un sobrante. Las reposiciones se reciben desde Solicitudes.' };
+        }
+        const entradaPrevia = await EntradaMercaderia.findOne({
+          attributes: ['id'], where: { producto_id: producto.id }, transaction: t,
+        });
+        if (!entradaPrevia) {
+          throw { status: 409, mensaje: 'Registra el primer lote en Entradas o recibe la solicitud aprobada.' };
+        }
         const errorFecha = validarFechaVencimiento(req.body.fecha_vencimiento, producto.maneja_vencimiento);
         if (errorFecha) throw { status: 400, mensaje: errorFecha };
         fechaVencimientoAjuste = producto.maneja_vencimiento ? req.body.fecha_vencimiento : null;
       }
 
       const ajusteCreado = await AjusteInventario.create({
-        producto_id,
+        producto_id: producto.id,
         cantidad_sistema: cantidadSistema,
         cantidad_contada: cantidadContada,
         diferencia,
-        observaciones: observaciones || null,
+        observaciones: motivo,
         usuario_id: req.usuario.id,
       }, { transaction: t });
 
@@ -399,7 +421,7 @@ const registrarAjuste = async (req, res) => {
         }, t);
       } else {
         await consumirStockFIFO({
-          producto_id,
+          producto_id: producto.id,
           cantidad: Math.abs(diferencia),
           tipo: 'Ajuste',
           referencia: { ajuste_id: ajusteCreado.id },
@@ -462,145 +484,110 @@ const listarAjustes = async (req, res) => {
 // ─── Solicitudes ──────────────────────────────────────────────────────────────
 
 const INCLUDE_SOLICITUD = [
-  { association: 'producto', attributes: ['id', 'nombre', 'marca', 'maneja_vencimiento'] },
-  { association: 'proveedor', attributes: ['id', 'nombre'] },
+  { association: 'producto', attributes: ['id', 'nombre', 'marca', 'activo', 'maneja_vencimiento', 'codigo_barras'] },
+  { association: 'proveedor', attributes: ['id', 'nombre', 'activo'] },
   { association: 'solicitante', attributes: ['id', 'nombre'] },
   { association: 'aprobador', attributes: ['id', 'nombre'] },
+  { association: 'cancelador', attributes: ['id', 'nombre'] },
+  { association: 'entradas', attributes: ['id', 'cantidad', 'codigo_lote'], separate: true },
 ];
+
+const cargarSolicitud = (id, transaction) => SolicitudReposicion.findByPk(id, { include: INCLUDE_SOLICITUD, transaction });
+
+const leerProveedor = (valor) => {
+  if (valor == null || valor === '') return null;
+  const id = leerEnteroPositivo(valor);
+  if (!id) throw { status: 400, mensaje: 'Proveedor inválido' };
+  return id;
+};
+
+const responderErrorSolicitud = (operacion, err, res) => {
+  if (err.status && err.mensaje) return res.status(err.status).json({ mensaje: err.mensaje });
+  console.error(operacion, err);
+  return res.status(500).json({ mensaje: 'Error interno del servidor' });
+};
 
 const crearSolicitud = async (req, res) => {
   try {
-    const { producto_id, cantidad, proveedor_id } = req.body;
+    const productoId = leerEnteroPositivo(req.body.producto_id);
+    const cantidad = leerEnteroPositivo(req.body.cantidad);
+    const proveedorId = leerProveedor(req.body.proveedor_id);
+    if (!productoId || !cantidad) throw { status: 400, mensaje: 'Indica un producto y una cantidad entera mayor a 0' };
 
-    if (!Number.isInteger(Number(cantidad)) || Number(cantidad) <= 0) {
-      return res.status(400).json({ mensaje: 'La cantidad debe ser un número entero mayor a 0' });
-    }
-
-    const producto = await Producto.findByPk(producto_id);
-    if (!producto) {
-      return res.status(404).json({ mensaje: 'Producto no encontrado' });
-    }
-
-    const solicitud = await SolicitudReposicion.create({
-      producto_id,
-      cantidad,
-      proveedor_id: proveedor_id || null,
-      estado: 'Pendiente',
-      usuario_solicitante_id: req.usuario.id,
+    const solicitud = await sequelize.transaction(async (transaction) => {
+      const producto = await Producto.findByPk(productoId, { transaction, lock: transaction.LOCK.NO_KEY_UPDATE });
+      if (!producto?.activo) throw { status: 404, mensaje: 'Producto no encontrado o inactivo' };
+      await obtenerProveedorActivo(proveedorId, transaction);
+      return SolicitudReposicion.create({
+        producto_id: productoId, cantidad, proveedor_id: proveedorId,
+        estado: 'Pendiente', usuario_solicitante_id: req.usuario.id,
+      }, { transaction });
     });
 
-    const solicitudCompleta = await SolicitudReposicion.findByPk(solicitud.id, {
-      include: INCLUDE_SOLICITUD,
-    });
-
-    return res.status(201).json(presentarSolicitud(solicitudCompleta));
+    return res.status(201).json(presentarSolicitud(await cargarSolicitud(solicitud.id)));
   } catch (err) {
-    if (err.status && err.mensaje) {
-      return res.status(err.status).json({ mensaje: err.mensaje });
-    }
-    console.error('Error en crearSolicitud:', err);
-    return res.status(500).json({ mensaje: 'Error interno del servidor' });
+    return responderErrorSolicitud('Error al crear solicitud:', err, res);
   }
 };
 
 const listarSolicitudes = async (req, res) => {
   try {
     const { estado } = req.query;
-    const where = {};
-
-    if (estado) {
-      where.estado = estado;
-    }
-
     const solicitudes = await SolicitudReposicion.findAll({
-      where,
+      where: estado ? { estado } : {},
       include: INCLUDE_SOLICITUD,
-      order: [['createdAt', 'DESC']],
+      order: [['createdAt', 'DESC'], ['id', 'DESC']],
     });
-
     return res.status(200).json(solicitudes.map(presentarSolicitud));
   } catch (err) {
-    console.error('Error en listarSolicitudes:', err);
-    return res.status(500).json({ mensaje: 'Error interno del servidor' });
+    return responderErrorSolicitud('Error al listar solicitudes:', err, res);
   }
 };
 
-const aprobarSolicitud = async (req, res) => {
+const decidirSolicitud = (estados, resolver) => async (req, res) => {
   try {
-    const { fecha_estimada, proveedor_id } = req.body;
-
-    const solicitud = await SolicitudReposicion.findByPk(req.params.id);
-    if (!solicitud) {
-      return res.status(404).json({ mensaje: 'Solicitud no encontrada' });
-    }
-
-    if (solicitud.estado !== 'Pendiente') {
-      return res.status(400).json({ mensaje: 'Solo se pueden aprobar solicitudes pendientes' });
-    }
-
-    if (fecha_estimada && fecha_estimada < hoyPeru()) {
-      return res.status(400).json({ mensaje: 'La fecha estimada no puede ser anterior a hoy' });
-    }
-
-    const cambios = { estado: 'Aprobada', usuario_aprobador_id: req.usuario.id };
-    if (fecha_estimada) cambios.fecha_estimada = fecha_estimada;
-    if (proveedor_id) cambios.proveedor_id = proveedor_id;
-    const [actualizadas] = await SolicitudReposicion.update(cambios, {
-      where: { id: solicitud.id, estado: 'Pendiente' },
+    const id = leerEnteroPositivo(req.params.id);
+    if (!id) throw { status: 400, mensaje: 'Solicitud inválida' };
+    await sequelize.transaction(async (transaction) => {
+      const solicitud = await SolicitudReposicion.findByPk(id, { transaction, lock: transaction.LOCK.UPDATE });
+      if (!solicitud) throw { status: 404, mensaje: 'Solicitud no encontrada' };
+      if (!estados.includes(solicitud.estado)) throw { status: 409, mensaje: 'La solicitud cambió de estado. Actualiza la lista.' };
+      const cambios = await resolver(solicitud, req, transaction);
+      await solicitud.update(cambios, { transaction });
     });
-    if (!actualizadas) return res.status(409).json({ mensaje: 'La solicitud ya fue procesada' });
-
-    const solicitudCompleta = await SolicitudReposicion.findByPk(solicitud.id, {
-      include: [
-        { association: 'producto', attributes: ['id', 'nombre', 'marca'] },
-        { association: 'proveedor', attributes: ['id', 'nombre'] },
-        { association: 'solicitante', attributes: ['id', 'nombre'] },
-        { association: 'aprobador', attributes: ['id', 'nombre'] },
-      ],
-    });
-
-    return res.status(200).json(presentarSolicitud(solicitudCompleta));
+    return res.status(200).json(presentarSolicitud(await cargarSolicitud(id)));
   } catch (err) {
-    console.error('Error en aprobarSolicitud:', err);
-    return res.status(500).json({ mensaje: 'Error interno del servidor' });
+    return responderErrorSolicitud('Error al decidir solicitud:', err, res);
   }
 };
 
-const rechazarSolicitud = async (req, res) => {
-  try {
-    const { motivo_rechazo } = req.body;
-
-    const solicitud = await SolicitudReposicion.findByPk(req.params.id);
-    if (!solicitud) {
-      return res.status(404).json({ mensaje: 'Solicitud no encontrada' });
-    }
-
-    if (solicitud.estado !== 'Pendiente') {
-      return res.status(400).json({ mensaje: 'Solo se pueden rechazar solicitudes pendientes' });
-    }
-
-    const [actualizadas] = await SolicitudReposicion.update({
-      estado: 'Rechazada',
-      motivo_rechazo,
-      usuario_aprobador_id: req.usuario.id,
-    }, { where: { id: solicitud.id, estado: 'Pendiente' } });
-    if (!actualizadas) return res.status(409).json({ mensaje: 'La solicitud ya fue procesada' });
-
-    const solicitudCompleta = await SolicitudReposicion.findByPk(solicitud.id, {
-      include: [
-        { association: 'producto', attributes: ['id', 'nombre', 'marca'] },
-        { association: 'proveedor', attributes: ['id', 'nombre'] },
-        { association: 'solicitante', attributes: ['id', 'nombre'] },
-        { association: 'aprobador', attributes: ['id', 'nombre'] },
-      ],
-    });
-
-    return res.status(200).json(presentarSolicitud(solicitudCompleta));
-  } catch (err) {
-    console.error('Error en rechazarSolicitud:', err);
-    return res.status(500).json({ mensaje: 'Error interno del servidor' });
+const aprobarSolicitud = decidirSolicitud(['Pendiente'], async (solicitud, req, transaction) => {
+  const producto = await Producto.findByPk(solicitud.producto_id, { transaction, lock: transaction.LOCK.NO_KEY_UPDATE });
+  if (!producto?.activo) throw { status: 409, mensaje: 'Reactiva el producto antes de aprobar la solicitud' };
+  if (solicitud.usuario_solicitante_id === req.usuario.id) {
+    throw { status: 403, mensaje: 'Otra persona autorizada debe aprobar esta solicitud' };
   }
-};
+  const fecha = req.body.fecha_estimada;
+  if (!esFechaISO(fecha) || fecha < hoyPeru()) {
+    throw { status: 400, mensaje: 'Indica una fecha estimada válida a partir de hoy' };
+  }
+  const proveedor = req.body.proveedor_id === undefined ? solicitud.proveedor_id : leerProveedor(req.body.proveedor_id);
+  await obtenerProveedorActivo(proveedor, transaction);
+  return { estado: 'Aprobada', usuario_aprobador_id: req.usuario.id, fecha_estimada: fecha, proveedor_id: proveedor };
+});
+
+const rechazarSolicitud = decidirSolicitud(['Pendiente'], (solicitud, req) => ({
+  estado: 'Rechazada',
+  motivo_rechazo: leerMotivo(req.body.motivo_rechazo, 'El motivo del rechazo'),
+  usuario_aprobador_id: req.usuario.id,
+}));
+
+const cancelarSolicitud = decidirSolicitud(['Pendiente', 'Aprobada'], (solicitud, req) => ({
+  estado: 'Cancelada',
+  motivo_cancelacion: leerMotivo(req.body.motivo_cancelacion, 'El motivo de la cancelación'),
+  usuario_cancelador_id: req.usuario.id,
+  fecha_cancelacion: new Date(),
+}));
 
 const completarSolicitud = async (req, res) => {
   try {
@@ -652,7 +639,7 @@ const completarSolicitud = async (req, res) => {
           cantidad: cantidadRestante,
           proveedor_id: solicitud.proveedor_id,
           estado: 'Pendiente',
-          usuario_solicitante_id: req.usuario.id,
+          usuario_solicitante_id: solicitud.usuario_solicitante_id,
           solicitud_origen_id: solicitud.id,
         }, { transaction: t });
         resultado.solicitud_seguimiento = presentarSolicitud(await SolicitudReposicion.findByPk(seguimiento.id, consulta));
@@ -679,5 +666,6 @@ module.exports = {
   listarSolicitudes,
   aprobarSolicitud,
   rechazarSolicitud,
+  cancelarSolicitud,
   completarSolicitud,
 };

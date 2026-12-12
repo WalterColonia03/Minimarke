@@ -1,9 +1,9 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Loader2, Filter, X, AlertTriangle } from 'lucide-react';
 import api from '../../utils/axios';
 import { formatFechaHora, fechaPeruISO, propsMonto } from '../../utils/format';
 import { useStockSync } from '../../context/StockSyncContext';
-import { useAuth } from '../../context/AuthContext';
 import Breadcrumb from '../../components/Breadcrumb';
 import Spinner from '../../components/Spinner';
 import Toast from '../../components/Toast';
@@ -23,21 +23,25 @@ const generarCodigoLote = () => {
 };
 
 export default function InventarioPage() {
-  const { usuario } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const solicitudId = searchParams.get('solicitud');
+  const solicitudFiltro = /^[1-9]\d{0,9}$/.test(solicitudId || '') && Number(solicitudId) <= 2147483647 ? Number(solicitudId) : null;
   const { toast, mostrarExito, mostrarError, cerrar } = useToast();
   const { stockVersion, notificarCambioStock } = useStockSync();
-  const [tabActiva, setTabActiva] = useState('entradas');
+  const [tabActiva, setTabActiva] = useState(() => searchParams.get('tab') === 'bajas' ? 'bajas' : 'entradas');
 
   const [productos, setProductos] = useState([]);
   const [proveedores, setProveedores] = useState([]);
   const [entradas, setEntradas] = useState([]);
+  const [productosConEntradaPrevia, setProductosConEntradaPrevia] = useState(new Set());
+  const [productosConSolicitudAbierta, setProductosConSolicitudAbierta] = useState(new Set());
   const [bajas, setBajas] = useState([]);
   const [ajustes, setAjustes] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
   // Formulario de registro
-  const [productoId, setProductoId] = useState('');
+  const [productoId, setProductoId] = useState(() => searchParams.get('tab') === 'bajas' ? searchParams.get('producto') || '' : '');
   const [proveedorId, setProveedorId] = useState('');
   const [cantidad, setCantidad] = useState('');
   const [motivo, setMotivo] = useState('Vencido');
@@ -50,6 +54,7 @@ export default function InventarioPage() {
   const [loteId, setLoteId] = useState('');
   const [lotesProductoSeleccionado, setLotesProductoSeleccionado] = useState([]);
   const [cantidadContada, setCantidadContada] = useState('');
+  const [conteoBase, setConteoBase] = useState(null);
   const [fechaVencimientoAjuste, setFechaVencimientoAjuste] = useState('');
   const [observaciones, setObservaciones] = useState('');
   const [enviando, setEnviando] = useState(false);
@@ -81,16 +86,21 @@ export default function InventarioPage() {
     if (!silencioso) setLoading(true);
     setError('');
     try {
-      const [rP, rProv, rE, rB, rA] = await Promise.all([
+      const [rP, rProv, rE, rB, rA, rS] = await Promise.all([
         api.get('/productos/activos'),
         api.get('/proveedores?soloActivos=true'),
         api.get('/inventario/entradas'),
         api.get('/inventario/bajas'),
         api.get('/inventario/ajustes'),
+        api.get('/inventario/solicitudes'),
       ]);
       setProductos(Array.isArray(rP.data) ? rP.data : []);
       setProveedores(Array.isArray(rProv.data) ? rProv.data : []);
       setEntradas(Array.isArray(rE.data) ? rE.data : []);
+      setProductosConEntradaPrevia(new Set(rE.data.map((entrada) => entrada.producto?.id)));
+      setProductosConSolicitudAbierta(new Set(rS.data
+        .filter((solicitud) => ['Pendiente', 'Aprobada'].includes(solicitud.estado))
+        .map((solicitud) => solicitud.producto?.id)));
       setBajas(Array.isArray(rB.data) ? rB.data : []);
       setAjustes(Array.isArray(rA.data) ? rA.data : []);
     } catch (err) {
@@ -304,19 +314,11 @@ export default function InventarioPage() {
     }
   };
 
-  // Un Almacenero solo puede registrar la primera carga de stock de un
-  // producto (nunca tuvo ninguna entrada) desde este formulario libre — a
-  // partir de la segunda entrada, reponer stock requiere una solicitud
-  // aprobada (ver Solicitudes). `entradas` ya trae el histórico completo
-  // (GET /inventario/entradas sin filtros), así que no hace falta pedirle
-  // nada nuevo al backend para calcular esto.
-  const productosConEntradaPrevia = useMemo(
-    () => new Set(entradas.map((e) => e.producto?.id)),
-    [entradas]
-  );
-  const productosElegiblesEntrada = usuario?.rol === 'Almacenero'
-    ? productos.filter((p) => !productosConEntradaPrevia.has(p.id))
-    : productos;
+  const permitePrimeraEntrada = (p) => p.stock === 0
+    && !productosConEntradaPrevia.has(p.id)
+    && !productosConSolicitudAbierta.has(p.id);
+  const productosElegiblesEntrada = productos.filter(permitePrimeraEntrada);
+  const entradasMostradas = solicitudFiltro ? entradas.filter((entrada) => entrada.solicitud_id === solicitudFiltro) : entradas;
 
   const productoSeleccionado = productos.find((p) => String(p.id) === String(productoId));
 
@@ -371,15 +373,32 @@ export default function InventarioPage() {
 
   // ─── Registro de ajuste (conteo físico) ───────────────────────────────────
 
-  const diferenciaAjuste = productoSeleccionado && cantidadContada !== ''
-    ? parseInt(cantidadContada, 10) - productoSeleccionado.stock
-    : null;
+  const conteoDesactualizado = conteoBase && (
+    !productoSeleccionado || productoSeleccionado.stock !== conteoBase.stock || productoSeleccionado.version !== conteoBase.version
+  );
+  const diferenciaAjuste = conteoBase && cantidadContada !== '' ? Number(cantidadContada) - conteoBase.stock : null;
+  const reiniciarConteo = (id) => {
+    const producto = productos.find((p) => String(p.id) === id);
+    setProductoId(id);
+    setConteoBase(producto ? { stock: producto.stock, version: producto.version } : null);
+    setCantidadContada('');
+    setFechaVencimientoAjuste('');
+    setError('');
+  };
 
   const manejaVencimientoAjuste = productoSeleccionado?.maneja_vencimiento !== false;
 
   const registrarAjuste = async (e) => {
     e.preventDefault();
     setError('');
+    if (!conteoBase || conteoDesactualizado) {
+      setError('El inventario cambió. Vuelve a iniciar el conteo antes de registrar.');
+      return;
+    }
+    if (!observaciones.trim()) {
+      setError('Indica el motivo del ajuste.');
+      return;
+    }
     // Un sobrante genera un lote nuevo (ver inventario.controller.js), así que
     // si el producto maneja vencimiento necesita fecha, igual que en Entradas
     // — de lo contrario queda un lote "fantasma" que el sistema FEFO nunca
@@ -398,12 +417,15 @@ export default function InventarioPage() {
     try {
       await api.post('/inventario/ajustes', {
         producto_id: productoId,
-        cantidad_contada: parseInt(cantidadContada, 10),
+        cantidad_contada: Number(cantidadContada),
+        stock_esperado: conteoBase.stock,
+        version_esperada: conteoBase.version,
         fecha_vencimiento: diferenciaAjuste > 0 && manejaVencimientoAjuste ? fechaVencimientoAjuste : null,
-        observaciones: observaciones || null,
+        observaciones: observaciones.trim(),
       });
       mostrarExito('Ajuste registrado correctamente');
       setProductoId('');
+      setConteoBase(null);
       setCantidadContada('');
       setFechaVencimientoAjuste('');
       setObservaciones('');
@@ -415,6 +437,7 @@ export default function InventarioPage() {
       setAjustes(Array.isArray(rA.data) ? rA.data : []);
       notificarCambioStock();
     } catch (err) {
+      if (err.response?.status === 409) await cargarDatos(true);
       mostrarError(err.response?.data?.mensaje || err.response?.data?.message || 'Error al registrar ajuste');
     } finally {
       setEnviando(false);
@@ -454,7 +477,7 @@ export default function InventarioPage() {
             Bajas
           </button>
           <button
-            onClick={() => { setTabActiva('ajustes'); setProductoId(''); setCantidadContada(''); setFechaVencimientoAjuste(''); setObservaciones(''); }}
+            onClick={() => { setTabActiva('ajustes'); reiniciarConteo(''); setFechaVencimientoAjuste(''); setObservaciones(''); }}
             className={`rounded-lg px-4 py-2 text-sm transition-colors ${
               tabActiva === 'ajustes'
                 ? 'bg-[#6366f1] text-white'
@@ -466,6 +489,12 @@ export default function InventarioPage() {
         </div>
       </div>
 
+      {solicitudFiltro && tabActiva === 'entradas' && (
+        <div className="flex flex-wrap items-center gap-3 rounded-xl bg-indigo-50 p-3 text-sm">
+          <Link className="font-medium text-indigo-700 hover:underline" to={`/solicitudes?solicitud=${solicitudFiltro}`}>Solicitud #{solicitudFiltro}</Link>
+          <button className="text-gray-600 hover:underline" onClick={() => setSearchParams({})}>Ver todas las entradas</button>
+        </div>
+      )}
       {tabActiva === 'entradas' ? (
         <>
           {/* ─── Formulario Entrada ──────────────────────────────────────────── */}
@@ -484,11 +513,11 @@ export default function InventarioPage() {
                     <option value="">Seleccionar...</option>
                     {productosElegiblesEntrada.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.nombre} - {p.marca}
+                        {p.nombre} - {p.marca} · {p.codigo_barras || '#' + p.id}
                       </option>
                     ))}
                   </select>
-                  {usuario?.rol === 'Almacenero' && (
+                  {(
                     <p className="mt-1 text-xs text-gray-400">
                       {productosElegiblesEntrada.length > 0
                         ? 'Solo se listan productos sin stock registrado todavía (primera carga). Para reponer un producto existente, crea una solicitud de reposición en el módulo Solicitudes.'
@@ -638,7 +667,7 @@ export default function InventarioPage() {
                   >
                     <option value="">Todos</option>
                     {productos.map((p) => (
-                      <option key={p.id} value={p.id}>{p.nombre} - {p.marca}</option>
+                      <option key={p.id} value={p.id}>{p.nombre} - {p.marca} · {p.codigo_barras || '#' + p.id}</option>
                     ))}
                   </select>
                 </div>
@@ -662,7 +691,7 @@ export default function InventarioPage() {
               </div>
             </div>
 
-            {entradas.length === 0 ? (
+            {entradasMostradas.length === 0 ? (
               <div className="flex h-32 items-center justify-center text-sm text-gray-400">
                 No hay entradas registradas
               </div>
@@ -682,14 +711,14 @@ export default function InventarioPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {entradas.map((e, i) => (
+                    {entradasMostradas.map((e, i) => (
                       <tr key={e.id} className={i % 2 === 0 ? 'bg-white' : 'bg-gray-50'}>
                         <td className="px-4 py-3 text-gray-800">
                           {e.producto?.nombre || e.producto_nombre}
                           {e.solicitud_id && (
-                            <span className="ml-2 inline-block rounded-full bg-indigo-100 px-2 py-0.5 text-xs font-medium text-indigo-700">
+                            <Link to={`/solicitudes?solicitud=${e.solicitud_id}`} className="ml-2 inline-block rounded-full bg-indigo-100 px-2 py-0.5 text-xs font-medium text-indigo-700 hover:underline">
                               Solicitud #{e.solicitud_id}
-                            </span>
+                            </Link>
                           )}
                           {e.ajuste_id && (
                             <span className="ml-2 inline-block rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-700">
@@ -751,7 +780,7 @@ export default function InventarioPage() {
                         : 'border-red-200 bg-white text-red-700 hover:bg-red-100'
                     }`}
                   >
-                    {p.nombre} - {p.marca} ({p.stockVencido} vencida{p.stockVencido !== 1 ? 's' : ''})
+                    {p.nombre} - {p.marca} · {p.codigo_barras || '#' + p.id} ({p.stockVencido} vencida{p.stockVencido !== 1 ? 's' : ''})
                   </button>
                 ))}
               </div>
@@ -777,7 +806,7 @@ export default function InventarioPage() {
                     <option value="">Seleccionar...</option>
                     {productos.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.nombre} - {p.marca} (stock: {p.stock})
+                        {p.nombre} - {p.marca} · {p.codigo_barras || '#' + p.id} (stock: {p.stock})
                       </option>
                     ))}
                   </select>
@@ -954,7 +983,7 @@ export default function InventarioPage() {
                   >
                     <option value="">Todos</option>
                     {productos.map((p) => (
-                      <option key={p.id} value={p.id}>{p.nombre} - {p.marca}</option>
+                      <option key={p.id} value={p.id}>{p.nombre} - {p.marca} · {p.codigo_barras || '#' + p.id}</option>
                     ))}
                   </select>
                 </div>
@@ -1056,24 +1085,24 @@ export default function InventarioPage() {
                   <label className="mb-1 block text-sm font-medium text-gray-700">Producto</label>
                   <select
                     value={productoId}
-                    onChange={(e) => setProductoId(e.target.value)}
+                    onChange={(e) => reiniciarConteo(e.target.value)}
                     required
                     className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                   >
                     <option value="">Seleccionar...</option>
                     {productos.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.nombre} - {p.marca} (stock: {p.stock})
+                        {p.nombre} - {p.marca} · {p.codigo_barras || '#' + p.id} (stock: {p.stock})
                       </option>
                     ))}
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-sm font-medium text-gray-700">Stock actual del sistema</label>
+                  <label className="mb-1 block text-sm font-medium text-gray-700">Stock al iniciar el conteo</label>
                   <input
                     type="text"
                     disabled
-                    value={productoSeleccionado ? `${productoSeleccionado.stock} und(s)` : '—'}
+                    value={conteoBase ? `${conteoBase.stock} und(s)` : '—'}
                     className="w-full rounded-lg border border-gray-200 bg-gray-50 px-4 py-2 text-sm text-gray-500"
                   />
                 </div>
@@ -1110,10 +1139,12 @@ export default function InventarioPage() {
                 )}
                 <div className="md:col-span-2">
                   <label className="mb-1 block text-sm font-medium text-gray-700">
-                    Observaciones <span className="text-xs font-normal text-gray-400">(opcional)</span>
+                    Motivo del ajuste
                   </label>
                   <input
                     type="text"
+                    required
+                    maxLength={255}
                     value={observaciones}
                     onChange={(e) => setObservaciones(e.target.value)}
                     placeholder="Ej: Conteo mensual de anaquel"
@@ -1136,13 +1167,19 @@ export default function InventarioPage() {
                   )}
                 </div>
               </div>
+              {conteoDesactualizado && (
+                <div className="flex flex-wrap items-center gap-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900" role="status">
+                  El saldo cambió a {productoSeleccionado?.stock ?? '—'}. Repite el conteo con el saldo actualizado.
+                  <button type="button" className="font-medium underline" onClick={() => reiniciarConteo(productoId)}>Reiniciar conteo</button>
+                </div>
+              )}
               {error && (
                 <div className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-600">{error}</div>
               )}
               <div className="flex justify-end">
                 <button
                   type="submit"
-                  disabled={enviando || diferenciaAjuste === 0}
+                  disabled={enviando || !conteoBase || conteoDesactualizado || diferenciaAjuste === 0 || !observaciones.trim()}
                   className="flex items-center gap-2 rounded-lg bg-amber-500 px-4 py-2 text-sm text-white transition-colors hover:bg-amber-600 disabled:opacity-70"
                 >
                   {enviando && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -1201,7 +1238,7 @@ export default function InventarioPage() {
                   >
                     <option value="">Todos</option>
                     {productos.map((p) => (
-                      <option key={p.id} value={p.id}>{p.nombre} - {p.marca}</option>
+                      <option key={p.id} value={p.id}>{p.nombre} - {p.marca} · {p.codigo_barras || '#' + p.id}</option>
                     ))}
                   </select>
                 </div>

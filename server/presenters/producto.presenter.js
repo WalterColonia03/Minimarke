@@ -14,6 +14,7 @@ const presentarProducto = (producto) => ({
   marca:  producto.marca,
   precio: producto.precio,
   stock:  producto.stock,
+  version: producto.updatedAt?.getTime() ?? null,
   stock_minimo: producto.stock_minimo ?? null,
   activo: producto.activo,
   maneja_vencimiento: producto.maneja_vencimiento !== false,

@@ -20,7 +20,7 @@ const SolicitudReposicion = sequelize.define('SolicitudReposicion', {
     allowNull: false,
   },
   estado: {
-    type: DataTypes.ENUM('Pendiente', 'Aprobada', 'Rechazada', 'Completada'),
+    type: DataTypes.ENUM('Pendiente', 'Aprobada', 'Rechazada', 'Completada', 'Cancelada'),
     defaultValue: 'Pendiente',
   },
   proveedor_id: {
@@ -59,6 +59,13 @@ const SolicitudReposicion = sequelize.define('SolicitudReposicion', {
       key: 'id',
     },
   },
+  motivo_cancelacion: { type: DataTypes.STRING, allowNull: true },
+  usuario_cancelador_id: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+    references: { model: 'usuarios', key: 'id' },
+  },
+  fecha_cancelacion: { type: DataTypes.DATE, allowNull: true },
   // Si esta solicitud se generó automáticamente porque otra se completó con
   // cantidad parcial (ver inventario.controller.js:completarSolicitud), acá
   // queda la referencia a esa solicitud original — para poder rastrear por

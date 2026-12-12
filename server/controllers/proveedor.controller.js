@@ -1,6 +1,6 @@
 const { Op } = require('sequelize');
 const { isValidPhoneNumber } = require('libphonenumber-js');
-const { Proveedor } = require('../models');
+const { sequelize, Proveedor, SolicitudReposicion } = require('../models');
 const { presentarProveedor, presentarLista } = require('../presenters/proveedor.presenter');
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -138,14 +138,21 @@ const actualizar = async (req, res) => {
 
 const desactivar = async (req, res) => {
   try {
-    const proveedor = await Proveedor.findByPk(req.params.id);
-    if (!proveedor) {
-      return res.status(404).json({ mensaje: 'Proveedor no encontrado' });
-    }
-    proveedor.activo = false;
-    await proveedor.save();
-    return res.status(200).json({ mensaje: 'Proveedor desactivado' });
+    await sequelize.transaction(async (transaction) => {
+      const proveedor = await Proveedor.findByPk(req.params.id, { transaction, lock: transaction.LOCK.UPDATE });
+      if (!proveedor) throw { status: 404, mensaje: 'Proveedor no encontrado' };
+      if (!proveedor.activo) return;
+      const abierta = await SolicitudReposicion.findOne({
+        attributes: ['id'],
+        where: { proveedor_id: proveedor.id, estado: ['Pendiente', 'Aprobada'] },
+        transaction,
+      });
+      if (abierta) throw { status: 409, mensaje: 'Resuelve las solicitudes abiertas de este proveedor antes de desactivarlo' };
+      await proveedor.update({ activo: false }, { transaction });
+    });
+    return res.status(200).json({ mensaje: 'Proveedor desactivado correctamente' });
   } catch (err) {
+    if (err.status && err.mensaje) return res.status(err.status).json({ mensaje: err.mensaje });
     console.error('Error en desactivar proveedor:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
   }
