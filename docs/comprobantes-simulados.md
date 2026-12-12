@@ -5,7 +5,7 @@ El sistema registra la venta en la base del despliegue y genera el PDF en el nav
 ## Demostración
 
 1. En Productos, revisar la afectación de cada artículo. La migración conserva el tratamiento gravado anterior. Solo se cambia a exonerado o inafecto en la ficha de cada producto. Una edición posterior se aplica a ventas futuras.
-2. Abrir turno y añadir artículos con stock vigente. En caja, seleccionar boleta simple, boleta con documento o factura. En factura se puede pulsar **Usar comprador de ejemplo**. El sistema valida el formato y el dígito del RUC localmente. No comprueba inscripción, domicilio ni titularidad.
+2. Abrir turno y añadir artículos con stock vigente. En caja, seleccionar boleta simple, boleta con documento o factura. Ingresar manualmente identidades ficticias. El sistema valida localmente el formato del documento, el dígito del RUC, el nombre y, si se proporciona, la dirección. No consulta RENIEC ni SUNAT ni comprueba inscripción, estado, domicilio o titularidad. La dirección del comprador en la factura es opcional.
 3. Cobrar al contado. Comprobar que cantidades, precios finales e IGV de cada línea sumen el total. El registro guarda los céntimos calculados al cobrar. El desglose de cada línea se redondea al céntimo y el impuesto se obtiene por diferencia.
 4. Buscar la venta en Historial. El PDF se puede volver a descargar mientras la venta esté vigente. Las anulaciones son internas. No reutilizan la numeración.
 5. Para probar otra serie, configurarla con B o F y tres caracteres alfanuméricos. Volver a la anterior y verificar que continúe desde el último número usado.

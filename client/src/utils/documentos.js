@@ -31,6 +31,12 @@ export const razonSocialValida = (valor) => typeof valor === 'string' &&
 export const direccionValida = (valor) => typeof valor === 'string' &&
   /^(?=.*\p{L})[\p{L}\d .,'"#&()º°/+-]{3,200}$/u.test(valor.trim().replace(/\s+/g, ' '));
 
+export const datosFacturaValidos = (ruc, razonSocial, direccion) => {
+  if (!rucValido(ruc) || !razonSocialValida(razonSocial)) return false;
+  const direccionIngresada = String(direccion ?? '').trim();
+  return !direccionIngresada || direccionValida(direccionIngresada);
+};
+
 export const nombreValido = (nombre) => /^[\p{L}][\p{L}\s.'-]{2,149}$/u.test(String(nombre ?? '').trim().replace(/\s+/g, ' '));
 
 export const referenciaValida = (valor) => /^[A-Z0-9]{6,30}$/.test(normalizarDocumento(valor));

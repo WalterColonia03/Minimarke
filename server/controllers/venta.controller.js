@@ -6,7 +6,6 @@ const { sequelize, Venta, DetalleVenta, Producto, Usuario, Cliente, Turno, Movim
 const { presentarVenta, presentarLista } = require('../presenters/venta.presenter');
 const { consumirStockFIFO, revertirConsumo, calcularStockVigente } = require('../services/inventario.service');
 const { calcularEsperados, planReembolso, METODOS_DIGITALES } = require('../services/caja.service');
-const { consultarDniReniec, consultarRucSunat } = require('../services/consulta.service');
 const {
   rucValido, razonSocialValida, direccionValida,
   UMBRAL_IDENTIFICACION, NOMBRE_VALIDO, normalizarNumeroDocumento, normalizarNombre, validarDocumento, exigeIdentificacion,
@@ -198,7 +197,7 @@ const registrar = async (req, res) => {
     }
 
     let razonSocialFinal = esFactura ? normalizarNombre(cliente_razon_social) : null;
-    let direccionFinal = esFactura ? normalizarNombre(cliente_direccion) : null;
+    let direccionFinal = esFactura ? (normalizarNombre(cliente_direccion) || null) : null;
     let tipoDocFinal = null;
     let numeroDocFinal = null;
     let nombreFinal = null;
@@ -206,8 +205,8 @@ const registrar = async (req, res) => {
       if (!rucValido(cliente_ruc)) {
         return res.status(400).json({ mensaje: 'Revisa los 11 dígitos del RUC, incluido el dígito verificador.' });
       }
-      if (!razonSocialValida(razonSocialFinal) || !direccionValida(direccionFinal)) {
-        return res.status(400).json({ mensaje: 'Revisa la razón social y la dirección del comprador.' });
+      if (!razonSocialValida(razonSocialFinal) || (direccionFinal && !direccionValida(direccionFinal))) {
+        return res.status(400).json({ mensaje: 'Revisa la razón social del comprador y, si ingresaste dirección, su formato.' });
       }
     } else if (datosBoleta.some(presente)) {
       tipoDocFinal = cliente_tipo_documento || (cliente_dni ? 'DNI' : null);
@@ -239,43 +238,10 @@ const registrar = async (req, res) => {
       return res.status(200).json(presentarVenta(ventaRegistrada));
     }
 
-    // La caja usa estos mismos endpoints para autocompletar, pero la petición
-    // del navegador no es una fuente confiable. Reconsultamos aquí antes de
-    // tocar inventario o caja, y guardamos los datos devueltos por el proveedor.
-    if (esFactura) {
-      const identidad = await consultarRucSunat(cliente_ruc);
-      const rucConsultado = String(identidad.ruc || '').replace(/\D/g, '');
-      const nombreOficial = normalizarNombre(identidad.razon_social);
-      const direccionOficial = normalizarNombre(identidad.direccion);
-      if (rucConsultado !== cliente_ruc || !nombreOficial || !direccionOficial) {
-        throw { status: 502, mensaje: 'La consulta SUNAT no devolvió una identidad completa para este RUC.' };
-      }
-      if (String(identidad.estado || '').trim().toUpperCase() !== 'ACTIVO') {
-        throw { status: 422, mensaje: `El RUC debe figurar ACTIVO en SUNAT (estado recibido: ${identidad.estado || 'sin dato'}).` };
-      }
-      if (String(identidad.condicion || '').trim().toUpperCase() !== 'HABIDO') {
-        throw { status: 422, mensaje: `El RUC debe tener condición HABIDO en SUNAT (recibida: ${identidad.condicion || 'sin dato'}).` };
-      }
-      if (razonSocialFinal.toUpperCase() !== nombreOficial.toUpperCase() ||
-          direccionFinal.toUpperCase() !== direccionOficial.toUpperCase()) {
-        throw { status: 409, mensaje: 'La razón social o dirección no coincide con SUNAT. Vuelve a consultar el RUC y conserva los datos oficiales.' };
-      }
-      razonSocialFinal = nombreOficial;
-      direccionFinal = direccionOficial;
-    } else if (tipoDocFinal === 'DNI') {
-      const identidad = await consultarDniReniec(numeroDocFinal);
-      const dniConsultado = String(identidad.dni || '').replace(/\D/g, '');
-      const nombreOficial = normalizarNombre(identidad.nombre_completo);
-      if (dniConsultado !== numeroDocFinal || !nombreOficial || !NOMBRE_VALIDO.test(nombreOficial)) {
-        throw { status: 502, mensaje: 'La consulta RENIEC no devolvió una identidad válida para este DNI.' };
-      }
-      if (nombreFinal.toUpperCase() !== nombreOficial.toUpperCase()) {
-        throw { status: 409, mensaje: 'El nombre no coincide con RENIEC. Vuelve a consultar el DNI y conserva los nombres oficiales.' };
-      }
-      nombreFinal = nombreOficial;
-    }
-
-    // El hash de la operación también refleja los datos oficiales persistidos.
+    // Los comprobantes de este proyecto son simulados: la identidad se valida
+    // por formato local y no se consulta ni se presenta como verificada ante
+    // SUNAT o RENIEC.
+    // El hash conserva los datos ficticios capturados para detectar reintentos distintos.
     hashSolicitud = hashSolicitudVenta({
       turno_id,
       razonSocialFinal, direccionFinal,
@@ -459,8 +425,8 @@ const registrar = async (req, res) => {
       config[campoCorrelativo] = Number(ultimo || 0) + 1;
       await config.save({ transaction: t });
 
-      // El documento y el nombre se vinculan en la misma transacción que el cobro.
-      // La clave única impide que dos cajas creen identidades contradictorias.
+      // El documento y el nombre de prueba se vinculan en la misma transacción
+      // que el cobro. Una identidad existente no se sobrescribe silenciosamente.
       let clienteFinalId = null;
       if (!sinIdentificar) {
         const tipo = esFactura ? 'RUC' : tipoDocFinal;
@@ -473,14 +439,7 @@ const registrar = async (req, res) => {
           transaction: t,
         });
         if (normalizarNombre(clienteRow.nombre).toUpperCase() !== nombre.toUpperCase()) {
-          if (tipo === 'DNI' || tipo === 'RUC') {
-            // La venta guarda su propia fotografía del comprador; sincroniza
-            // solo el maestro del cliente con la identidad ya revalidada.
-            clienteRow.nombre = nombre;
-            await clienteRow.save({ transaction: t });
-          } else {
-            throw { status: 409, mensaje: 'Este documento ya figura con otro nombre. Revisa los datos del comprador.' };
-          }
+          throw { status: 409, mensaje: 'Este documento ya figura con otro nombre. Revisa los datos de prueba o utiliza otro documento.' };
         }
         clienteFinalId = clienteRow.id;
       }

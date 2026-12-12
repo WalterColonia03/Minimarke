@@ -275,7 +275,7 @@ test('Factura simulada valida los datos manuales y detecta cambios en un reinten
   const cantidadVentas = ventas.length;
   for (const cambio of [
     { cliente_ruc: '20999999991' }, { cliente_razon_social: ' ' },
-    { cliente_direccion: null }, { cliente_nombre: 'Nombre' },
+    { cliente_nombre: 'Nombre' }, { cliente_direccion: 123 },
     { cliente_direccion: 'A'.repeat(201) }, { cliente_tipo_documento: 'DNI' },
     { tipo_comprobante: 'Boleta' }, { tipo_comprobante: 'Otro' },
   ]) {
@@ -291,7 +291,14 @@ test('Factura simulada valida los datos manuales y detecta cambios en un reinten
   for (const cambio of [{ cliente_direccion: 'Otra calle 55' }, { cliente_razon_social: 'Otra empresa' }]) {
     assert.equal((await ejecutar(registrar, { ...base, ...cambio })).codigo, 409);
   }
-  assert.equal(ventas.length, cantidadVentas + 1);
+  const sinDireccion = await ejecutar(registrar, {
+    ...base,
+    operacion_id: '123e4567-e89b-42d3-a456-426614170006',
+    cliente_direccion: null,
+  });
+  assert.equal(sinDireccion.codigo, 201, sinDireccion.datos?.mensaje);
+  assert.equal(sinDireccion.datos.cliente_direccion, null);
+  assert.equal(ventas.length, cantidadVentas + 2);
 });
 
 test('Boleta con DNI local exige nombre y rechaza documentos o clientes contradictorios', async (t) => {
