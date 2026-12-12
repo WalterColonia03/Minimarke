@@ -419,16 +419,20 @@ function ModalLotes({ abierto, onCerrar, producto }) {
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState('');
 
+  const productoId = producto?.id;
+  const version = producto?.version;
   useEffect(() => {
-    if (abierto && producto) {
+    if (abierto && productoId) {
+      let vigente = true;
       setCargando(true);
       setError('');
-      api.get('/inventario/entradas', { params: { producto_id: producto.id } })
-        .then(({ data }) => setLotes(Array.isArray(data) ? data : []))
-        .catch(() => setError('Error al cargar los lotes de este producto'))
-        .finally(() => setCargando(false));
+      api.get('/inventario/entradas', { params: { producto_id: productoId } })
+        .then(({ data }) => { if (vigente) setLotes(Array.isArray(data) ? data : []); })
+        .catch(() => { if (vigente) setError('Error al cargar los lotes de este producto'); })
+        .finally(() => { if (vigente) setCargando(false); });
+      return () => { vigente = false; };
     }
-  }, [abierto, producto]);
+  }, [abierto, productoId, version]);
 
   if (!abierto || !producto) return null;
 
@@ -450,10 +454,12 @@ function ModalLotes({ abierto, onCerrar, producto }) {
     const fa = a.fecha_vencimiento || '9999-99-99';
     const fb = b.fecha_vencimiento || '9999-99-99';
     if (fa !== fb) return fa < fb ? -1 : 1;
-    return new Date(a.createdAt) - new Date(b.createdAt);
+    return new Date(a.createdAt) - new Date(b.createdAt) || a.id - b.id;
   });
 
   const totalRestante = lotes.reduce((s, l) => s + l.cantidad_restante, 0);
+  const totalVencido = lotes.reduce((s, l) =>
+    s + (l.fecha_vencimiento && l.fecha_vencimiento <= hoy ? l.cantidad_restante : 0), 0);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
@@ -516,7 +522,8 @@ function ModalLotes({ abierto, onCerrar, producto }) {
                 </tbody>
               </table>
               <p className="mt-3 text-right text-xs text-gray-400">
-                Suma de restantes: <span className="font-semibold text-gray-600">{totalRestante}</span> — el orden de la tabla es el que usa el sistema al vender (FEFO)
+                <span className="font-semibold text-gray-700">{totalRestante} en almacén · {totalRestante - totalVencido} vigentes · {totalVencido} vencidas</span>
+                <span className="block">Para vender solo se usan lotes vigentes, empezando por los que vencen antes.</span>
               </p>
             </div>
           )}
@@ -660,7 +667,9 @@ export default function ProductosPage() {
   const rol = usuario?.rol;
   const puedeDarBaja = rolSatisface(rol, ['Almacenero', 'Administrador']);
 
+  const lectura = useRef(0);
   const cargarDatos = async (silencioso = false) => {
+    const actual = ++lectura.current;
     if (!silencioso) setLoading(true);
     setError('');
     try {
@@ -670,14 +679,15 @@ export default function ProductosPage() {
         api.get('/productos/vencer?dias=30').catch(() => ({ data: [] })),
         api.get('/proveedores?soloActivos=true').catch(() => ({ data: [] })),
       ]);
+      if (actual !== lectura.current) return;
       setProductos(Array.isArray(resProductos.data) ? resProductos.data : []);
       setCategorias(Array.isArray(resCategorias.data) ? resCategorias.data : []);
       setDatosVencimiento(Array.isArray(resVenc.data) ? resVenc.data : []);
       setProveedores(Array.isArray(resProv.data) ? resProv.data : []);
     } catch (err) {
-      if (!silencioso) setError(err.response?.data?.mensaje || 'Error al cargar datos');
+      if (actual === lectura.current) setError(err.response?.data?.mensaje || 'No se pudo actualizar el catálogo');
     } finally {
-      if (!silencioso) setLoading(false);
+      if (actual === lectura.current) setLoading(false);
     }
   };
 
@@ -685,6 +695,7 @@ export default function ProductosPage() {
   useEffect(() => {
     cargarDatos(!primeraCargaRef.current);
     primeraCargaRef.current = false;
+    return () => { lectura.current++; };
   }, [stockVersion]);
 
   const abrirCrear = () => { setProductoEditando(null); setModalAbierto(true); };
@@ -693,7 +704,7 @@ export default function ProductosPage() {
   const handleGuardar = () => {
     setModalAbierto(false);
     setProductoEditando(null);
-    cargarDatos();
+    notificarCambioStock();
   };
 
   const esActivo = (p) => p.activo === true || p.activo == null;
@@ -708,7 +719,6 @@ export default function ProductosPage() {
       await api.patch(`/productos/${p.id}/${accion}`);
       mostrarExito(activo ? 'Producto desactivado' : 'Producto reactivado');
       notificarCambioStock();
-      cargarDatos();
     } catch (err) {
       mostrarError(err.response?.data?.mensaje || `Error al ${accion} producto`);
     }
@@ -921,7 +931,12 @@ export default function ProductosPage() {
                       {formatMoneda(p.precio)}
                       <span className="block text-xs text-gray-500">{AFECTACIONES_IGV[p.afectacion_igv]}</span>
                     </td>
-                    <td className="px-4 py-3 text-gray-600">{formatStock(p.stock)}</td>
+                    <td className="px-4 py-3 text-gray-600">
+                      {formatStock(p.stock)}
+                      {p.stock_vigente != null && p.stock_vigente < p.stock && (
+                        <span className="block text-xs text-red-700">{p.stock_vigente} vigentes · {p.stock - p.stock_vigente} vencidas</span>
+                      )}
+                    </td>
                     <td className="px-4 py-3 text-gray-600">{p.stock_minimo != null ? p.stock_minimo : '—'}</td>
                     <td className="px-4 py-3 text-gray-600">{p.proxima_fecha_vencimiento ? formatFecha(p.proxima_fecha_vencimiento) : '-'}</td>
                     <td className="px-4 py-3">
@@ -1046,7 +1061,7 @@ export default function ProductosPage() {
       <ModalLotes
         abierto={!!modalLotes}
         onCerrar={() => setModalLotes(null)}
-        producto={modalLotes}
+        producto={productos.find(p => p.id === modalLotes?.id) ?? modalLotes}
       />
 
       <ModalSolicitud
@@ -1057,7 +1072,6 @@ export default function ProductosPage() {
         onCreada={() => {
           setModalSolicitud(null);
           mostrarExito('Solicitud de reposición creada');
-          cargarDatos();
           notificarCambioStock();
         }}
       />

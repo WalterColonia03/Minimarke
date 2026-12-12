@@ -1,3 +1,4 @@
+const { fichaVenta } = require('../utils/fichaVenta');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { setTimeout: esperar } = require('node:timers/promises');
@@ -243,7 +244,8 @@ test('regresiones de inventario, reportes y sesiones en PostgreSQL', {
       const venta = await api('POST', '/ventas', {
         operacion_id: randomUUID(), metodo_pago: 'Efectivo',
         monto_recibido: cantidad * 10, total_esperado: cantidad * 10,
-        items: [{ producto_id: item.id, cantidad }],
+        turno_id: apertura.data.id,
+        items: [{ producto_id: item.id, cantidad, ficha_venta: fichaVenta(item) }],
       });
       assert.equal(venta.status, 201, venta.data.mensaje);
       return venta.data;

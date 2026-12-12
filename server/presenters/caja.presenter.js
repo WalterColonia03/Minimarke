@@ -1,3 +1,5 @@
+const { ultimoMovimientoId } = require('../services/caja.service');
+
 const presentarMovimiento = (mov) => ({
   id:          mov.id,
   tipo:        mov.tipo,
@@ -30,7 +32,8 @@ const presentarTurno = (turno) => ({
   aprobador:               turno.aprobador ? { id: turno.aprobador.id, nombre: turno.aprobador.nombre } : null,
   cerrado_por:             turno.cerrador ? { id: turno.cerrador.id, nombre: turno.cerrador.nombre } : null,
   motivo_cierre_forzado:   turno.motivo_cierre_forzado || null,
-  movimientos:             turno.movimientos ? turno.movimientos.map(presentarMovimiento) : undefined,
+  ultimo_movimiento_id:    turno.movimientos ? ultimoMovimientoId(turno.movimientos) : undefined,
+  movimientos:             turno.movimientos?.map(presentarMovimiento).sort((a, b) => a.id - b.id),
 });
 
 module.exports = { presentarTurno, presentarMovimiento };

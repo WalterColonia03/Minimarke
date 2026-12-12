@@ -1,10 +1,10 @@
 const crypto = require('node:crypto');
 const { leerMonto, REGLA_MONTO, esUuid } = require('../utils/numeros');
 const { Op } = require('sequelize');
-const { sequelize, Turno, MovimientoCaja, Usuario, Configuracion, Venta } = require('../models');
+const { sequelize, Turno, MovimientoCaja, Configuracion, Venta } = require('../models');
 const { presentarTurno, presentarMovimiento } = require('../presenters/caja.presenter');
 const { inicioDiaPeru, finDiaPeruExclusivo } = require('../utils/fechas');
-const { calcularEsperados, METODOS_DIGITALES } = require('../services/caja.service');
+const { calcularEsperados, METODOS_DIGITALES, ultimoMovimientoId } = require('../services/caja.service');
 
 // Mínimo para abrir un turno: debe alcanzar para dar vueltos desde la primera
 // venta. Es configurable (Configuración > monto mínimo de apertura); este valor
@@ -31,7 +31,6 @@ const INCLUDE_TURNO = [
   {
     association: 'movimientos',
     include: [{ association: 'usuario', attributes: ['id', 'nombre'] }],
-    order: [['createdAt', 'ASC']],
   },
 ];
 
@@ -53,7 +52,7 @@ const abrir = async (req, res) => {
       where: { usuario_id: req.usuario.id, estado: 'Abierto' },
     });
     if (turnoAbierto) {
-      return res.status(400).json({ mensaje: 'Ya tienes un turno abierto. Ciérralo antes de abrir uno nuevo.' });
+      return res.status(400).json({ codigo: 'TURNO_ABIERTO', mensaje: 'Ya tienes un turno abierto. Ciérralo antes de abrir uno nuevo.' });
     }
 
     let turno;
@@ -79,7 +78,7 @@ const abrir = async (req, res) => {
       });
     } catch (err) {
       if (err.name === 'SequelizeUniqueConstraintError') {
-        return res.status(400).json({ mensaje: 'Ya tienes un turno abierto. Ciérralo antes de abrir uno nuevo.' });
+        return res.status(400).json({ codigo: 'TURNO_ABIERTO', mensaje: 'Ya tienes un turno abierto. Ciérralo antes de abrir uno nuevo.' });
       }
       throw err;
     }
@@ -91,6 +90,30 @@ const abrir = async (req, res) => {
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
   }
 };
+
+function verificarTurno(turno, turnoId) {
+  if (!Number.isSafeInteger(turnoId) || turnoId < 1) {
+    throw { status: 400, mensaje: 'Falta identificar el turno. Actualiza la página de caja.' };
+  }
+  if (turno.id !== turnoId) {
+    throw { status: 409, codigo: 'TURNO_CAMBIADO', mensaje: 'El turno cambió. Revisa la caja actual antes de continuar.' };
+  }
+}
+
+// Bajo el bloqueo del turno, verificar que el arqueo sigue reflejando el
+// último movimiento que el usuario tenía a la vista cuando empezó a contar.
+async function prepararCierre(turno, datos, transaction) {
+  const ultimo = datos.ultimo_movimiento_id;
+  if (!Number.isSafeInteger(ultimo) || ultimo < 0) {
+    throw { status: 400, mensaje: 'Actualiza la página de caja antes de cerrar el turno.' };
+  }
+  turno.movimientos = await MovimientoCaja.findAll({ where: { turno_id: turno.id }, transaction });
+  if (ultimoMovimientoId(turno.movimientos) !== ultimo) {
+    throw { status: 409, mensaje: 'El turno tiene nuevos movimientos. Revisa los importes y repite el conteo.' };
+  }
+  const errorMontos = aplicarCierre(turno, datos);
+  if (errorMontos) throw { status: 400, mensaje: errorMontos };
+}
 
 // Valida los montos contados y aplica el cálculo de cierre (esperado,
 // contado, diferencia) sobre una instancia de Turno ya cargada con sus
@@ -118,7 +141,8 @@ const aplicarCierre = (turno, { monto_contado_efectivo, monto_contado_yape, mont
   turno.monto_esperado_plin = monto_esperado_plin;
   turno.monto_contado_plin = plinNum;
   turno.diferencia_plin = Number((plinNum - monto_esperado_plin).toFixed(2));
-  turno.observaciones           = observaciones || null;
+  if (observaciones != null && typeof observaciones !== 'string') return 'Revisa las observaciones del cierre.';
+  turno.observaciones           = observaciones?.trim() || null;
 
   const hayDiferencia = [turno.diferencia_efectivo, turno.diferencia_yape, turno.diferencia_plin].some((d) => d !== 0);
   if (hayDiferencia && (typeof observaciones !== 'string' || observaciones.trim().length < 5)) {
@@ -131,7 +155,7 @@ const aplicarCierre = (turno, { monto_contado_efectivo, monto_contado_yape, mont
 // ─── Cerrar turno ──────────────────────────────────────────────────────────────
 const cerrar = async (req, res) => {
   try {
-    const { monto_contado_efectivo, monto_contado_yape, monto_contado_plin, observaciones } = req.body;
+    const { monto_contado_efectivo, monto_contado_yape } = req.body;
 
     if (monto_contado_efectivo === undefined || monto_contado_yape === undefined) {
       return res.status(400).json({ mensaje: 'Debes ingresar el monto contado de efectivo y Yape' });
@@ -144,9 +168,8 @@ const cerrar = async (req, res) => {
       });
       if (!turno) throw { status: 404, mensaje: 'No tienes un turno abierto' };
 
-      turno.movimientos = await MovimientoCaja.findAll({ where: { turno_id: turno.id }, transaction: t });
-      const errorMontos = aplicarCierre(turno, { monto_contado_efectivo, monto_contado_yape, monto_contado_plin, observaciones });
-      if (errorMontos) throw { status: 400, mensaje: errorMontos };
+      verificarTurno(turno, req.body.turno_id);
+      await prepararCierre(turno, req.body, t);
       await turno.save({ transaction: t });
       return Turno.findByPk(turno.id, { include: INCLUDE_TURNO, transaction: t });
     });
@@ -166,10 +189,10 @@ const cerrar = async (req, res) => {
 // obligatorio que deja rastro de quién y por qué lo forzó.
 const cerrarForzado = async (req, res) => {
   try {
-    const { monto_contado_efectivo, monto_contado_yape, monto_contado_plin, motivo, observaciones } = req.body;
+    const { monto_contado_efectivo, monto_contado_yape, motivo } = req.body;
 
-    if (!motivo || !motivo.trim()) {
-      return res.status(400).json({ mensaje: 'El motivo del cierre forzado es obligatorio' });
+    if (typeof motivo !== 'string' || !motivo.trim() || motivo.trim().length > 255) {
+      return res.status(400).json({ mensaje: 'Ingresa un motivo de cierre de hasta 255 caracteres.' });
     }
     if (monto_contado_efectivo === undefined || monto_contado_yape === undefined) {
       return res.status(400).json({ mensaje: 'Debes ingresar el monto contado de efectivo y Yape' });
@@ -189,14 +212,10 @@ const cerrarForzado = async (req, res) => {
         throw { status: 404, mensaje: 'Turno no encontrado' };
       }
       if (turno.estado !== 'Abierto') {
-        throw { status: 400, mensaje: 'Solo se pueden forzar cierres de turnos abiertos' };
+        throw { status: 409, mensaje: 'El turno ya se cerró. Actualiza el historial.' };
       }
 
-      turno.movimientos = await MovimientoCaja.findAll({ where: { turno_id: turno.id }, transaction: t });
-      const errorMontos = aplicarCierre(turno, { monto_contado_efectivo, monto_contado_yape, monto_contado_plin, observaciones });
-      if (errorMontos) {
-        throw { status: 400, mensaje: errorMontos };
-      }
+      await prepararCierre(turno, req.body, t);
       turno.cerrado_por = req.usuario.id;
       turno.motivo_cierre_forzado = motivo.trim();
       await turno.save({ transaction: t });
@@ -265,6 +284,7 @@ const registrarMovimiento = async (req, res) => {
       metodo, monto: montoNum, descripcion: descripcion.trim(), referencia,
     })).digest('hex') : null;
     const validarReintento = (movimiento) => {
+      if (movimiento) verificarTurno({ id: movimiento.turno_id }, req.body.turno_id);
       if (movimiento && movimiento.solicitud_hash !== solicitudHash) {
         throw { status: 409, mensaje: MSG_REINTENTO_DISTINTO };
       }
@@ -284,6 +304,7 @@ const registrarMovimiento = async (req, res) => {
       });
       if (!turno) throw { status: 404, mensaje: 'No tienes un turno abierto' };
 
+      verificarTurno(turno, req.body.turno_id);
       const repetida = await buscarDevolucion(t);
       if (repetida) return validarReintento(repetida);
 
@@ -321,7 +342,7 @@ const registrarMovimiento = async (req, res) => {
 
     return res.status(201).json(presentarMovimiento(movimiento));
   } catch (err) {
-    if (err.status && err.mensaje) return res.status(err.status).json({ mensaje: err.mensaje });
+    if (err.status && err.mensaje) return res.status(err.status).json({ codigo: err.codigo, mensaje: err.mensaje });
     if (err.name === 'SequelizeUniqueConstraintError') {
       return res.status(409).json({ mensaje: 'Ese identificador o número de operación ya fue registrado.' });
     }
@@ -356,6 +377,7 @@ const historial = async (req, res) => {
       include: [
         { association: 'cajero',    attributes: ['id', 'nombre'] },
         { association: 'aprobador', attributes: ['id', 'nombre'] },
+        { association: 'cerrador', attributes: ['id', 'nombre'] },
       ],
       order: [['fecha_apertura', 'DESC']],
     });
@@ -382,25 +404,20 @@ const obtenerTurno = async (req, res) => {
 // ─── Aprobar cierre de turno ──────────────────────────────────────────────────
 const aprobar = async (req, res) => {
   try {
-    const turno = await Turno.findByPk(req.params.id);
-    if (!turno) return res.status(404).json({ mensaje: 'Turno no encontrado' });
-
-    if (turno.estado !== 'Cerrado') {
-      return res.status(400).json({ mensaje: 'Solo se pueden aprobar turnos cerrados' });
-    }
-    if (turno.aprobado_por) {
-      return res.status(400).json({ mensaje: 'Este turno ya fue aprobado' });
-    }
-    if (turno.usuario_id === req.usuario.id || turno.cerrado_por === req.usuario.id) {
-      return res.status(403).json({ mensaje: 'No puedes aprobar un turno que tú manejaste o cerraste' });
-    }
-
-    turno.aprobado_por = req.usuario.id;
-    await turno.save();
-
-    const turnoCompleto = await Turno.findByPk(turno.id, { include: INCLUDE_TURNO });
+    const turnoCompleto = await sequelize.transaction(async (transaction) => {
+      const turno = await Turno.findByPk(req.params.id, { transaction, lock: transaction.LOCK.UPDATE });
+      if (!turno) throw { status: 404, mensaje: 'Turno no encontrado' };
+      if (turno.estado !== 'Cerrado') throw { status: 400, mensaje: 'Solo se pueden aprobar turnos cerrados' };
+      if (turno.aprobado_por) throw { status: 409, mensaje: 'Este turno ya fue aprobado.' };
+      if (turno.usuario_id === req.usuario.id || turno.cerrado_por === req.usuario.id) {
+        throw { status: 403, mensaje: 'No puedes aprobar un turno que tú manejaste o cerraste' };
+      }
+      await turno.update({ aprobado_por: req.usuario.id }, { transaction });
+      return Turno.findByPk(turno.id, { include: INCLUDE_TURNO, transaction });
+    });
     return res.status(200).json(presentarTurno(turnoCompleto));
   } catch (err) {
+    if (err.status && err.mensaje) return res.status(err.status).json({ mensaje: err.mensaje });
     console.error('Error al aprobar turno:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
   }

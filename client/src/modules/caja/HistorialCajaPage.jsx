@@ -1,4 +1,4 @@
-import { esSalidaCaja, nombreMovimientoCaja } from '../../utils/caja';
+import { calcularMontosCaja, esSalidaCaja, nombreMovimientoCaja } from '../../utils/caja';
 import { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { CheckCircle, ChevronDown, ChevronUp, AlertCircle, AlertTriangle, Loader, X } from 'lucide-react';
@@ -8,7 +8,7 @@ import { rolSatisface } from '../../utils/roles';
 import { propsMonto, leerMonto, REGLA_MONTO } from '../../utils/format';
 
 const fmt = (n) => (n == null ? '—' : `S/ ${parseFloat(n).toFixed(2)}`);
-const fmtFecha = (d) => d ? new Date(d).toLocaleString('es-PE', { dateStyle: 'short', timeStyle: 'short' }) : '—';
+const fmtFecha = (d) => d ? new Date(d).toLocaleString('es-PE', { timeZone: 'America/Lima', dateStyle: 'short', timeStyle: 'short' }) : '—';
 
 // Umbral para marcar un turno "Abierto" como sospechoso de haber sido
 // olvidado por el cajero — mismo valor documentado en DashboardPage.jsx
@@ -18,7 +18,8 @@ const HORAS_ALERTA_TURNO_ABIERTO = 16;
 const horasAbierto = (turno) => (Date.now() - new Date(turno.fecha_apertura).getTime()) / 3_600_000;
 
 // ── Modal: cierre forzado de un turno ajeno (Administrador/Gerente) ────────────
-function ModalCerrarForzado({ turno, onClose, onCerrado }) {
+function ModalCerrarForzado({ turno, onClose, onCerrado, onDesactualizado }) {
+  const totales = calcularMontosCaja(turno.movimientos);
   const [contadoEfectivo, setContadoEfectivo] = useState('');
   const [contadoPlin, setContadoPlin] = useState('');
   const [contadoYape, setContadoYape]         = useState('');
@@ -47,6 +48,7 @@ function ModalCerrarForzado({ turno, onClose, onCerrado }) {
     setError('');
     try {
       const { data } = await api.patch(`/caja/${turno.id}/cerrar-forzado`, {
+        ultimo_movimiento_id: turno.ultimo_movimiento_id,
         monto_contado_efectivo: efectivo,
         monto_contado_yape:     yape,
         monto_contado_plin:     plin,
@@ -56,7 +58,12 @@ function ModalCerrarForzado({ turno, onClose, onCerrado }) {
       onCerrado(data);
       onClose();
     } catch (err) {
-      setError(err.response?.data?.mensaje || 'Error al forzar el cierre del turno');
+      if ([404, 409].includes(err.response?.status)) {
+        onClose();
+        onDesactualizado(err.response.data?.mensaje || 'Actualiza el turno antes de cerrarlo.');
+      } else {
+        setError(err.response?.data?.mensaje || 'Error al forzar el cierre del turno');
+      }
     } finally {
       enviandoRef.current = false;
       setEnviando(false);
@@ -65,10 +72,10 @@ function ModalCerrarForzado({ turno, onClose, onCerrado }) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div className="w-full max-w-md rounded-xl bg-white shadow-xl">
+      <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-xl bg-white shadow-xl">
         <div className="flex items-center justify-between border-b border-gray-100 px-5 py-4">
           <h3 className="font-semibold text-gray-800">Cerrar turno de {turno.cajero?.nombre ?? 'otro cajero'}</h3>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-600">
+          <button onClick={onClose} disabled={enviando} className="text-gray-400 hover:text-gray-600">
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -77,7 +84,7 @@ function ModalCerrarForzado({ turno, onClose, onCerrado }) {
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>
               El cajero no cerró este turno. Cuenta el efectivo y verifica Yape y Plin de ese turno.
-              este cierre queda registrado con tu usuario y el motivo.
+              Este cierre queda registrado con tu usuario y el motivo.
             </span>
           </div>
           <form onSubmit={handleSubmit} className="space-y-4">
@@ -95,7 +102,7 @@ function ModalCerrarForzado({ turno, onClose, onCerrado }) {
               <div>
                 <label className="mb-1 block text-sm font-medium text-gray-700">Yape verificado (S/)</label>
                 <input
-                  {...propsMonto(contadoYape, setContadoYape)}
+                  {...propsMonto(contadoYape, setContadoYape)} required={totales.yape !== 0}
                   className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
                   placeholder="0.0"
                 />
@@ -103,7 +110,7 @@ function ModalCerrarForzado({ turno, onClose, onCerrado }) {
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Plin verificado (S/)</label>
                 <input
-                  {...propsMonto(contadoPlin, setContadoPlin)}
+                  {...propsMonto(contadoPlin, setContadoPlin)} required={totales.plin !== 0}
                   className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
                   placeholder="0.0"
                 />
@@ -116,6 +123,7 @@ function ModalCerrarForzado({ turno, onClose, onCerrado }) {
               <input
                 type="text"
                 required
+                maxLength={255}
                 value={motivo}
                 onChange={(e) => setMotivo(e.target.value)}
                 className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
@@ -123,7 +131,7 @@ function ModalCerrarForzado({ turno, onClose, onCerrado }) {
               />
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700">Observaciones (opcional)</label>
+              <label className="mb-1 block text-sm font-medium text-gray-700">Observaciones (obligatorias si el conteo no coincide)</label>
               <textarea rows={2} value={observaciones} onChange={(e) => setObservaciones(e.target.value)}
                 className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
                 placeholder="Ej: faltaron 5 soles, billetes mojados, etc."
@@ -133,7 +141,7 @@ function ModalCerrarForzado({ turno, onClose, onCerrado }) {
               <div className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>
             )}
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={onClose}
+              <button type="button" onClick={onClose} disabled={enviando}
                 className="rounded-lg border border-gray-300 px-4 py-2 text-sm hover:bg-gray-50">
                 Cancelar
               </button>
@@ -157,7 +165,7 @@ function BadgeDiff({ valor }) {
   return <span className="font-semibold text-gray-500">S/ 0.00</span>;
 }
 
-function FilaTurno({ turno, puedeAprobar, onActualizado, onAbrirCierreForzado }) {
+function FilaTurno({ turno, puedeAprobar, onActualizado, onAbrirCierreForzado, onError }) {
   const [expandido, setExpandido] = useState(false);
   const [detalle, setDetalle]     = useState(null);
   const [aprobando, setAprobando] = useState(false);
@@ -165,13 +173,13 @@ function FilaTurno({ turno, puedeAprobar, onActualizado, onAbrirCierreForzado })
   const horasAbiertoTurno = turno.estado === 'Abierto' ? horasAbierto(turno) : 0;
 
   const cargarDetalle = async () => {
-    if (detalle) { setExpandido(!expandido); return; }
+    if (expandido) { setExpandido(false); return; }
     try {
       const { data } = await api.get(`/caja/${turno.id}`);
-      setDetalle(data);
+      onActualizado(data);
       setExpandido(true);
     } catch {
-      setExpandido(!expandido);
+      onError('No se pudo cargar el detalle del turno.');
     }
   };
 
@@ -182,20 +190,17 @@ function FilaTurno({ turno, puedeAprobar, onActualizado, onAbrirCierreForzado })
     try {
       const { data } = await api.patch(`/caja/${turno.id}/aprobar`);
       onActualizado(data);
-    } catch {
-      // silencioso — el padre recargará
+    } catch (err) {
+      onError(err.response?.data?.mensaje || 'No se pudo aprobar el turno.');
     } finally {
       aprobandoRef.current = false;
       setAprobando(false);
     }
   };
 
-  // El padre reemplaza el objeto `turno` de esta fila (nueva referencia)
-  // cada vez que aprueba o fuerza el cierre desde el modal — se limpia el
-  // detalle cacheado para que la próxima vez que se expanda la fila se
-  // vuelva a pedir con los datos ya actualizados (ej. "Cerrado por").
   useEffect(() => {
-    setDetalle(null);
+    setDetalle(turno.movimientos ? turno : null);
+    if (!turno.movimientos) setExpandido(false);
   }, [turno]);
 
   return (
@@ -281,13 +286,16 @@ function FilaTurno({ turno, puedeAprobar, onActualizado, onAbrirCierreForzado })
                                                   'bg-blue-100 text-blue-700'
                           }`}>{nombreMovimientoCaja(m.tipo)}</span>
                         </td>
-                        <td className="py-1.5 text-gray-700">{m.descripcion}</td>
+                        <td className="py-1.5 text-gray-700">
+                          {m.descripcion}
+                          {m.referencia_pago && <span className="ml-2 text-xs text-gray-500">Ref. {m.referencia_pago}</span>}
+                        </td>
                         <td className="py-1.5 text-gray-500">{m.metodo}</td>
                         <td className={`py-1.5 text-right font-medium ${esSalidaCaja(m.tipo) ? 'text-red-600' : 'text-gray-800'}`}>
                           {esSalidaCaja(m.tipo) ? '-' : '+'}{fmt(m.monto)}
                         </td>
                         <td className="py-1.5 text-right text-gray-400">
-                          {new Date(m.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}
+                          {new Date(m.createdAt).toLocaleTimeString('es-PE', { timeZone: 'America/Lima', hour: '2-digit', minute: '2-digit' })}
                         </td>
                       </tr>
                     ))}
@@ -345,24 +353,31 @@ export default function HistorialCajaPage() {
   // (verificarRol('Administrador', 'Gerente') deja pasar a SuperAdmin).
   const puedeAprobar = rolSatisface(usuario?.rol, ['Administrador', 'Gerente']);
 
-  const cargar = async () => {
-    if (filtroFechaInicio && filtroFechaFin && filtroFechaInicio > filtroFechaFin) {
+  const ultimaConsulta = useRef(0);
+  const solicitudCierre = useRef(0);
+  const estadoConsultado = useRef('');
+  const cargar = async (limpiar = false) => {
+    if (!limpiar && filtroFechaInicio && filtroFechaFin && filtroFechaInicio > filtroFechaFin) {
       setError('La fecha "Desde" no puede ser posterior a la fecha "Hasta".');
       return;
     }
+    solicitudCierre.current++;
+    const consulta = ++ultimaConsulta.current;
     setCargando(true);
     try {
       const params = {};
-      if (filtroFechaInicio) params.fecha_inicio = filtroFechaInicio;
-      if (filtroFechaFin)    params.fecha_hasta  = filtroFechaFin;
-      if (filtroEstado)      params.estado       = filtroEstado;
+      if (!limpiar && filtroFechaInicio) params.fecha_inicio = filtroFechaInicio;
+      if (!limpiar && filtroFechaFin)    params.fecha_hasta  = filtroFechaFin;
+      if (!limpiar && filtroEstado)      params.estado       = filtroEstado;
       const { data } = await api.get('/caja/historial', { params });
+      if (consulta !== ultimaConsulta.current) return;
+      estadoConsultado.current = params.estado || '';
       setTurnos(data);
       setError('');
     } catch {
-      setError('No se pudo cargar el historial.');
+      if (consulta === ultimaConsulta.current) setError('No se pudo cargar el historial.');
     } finally {
-      setCargando(false);
+      if (consulta === ultimaConsulta.current) setCargando(false);
     }
   };
 
@@ -372,18 +387,28 @@ export default function HistorialCajaPage() {
     setFiltroFechaInicio('');
     setFiltroFechaFin('');
     setFiltroEstado('');
-    setCargando(true);
-    setError('');
-    api.get('/caja/historial')
-      .then(({ data }) => setTurnos(data))
-      .catch(() => setError('No se pudo cargar el historial.'))
-      .finally(() => setCargando(false));
+    cargar(true);
   };
 
   const hayFiltrosActivos = filtroFechaInicio || filtroFechaFin || filtroEstado;
 
   const handleTurnoActualizado = (turnoActualizado) => {
-    setTurnos((prev) => prev.map((t) => (t.id === turnoActualizado.id ? turnoActualizado : t)));
+    setError('');
+    setTurnos((prev) => prev.map((t) => (t.id === turnoActualizado.id ? turnoActualizado : t))
+      .filter(t => !estadoConsultado.current || t.estado === estadoConsultado.current));
+  };
+
+  const abrirCierreForzado = async (turno) => {
+    const solicitud = ++solicitudCierre.current;
+    try {
+      const { data } = await api.get('/caja/' + turno.id);
+      if (solicitud !== solicitudCierre.current) return;
+      handleTurnoActualizado(data);
+      if (data.estado === 'Abierto') setTurnoCerrando(data);
+      else setError('El turno ya fue cerrado. Revisa el historial.');
+    } catch {
+      if (solicitud === solicitudCierre.current) setError('No se pudo verificar el turno antes del cierre.');
+    }
   };
 
   return (
@@ -411,7 +436,7 @@ export default function HistorialCajaPage() {
             <option value="Cerrado">Cerrado</option>
           </select>
         </div>
-        <button onClick={cargar}
+        <button onClick={() => cargar()}
           className="rounded-lg bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-indigo-700">
           Buscar
         </button>
@@ -467,9 +492,10 @@ export default function HistorialCajaPage() {
                   <FilaTurno
                     key={t.id}
                     turno={t}
-                    puedeAprobar={puedeAprobar}
+                    puedeAprobar={puedeAprobar && t.cajero?.id !== usuario.id && t.cerrado_por?.id !== usuario.id}
+                    onError={setError}
                     onActualizado={handleTurnoActualizado}
-                    onAbrirCierreForzado={setTurnoCerrando}
+                    onAbrirCierreForzado={abrirCierreForzado}
                   />
                 ))}
               </tbody>
@@ -480,9 +506,11 @@ export default function HistorialCajaPage() {
 
       {turnoCerrando && (
         <ModalCerrarForzado
+          key={turnoCerrando.id}
           turno={turnoCerrando}
           onClose={() => setTurnoCerrando(null)}
           onCerrado={handleTurnoActualizado}
+          onDesactualizado={setError}
         />
       )}
     </div>

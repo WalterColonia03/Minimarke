@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Loader2, Filter, X, AlertTriangle } from 'lucide-react';
 import api from '../../utils/axios';
@@ -8,6 +8,7 @@ import Breadcrumb from '../../components/Breadcrumb';
 import Spinner from '../../components/Spinner';
 import Toast from '../../components/Toast';
 import useToast from '../../hooks/useToast';
+import { filtrarMovimientos } from './historialInventario.js';
 
 const DIAS_ALERTA_VENCIMIENTO_CERCANO = 7;
 const MOTIVOS_BAJA = ['Vencido', 'Dañado', 'Robo o faltante', 'Consumo interno', 'Error de registro', 'Otro'];
@@ -52,7 +53,7 @@ export default function InventarioPage() {
   const enviandoEntrada = useRef(false);
   const [codigoLote, setCodigoLote] = useState(() => generarCodigoLote());
   const [loteId, setLoteId] = useState('');
-  const [lotesProductoSeleccionado, setLotesProductoSeleccionado] = useState([]);
+  const [errorCarga, setErrorCarga] = useState('');
   const [cantidadContada, setCantidadContada] = useState('');
   const [conteoBase, setConteoBase] = useState(null);
   const [baseBaja, setBaseBaja] = useState(null);
@@ -67,25 +68,22 @@ export default function InventarioPage() {
   const [filtroEntradaDesde, setFiltroEntradaDesde] = useState('');
   const [filtroEntradaHasta, setFiltroEntradaHasta] = useState('');
   const [filtroEntradaProducto, setFiltroEntradaProducto] = useState('');
-  const [cargandoEntradas, setCargandoEntradas] = useState(false);
 
   // Filtros — Bajas
   const [filtroBajaDesde, setFiltroBajaDesde] = useState('');
   const [filtroBajaHasta, setFiltroBajaHasta] = useState('');
   const [filtroBajaProducto, setFiltroBajaProducto] = useState('');
-  const [cargandoBajas, setCargandoBajas] = useState(false);
 
   // Filtros — Ajustes
   const [filtroAjusteDesde, setFiltroAjusteDesde] = useState('');
   const [filtroAjusteHasta, setFiltroAjusteHasta] = useState('');
   const [filtroAjusteProducto, setFiltroAjusteProducto] = useState('');
-  const [cargandoAjustes, setCargandoAjustes] = useState(false);
 
   // ─── Carga inicial ────────────────────────────────────────────────────────
 
-  const cargarDatos = async (silencioso = false) => {
-    if (!silencioso) setLoading(true);
-    setError('');
+  const lectura = useRef(0);
+  const cargarDatos = async () => {
+    const actual = ++lectura.current;
     try {
       const [rP, rProv, rE, rB, rA, rS] = await Promise.all([
         api.get('/productos/activos'),
@@ -95,6 +93,8 @@ export default function InventarioPage() {
         api.get('/inventario/ajustes'),
         api.get('/inventario/solicitudes'),
       ]);
+      if (actual !== lectura.current) return;
+      setErrorCarga('');
       setProductos(Array.isArray(rP.data) ? rP.data : []);
       setProveedores(Array.isArray(rProv.data) ? rProv.data : []);
       setEntradas(Array.isArray(rE.data) ? rE.data : []);
@@ -105,126 +105,60 @@ export default function InventarioPage() {
       setBajas(Array.isArray(rB.data) ? rB.data : []);
       setAjustes(Array.isArray(rA.data) ? rA.data : []);
     } catch (err) {
-      if (!silencioso) setError(err.response?.data?.mensaje || 'Error al cargar datos');
+      if (actual === lectura.current) {
+        setErrorCarga(err.response?.data?.mensaje || 'No se pudo actualizar el inventario. Verifica los saldos antes de continuar.');
+      }
     } finally {
-      if (!silencioso) setLoading(false);
+      if (actual === lectura.current) setLoading(false);
     }
   };
 
-  const primeraCargaRef = useRef(true);
   useEffect(() => {
-    cargarDatos(!primeraCargaRef.current);
-    primeraCargaRef.current = false;
+    cargarDatos();
+    return () => { lectura.current++; };
   }, [stockVersion]);
 
-  // Lotes con stock restante del producto elegido en el formulario — se usan
-  // para poder dar de baja un lote específico (en vez de dejar que el
-  // sistema elija automático por FEFO). Se reconsulta cada vez que cambia el
-  // producto seleccionado, y se resetea la selección de lote al cambiar.
-  useEffect(() => {
-    setLoteId('');
-    if (!productoId) {
-      setLotesProductoSeleccionado([]);
-      return;
+  // El historial completo ya contiene los saldos de cada lote. La selección
+  // de una baja no depende de los filtros aplicados en la pestaña Entradas.
+  const lotesProductoSeleccionado = useMemo(() => entradas.filter(l =>
+    l.producto?.id === Number(productoId) && l.cantidad_restante > 0
+  ), [entradas, productoId]);
+  useEffect(() => { setLoteId(''); }, [productoId, motivo]);
+
+  const entradasMostradas = useMemo(() => filtrarMovimientos(
+    entradas, filtroEntradaDesde, filtroEntradaHasta, filtroEntradaProducto, solicitudFiltro
+  ), [entradas, filtroEntradaDesde, filtroEntradaHasta, filtroEntradaProducto, solicitudFiltro]);
+  const bajasMostradas = useMemo(() => filtrarMovimientos(
+    bajas, filtroBajaDesde, filtroBajaHasta, filtroBajaProducto
+  ), [bajas, filtroBajaDesde, filtroBajaHasta, filtroBajaProducto]);
+  const ajustesMostrados = useMemo(() => filtrarMovimientos(
+    ajustes, filtroAjusteDesde, filtroAjusteHasta, filtroAjusteProducto
+  ), [ajustes, filtroAjusteDesde, filtroAjusteHasta, filtroAjusteProducto]);
+
+  // Un artículo inactivo puede tener movimientos históricos.
+  const productosHistorial = useMemo(() => {
+    const fichas = new Map(productos.map(p => [p.id, p]));
+    for (const movimiento of [...entradas, ...bajas, ...ajustes]) {
+      const p = movimiento.producto;
+      if (p && !fichas.has(p.id)) fichas.set(p.id, p);
     }
-    let vigente = true;
-    setLotesProductoSeleccionado([]);
-    api.get('/inventario/entradas', { params: { producto_id: productoId } })
-      .then(({ data }) => {
-        if (!vigente) return;
-        const conStock = (Array.isArray(data) ? data : []).filter((l) => l.cantidad_restante > 0);
-        setLotesProductoSeleccionado(conStock);
-      })
-      .catch(() => { if (vigente) setLotesProductoSeleccionado([]); });
-    return () => { vigente = false; };
-  }, [productoId]);
-
-  // El lote elegido puede dejar de ser válido para el nuevo motivo (ej. era
-  // un lote sano elegido para "Dañado" y se cambia a "Vencido"): se resetea
-  // para no dejar una selección incompatible colgando.
-  useEffect(() => {
-    setLoteId('');
-  }, [motivo]);
-
-  // ─── Filtrar entradas ─────────────────────────────────────────────────────
-
-  const filtrarEntradas = useCallback(async () => {
-    setCargandoEntradas(true);
-    try {
-      const params = {};
-      if (filtroEntradaDesde) params.fecha_inicio = filtroEntradaDesde;
-      if (filtroEntradaHasta) params.fecha_hasta = filtroEntradaHasta;
-      if (filtroEntradaProducto) params.producto_id = filtroEntradaProducto;
-      const { data } = await api.get('/inventario/entradas', { params });
-      setEntradas(Array.isArray(data) ? data : []);
-    } catch (err) {
-      mostrarError(err.response?.data?.mensaje || 'Error al filtrar entradas');
-    } finally {
-      setCargandoEntradas(false);
-    }
-  }, [filtroEntradaDesde, filtroEntradaHasta, filtroEntradaProducto]);
+    return Array.from(fichas.values());
+  }, [productos, entradas, bajas, ajustes]);
 
   const limpiarFiltrosEntradas = () => {
     setFiltroEntradaDesde('');
     setFiltroEntradaHasta('');
     setFiltroEntradaProducto('');
-    api.get('/inventario/entradas').then(({ data }) =>
-      setEntradas(Array.isArray(data) ? data : [])
-    );
   };
-
-  // ─── Filtrar bajas ────────────────────────────────────────────────────────
-
-  const filtrarBajas = useCallback(async () => {
-    setCargandoBajas(true);
-    try {
-      const params = {};
-      if (filtroBajaDesde) params.fecha_inicio = filtroBajaDesde;
-      if (filtroBajaHasta) params.fecha_hasta = filtroBajaHasta;
-      if (filtroBajaProducto) params.producto_id = filtroBajaProducto;
-      const { data } = await api.get('/inventario/bajas', { params });
-      setBajas(Array.isArray(data) ? data : []);
-    } catch (err) {
-      mostrarError(err.response?.data?.mensaje || 'Error al filtrar bajas');
-    } finally {
-      setCargandoBajas(false);
-    }
-  }, [filtroBajaDesde, filtroBajaHasta, filtroBajaProducto]);
-
   const limpiarFiltrosBajas = () => {
     setFiltroBajaDesde('');
     setFiltroBajaHasta('');
     setFiltroBajaProducto('');
-    api.get('/inventario/bajas').then(({ data }) =>
-      setBajas(Array.isArray(data) ? data : [])
-    );
   };
-
-  // ─── Filtrar ajustes ──────────────────────────────────────────────────────
-
-  const filtrarAjustes = useCallback(async () => {
-    setCargandoAjustes(true);
-    try {
-      const params = {};
-      if (filtroAjusteDesde) params.fecha_inicio = filtroAjusteDesde;
-      if (filtroAjusteHasta) params.fecha_hasta = filtroAjusteHasta;
-      if (filtroAjusteProducto) params.producto_id = filtroAjusteProducto;
-      const { data } = await api.get('/inventario/ajustes', { params });
-      setAjustes(Array.isArray(data) ? data : []);
-    } catch (err) {
-      mostrarError(err.response?.data?.mensaje || 'Error al filtrar ajustes');
-    } finally {
-      setCargandoAjustes(false);
-    }
-  }, [filtroAjusteDesde, filtroAjusteHasta, filtroAjusteProducto]);
-
   const limpiarFiltrosAjustes = () => {
     setFiltroAjusteDesde('');
     setFiltroAjusteHasta('');
     setFiltroAjusteProducto('');
-    api.get('/inventario/ajustes').then(({ data }) =>
-      setAjustes(Array.isArray(data) ? data : [])
-    );
   };
 
   // ─── Registro de entrada ──────────────────────────────────────────────────
@@ -317,12 +251,6 @@ export default function InventarioPage() {
       setMotivo('Vencido');
       setMotivoDetalle('');
       setLoteId('');
-      const [rP, rB] = await Promise.all([
-        api.get('/productos/activos'),
-        api.get('/inventario/bajas'),
-      ]);
-      setProductos(Array.isArray(rP.data) ? rP.data : []);
-      setBajas(Array.isArray(rB.data) ? rB.data : []);
       notificarCambioStock();
     } catch (err) {
       if ([404, 409].includes(err.response?.status)) {
@@ -341,7 +269,6 @@ export default function InventarioPage() {
     && !productosConEntradaPrevia.has(p.id)
     && !productosConSolicitudAbierta.has(p.id);
   const productosElegiblesEntrada = productos.filter(permitePrimeraEntrada);
-  const entradasMostradas = solicitudFiltro ? entradas.filter((entrada) => entrada.solicitud_id === solicitudFiltro) : entradas;
 
   const productoSeleccionado = productos.find((p) => String(p.id) === String(productoId));
   // Mantener el saldo inicial aunque el sondeo actualice la ficha durante la baja.
@@ -415,6 +342,7 @@ export default function InventarioPage() {
   const reiniciarConteo = (id) => {
     const producto = productos.find((p) => String(p.id) === id);
     setProductoId(id);
+    setObservaciones('');
     setConteoBase(producto ? { stock: producto.stock, version: producto.version } : null);
     setCantidadContada('');
     setFechaVencimientoAjuste('');
@@ -464,15 +392,9 @@ export default function InventarioPage() {
       setCantidadContada('');
       setFechaVencimientoAjuste('');
       setObservaciones('');
-      const [rP, rA] = await Promise.all([
-        api.get('/productos/activos'),
-        api.get('/inventario/ajustes'),
-      ]);
-      setProductos(Array.isArray(rP.data) ? rP.data : []);
-      setAjustes(Array.isArray(rA.data) ? rA.data : []);
       notificarCambioStock();
     } catch (err) {
-      if (err.response?.status === 409) await cargarDatos(true);
+      if ([404, 409].includes(err.response?.status)) notificarCambioStock();
       mostrarError(err.response?.data?.mensaje || err.response?.data?.message || 'Error al registrar ajuste');
     } finally {
       setEnviando(false);
@@ -488,11 +410,11 @@ export default function InventarioPage() {
       <Toast mensaje={toast.mensaje} tipo={toast.tipo} visible={toast.visible} onCerrar={cerrar} />
       <Breadcrumb items={[{ label: 'Inicio', path: '/dashboard' }, { label: 'Inventario' }]} />
 
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold text-gray-800">Inventario</h1>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <button
-            onClick={() => { setTabActiva('entradas'); setProductoId(''); setCantidad(''); }}
+            onClick={() => { setError(''); setTabActiva('entradas'); setProductoId(''); setCantidad(''); }}
             className={`rounded-lg px-4 py-2 text-sm transition-colors ${
               tabActiva === 'entradas'
                 ? 'bg-[#6366f1] text-white'
@@ -502,7 +424,7 @@ export default function InventarioPage() {
             Entradas
           </button>
           <button
-            onClick={() => { setTabActiva('bajas'); setProductoId(''); setCantidad(''); }}
+            onClick={() => { setError(''); setTabActiva('bajas'); setProductoId(''); setCantidad(''); }}
             className={`rounded-lg px-4 py-2 text-sm transition-colors ${
               tabActiva === 'bajas'
                 ? 'bg-[#6366f1] text-white'
@@ -512,7 +434,7 @@ export default function InventarioPage() {
             Bajas
           </button>
           <button
-            onClick={() => { setTabActiva('ajustes'); reiniciarConteo(''); setFechaVencimientoAjuste(''); setObservaciones(''); }}
+            onClick={() => { setError(''); setTabActiva('ajustes'); reiniciarConteo(''); setFechaVencimientoAjuste(''); setObservaciones(''); }}
             className={`rounded-lg px-4 py-2 text-sm transition-colors ${
               tabActiva === 'ajustes'
                 ? 'bg-[#6366f1] text-white'
@@ -524,10 +446,16 @@ export default function InventarioPage() {
         </div>
       </div>
 
+      {errorCarga && (
+        <div role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+          {errorCarga}{' '}
+          <button type="button" className="font-medium underline" onClick={cargarDatos}>Actualizar</button>
+        </div>
+      )}
       {solicitudFiltro && tabActiva === 'entradas' && (
         <div className="flex flex-wrap items-center gap-3 rounded-xl bg-indigo-50 p-3 text-sm">
           <Link className="font-medium text-indigo-700 hover:underline" to={`/solicitudes?solicitud=${solicitudFiltro}`}>Solicitud #{solicitudFiltro}</Link>
-          <button className="text-gray-600 hover:underline" onClick={() => setSearchParams({})}>Ver todas las entradas</button>
+          <button className="text-gray-600 hover:underline" onClick={() => { limpiarFiltrosEntradas(); setSearchParams({}); }}>Ver todas las entradas</button>
         </div>
       )}
       {tabActiva === 'entradas' ? (
@@ -701,19 +629,11 @@ export default function InventarioPage() {
                     className="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                   >
                     <option value="">Todos</option>
-                    {productos.map((p) => (
+                    {productosHistorial.map((p) => (
                       <option key={p.id} value={p.id}>{p.nombre} - {p.marca} · {p.codigo_barras || '#' + p.id}</option>
                     ))}
                   </select>
                 </div>
-                <button
-                  onClick={filtrarEntradas}
-                  disabled={cargandoEntradas}
-                  className="flex items-center gap-1.5 rounded-lg bg-[#6366f1] px-3 py-1.5 text-sm text-white transition-colors hover:bg-indigo-600 disabled:opacity-70"
-                >
-                  {cargandoEntradas ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Filter className="h-3.5 w-3.5" />}
-                  Aplicar
-                </button>
                 {(filtroEntradaDesde || filtroEntradaHasta || filtroEntradaProducto) && (
                   <button
                     onClick={limpiarFiltrosEntradas}
@@ -1025,19 +945,11 @@ export default function InventarioPage() {
                     className="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                   >
                     <option value="">Todos</option>
-                    {productos.map((p) => (
+                    {productosHistorial.map((p) => (
                       <option key={p.id} value={p.id}>{p.nombre} - {p.marca} · {p.codigo_barras || '#' + p.id}</option>
                     ))}
                   </select>
                 </div>
-                <button
-                  onClick={filtrarBajas}
-                  disabled={cargandoBajas}
-                  className="flex items-center gap-1.5 rounded-lg bg-[#6366f1] px-3 py-1.5 text-sm text-white transition-colors hover:bg-indigo-600 disabled:opacity-70"
-                >
-                  {cargandoBajas ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Filter className="h-3.5 w-3.5" />}
-                  Aplicar
-                </button>
                 {(filtroBajaDesde || filtroBajaHasta || filtroBajaProducto) && (
                   <button
                     onClick={limpiarFiltrosBajas}
@@ -1050,7 +962,7 @@ export default function InventarioPage() {
               </div>
             </div>
 
-            {bajas.length === 0 ? (
+            {bajasMostradas.length === 0 ? (
               <div className="flex h-32 items-center justify-center text-sm text-gray-400">
                 No hay bajas registradas
               </div>
@@ -1068,7 +980,7 @@ export default function InventarioPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {bajas.map((b, i) => (
+                    {bajasMostradas.map((b, i) => (
                       <tr key={b.id} className={i % 2 === 0 ? 'bg-white' : 'bg-gray-50'}>
                         <td className="px-4 py-3 text-gray-800">
                           {b.producto?.nombre || b.producto_nombre}
@@ -1280,19 +1192,11 @@ export default function InventarioPage() {
                     className="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                   >
                     <option value="">Todos</option>
-                    {productos.map((p) => (
+                    {productosHistorial.map((p) => (
                       <option key={p.id} value={p.id}>{p.nombre} - {p.marca} · {p.codigo_barras || '#' + p.id}</option>
                     ))}
                   </select>
                 </div>
-                <button
-                  onClick={filtrarAjustes}
-                  disabled={cargandoAjustes}
-                  className="flex items-center gap-1.5 rounded-lg bg-[#6366f1] px-3 py-1.5 text-sm text-white transition-colors hover:bg-indigo-600 disabled:opacity-70"
-                >
-                  {cargandoAjustes ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Filter className="h-3.5 w-3.5" />}
-                  Aplicar
-                </button>
                 {(filtroAjusteDesde || filtroAjusteHasta || filtroAjusteProducto) && (
                   <button
                     onClick={limpiarFiltrosAjustes}
@@ -1305,7 +1209,7 @@ export default function InventarioPage() {
               </div>
             </div>
 
-            {ajustes.length === 0 ? (
+            {ajustesMostrados.length === 0 ? (
               <div className="flex h-32 items-center justify-center text-sm text-gray-400">
                 No hay ajustes registrados
               </div>
@@ -1324,7 +1228,7 @@ export default function InventarioPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {ajustes.map((a, i) => (
+                    {ajustesMostrados.map((a, i) => (
                       <tr key={a.id} className={i % 2 === 0 ? 'bg-white' : 'bg-gray-50'}>
                         <td className="px-4 py-3 text-gray-800">
                           {a.producto?.nombre || a.producto_nombre}

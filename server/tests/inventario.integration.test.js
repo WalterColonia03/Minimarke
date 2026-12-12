@@ -113,6 +113,60 @@ test('Recepciones, saldos y mermas con PostgreSQL', { skip: !urlPruebas }, async
     assert.equal((await previo.reload()).stock, 2);
   });
 
+  await t.test('reintentar una entrada con código automático devuelve su mismo lote', async () => {
+    const p = await producto('Recepción sin código manual');
+    const datos = { clave_recepcion: randomUUID() };
+    const primera = await entrada(p, datos, 'Almacenero');
+    const segunda = await entrada(p, datos, 'Almacenero');
+    assert.equal(primera.estado, 201);
+    assert.equal(segunda.estado, 200, JSON.stringify(segunda));
+    assert.equal(primera.datos.id, segunda.datos.id);
+    assert.ok(segunda.datos.codigo_lote);
+    assert.equal((await entrada(p, { ...datos, codigo_lote: 'OTRO' }, 'Almacenero')).estado, 409);
+    assert.equal((await p.reload()).stock, 5);
+  });
+
+  await t.test('el catálogo no mezcla un saldo anterior con lotes de una recepción más reciente', async () => {
+    const p = await producto('Lectura concurrente', { maneja_vencimiento: true });
+    // Intercalar el commit de la recepción inmediatamente después del SELECT de la ficha.
+    let intercalada = false;
+    Producto.addHook('afterFind', 'recepcionDuranteLectura', async resultado => {
+      if (intercalada || (Array.isArray(resultado) ? resultado[0] : resultado)?.id !== p.id) return;
+      intercalada = true;
+      assert.equal((await entrada(p, { fecha_vencimiento: fechaFutura(10) }, 'Almacenero')).estado, 201);
+    });
+    try {
+      const antes = await llamar('GET', '/productos/' + p.id, undefined, 'SuperAdmin');
+      assert.equal(antes.estado, 200);
+      assert.equal(intercalada, true);
+      assert.deepEqual([antes.datos.stock, antes.datos.stock_vigente, antes.datos.proxima_fecha_vencimiento], [0, 0, null]);
+    } finally {
+      Producto.removeHook('afterFind', 'recepcionDuranteLectura');
+    }
+    const despues = await llamar('GET', '/productos/' + p.id, undefined, 'SuperAdmin');
+    assert.deepEqual([despues.datos.stock, despues.datos.stock_vigente, despues.datos.proxima_fecha_vencimiento], [5, 5, fechaFutura(10)]);
+  });
+
+  await t.test('conserva la identidad de un producto durante la solicitud y su recepción parcial', async () => {
+    const p = await producto('Artículo del pedido', { codigo_barras: '400100' });
+    const pedido = await solicitud(p);
+    const editar = cambios => llamar('PUT', '/productos/' + p.id, cambios, 'SuperAdmin');
+    for (const cambio of [{ nombre: 'Otro artículo' }, { marca: 'Otra' }, { codigo_barras: '400101' }, { codigo_barras: null }]) {
+      assert.equal((await editar(cambio)).estado, 409);
+    }
+    assert.equal((await editar({ precio: 8, stock_minimo: 2 })).estado, 200);
+    const parcial = await completar(pedido, { cantidad_recibida: 6 });
+    assert.equal(parcial.estado, 200);
+    assert.equal((await editar({ nombre: 'Sustituido' })).estado, 409);
+    const pendiente = parcial.datos.solicitud_seguimiento;
+    assert.equal(pendiente.cantidad, 4);
+    const cancelar = await llamar('PATCH', '/inventario/solicitudes/' + pendiente.id + '/cancelar', {
+      motivo_cancelacion: 'No hay stock en proveedor',
+    }, 'SuperAdmin');
+    assert.equal(cancelar.estado, 200);
+    assert.equal((await editar({ marca: 'Corregida' })).estado, 200);
+  });
+
   await t.test('solo una primera carga concurrente de almacenero se registra', async () => {
     const p = await producto('Primera carga');
     const respuestas = await Promise.all([

@@ -1,3 +1,4 @@
+const { fichaVenta } = require('../utils/fichaVenta');
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { leerMonto } = require('../utils/numeros');
@@ -31,7 +32,7 @@ const modelos = {
   },
   DetalleVenta: { bulkCreate: async (detalles) => detalles },
   MovimientoCaja: {
-    findAll: async () => [{ metodo: 'Efectivo', tipo: 'Apertura', monto: '500.00' }],
+    findAll: async () => [{ id: 1, metodo: 'Efectivo', tipo: 'Apertura', monto: '500.00' }],
     create: async (movimiento) => movimientos.push(movimiento),
     findOne: async () => null,
   },
@@ -61,7 +62,11 @@ const OPERACION = '123e4567-e89b-42d3-a456-426614174000';
 // El cobro exige operacion_id y, en pagos digitales, un número de operación por depósito;
 // se completan por defecto para que cada prueba declare solo lo que le importa.
 function completarCobro(body) {
-  const completo = { operacion_id: OPERACION, ...body };
+  const completo = { operacion_id: OPERACION, turno_id: 1, ...body };
+  completo.items = body.items?.map(item => ({
+    ficha_venta: fichaVenta({ id: item.producto_id, nombre: 'Producto', afectacion_igv: '10', precio: precios[item.producto_id - 1] }),
+    ...item,
+  }));
   if (completo.monto_digital != null && completo.referencia_digital === undefined) completo.referencia_digital = 'OP000001';
   if (Array.isArray(completo.depositos_yape)) {
     completo.depositos_yape = completo.depositos_yape.map((d, i) => ({ referencia: `OP00000${i + 1}`, ...d }));
@@ -70,7 +75,8 @@ function completarCobro(body) {
 }
 
 async function ejecutar(controlador, cuerpo) {
-  const body = controlador === registrar ? completarCobro(cuerpo) : cuerpo;
+  const body = controlador === registrar ? completarCobro(cuerpo)
+    : controlador === caja.registrarMovimiento ? { turno_id: 1, ...cuerpo } : cuerpo;
   const res = {
     status(codigo) { this.codigo = codigo; return this; },
     json(datos) { this.datos = datos; return this; },
@@ -94,7 +100,7 @@ test('Acepta soles enteros o con un decimal y rechaza formatos ambiguos', async 
 });
 
 test('Rechaza dos decimales en caja, precios y costo unitario', async () => {
-  const cierre = { monto_contado_efectivo: 500.12, monto_contado_yape: 0, motivo: 'Arqueo' };
+  const cierre = { turno_id: 1, ultimo_movimiento_id: 1, monto_contado_efectivo: 500.12, monto_contado_yape: 0, motivo: 'Arqueo' };
   const casos = [
     [caja.abrir, { monto_apertura: 500.12 }],
     [caja.cerrar, cierre],

@@ -120,7 +120,8 @@ const registrarEntrada = async (req, res) => {
           const costoAnterior = anterior.costo_unitario == null ? null : Number(anterior.costo_unitario);
           if (anterior.producto_id !== productoId || anterior.proveedor_id !== proveedorId
             || anterior.cantidad !== cantidad || anterior.fecha_vencimiento !== fecha
-            || costoAnterior !== costo || (anterior.codigo_lote || null) !== codigo) {
+            // Si el operador no proporcionó código, el servidor generó el del lote original.
+            || costoAnterior !== costo || (codigo !== null && anterior.codigo_lote !== codigo)) {
             throw { status: 409, mensaje: 'Esta recepción ya se registró con otros datos. Revisa el historial de entradas.' };
           }
           return { entrada: presentarEntrada(anterior), creada: false };
