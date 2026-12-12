@@ -1,5 +1,6 @@
 import html2pdf from 'html2pdf.js';
 import { TIPOS_DOCUMENTO, documentoValido, exigeIdentificacion } from './documentos';
+import { obtenerEstadoDocumentoInterno } from './estadoDocumento';
 
 // ─── Utilidades de escape / formato ────────────────────────────────────────
 
@@ -121,8 +122,13 @@ export async function generarComprobantePDF(venta, empresa, igvRate) {
 
   const esFactura = esFacturaVenta(venta);
   const numero = construirNumeroComprobante(venta, empresa);
+  const estadoDocumento = obtenerEstadoDocumentoInterno(venta);
   const desglose = calcularDesglose(venta, igvRate);
   const fecha = new Date(venta.createdAt || Date.now());
+  const fechaAnulacion = venta.anulado_en ? new Date(venta.anulado_en) : null;
+  const fechaAnulacionTexto = fechaAnulacion && !Number.isNaN(fechaAnulacion.getTime())
+    ? fechaAnulacion.toLocaleString('es-PE')
+    : '';
   const numeroDocCliente = venta.cliente_numero_documento || venta.cliente_dni;
   const tipoDocLabel = esFactura ? 'RUC' : (numeroDocCliente ? (TIPOS_DOCUMENTO[venta.cliente_tipo_documento || 'DNI']?.etiqueta || 'Documento') : 'Documento');
   const nroDoc = esFactura ? venta.cliente_ruc : (numeroDocCliente || '—');
@@ -158,7 +164,7 @@ export async function generarComprobantePDF(venta, empresa, igvRate) {
           <td style="width:42%;vertical-align:top;">
             <div style="float:right;width:220px;border:1.5px solid #6366f1;border-radius:10px;padding:10px 14px;text-align:center;background:#eef2ff;">
               <div style="font-size:10px;font-weight:700;color:#4338ca;letter-spacing:.5px;">
-                REGISTRO INTERNO DE VENTA
+                ${estadoDocumento.etiqueta}
               </div>
               <div style="margin-top:6px;font-size:11px;color:#4338ca;">Tipo: ${esFactura ? 'Factura' : 'Boleta'}</div>
               <div style="margin-top:3px;font-size:15px;font-weight:700;color:#4338ca;">N° interno ${numero}</div>
@@ -168,6 +174,14 @@ export async function generarComprobantePDF(venta, empresa, igvRate) {
       </table>
 
       <div style="height:3px;background:#6366f1;border-radius:2px;margin-bottom:12px;"></div>
+
+      ${estadoDocumento.anulado ? `
+      <div style="border:2px solid #dc2626;border-radius:8px;padding:10px 12px;margin-bottom:12px;background:#fef2f2;color:#991b1b;">
+        <div style="font-size:13px;font-weight:800;letter-spacing:.6px;">ANULADO EN EL REGISTRO INTERNO · INHABILITADO</div>
+        ${venta.motivo_anulacion ? `<div style="margin-top:4px;font-size:10px;">Motivo: ${esc(venta.motivo_anulacion)}</div>` : ''}
+        ${venta.anulado_por?.nombre ? `<div style="margin-top:3px;font-size:10px;">Anulado por: ${esc(venta.anulado_por.nombre)}</div>` : ''}
+        ${fechaAnulacionTexto ? `<div style="margin-top:3px;font-size:10px;">Fecha de anulación: ${esc(fechaAnulacionTexto)}</div>` : ''}
+      </div>` : ''}
 
       <div style="border:1px solid #e5e7eb;border-radius:10px;padding:10px 14px;margin-bottom:12px;background:#f9fafb;">
         <div style="font-size:9px;font-weight:700;color:#6366f1;letter-spacing:.5px;margin-bottom:6px;">
@@ -242,7 +256,7 @@ export async function generarComprobantePDF(venta, empresa, igvRate) {
         <table style="width:100%;border-collapse:collapse;">
           <tr>
             <td style="vertical-align:top;font-size:8px;color:#6b7280;line-height:1.6;">
-              Este documento es un registro interno de la venta. No es un comprobante de pago electrónico (CPE) y el sistema no lo envía ni valida ante SUNAT. Gestiona la emisión del CPE con tu proveedor de facturación electrónica.<br>
+              Este documento es un registro interno; su estado refleja el momento de descarga. Verifica el estado actual en el historial de ventas. No es un comprobante de pago electrónico (CPE) y el sistema no lo envía ni lo anula ante SUNAT. Si emitiste un CPE con otro proveedor, gestiona la anulación con ese emisor.<br>
               Emisor registrado: ${esc(empresa.nombre)} — RUC ${esc(empresa.ruc)}
             </td>
           </tr>
@@ -253,7 +267,7 @@ export async function generarComprobantePDF(venta, empresa, igvRate) {
 
   const opt = {
     margin: 8,
-    filename: `registro_venta_${numero}.pdf`,
+    filename: `registro_venta_${numero}${estadoDocumento.sufijoArchivo}.pdf`,
     image: { type: 'jpeg', quality: 0.98 },
     html2canvas: { scale: 2 },
     jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },

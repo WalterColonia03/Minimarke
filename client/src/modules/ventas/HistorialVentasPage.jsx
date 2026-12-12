@@ -9,6 +9,7 @@ import { rolSatisface } from '../../utils/roles';
 import { useStockSync } from '../../context/StockSyncContext';
 import { useConfiguracion } from '../../hooks/useConfiguracion';
 import { generarComprobantePDF, construirNumeroComprobante } from '../../utils/comprobante';
+import { obtenerEstadoDocumentoInterno } from '../../utils/estadoDocumento';
 
 // Mismo catálogo que MOTIVOS_PERDIDA_DEVOLUCION en venta.controller.js.
 const MOTIVOS_PERDIDA = ['Vencido', 'Dañado', 'Otro'];
@@ -104,7 +105,13 @@ export default function HistorialVentasPage() {
     if (!detalleVenta) return;
     setDescargandoComprobante(true);
     try {
-      await generarComprobantePDF(detalleVenta, empresa, igv);
+      const { data: estadoActualizado } = await api.get(`/ventas/${detalleVenta.id}`);
+      setDetalleVenta(estadoActualizado);
+      if (estadoActualizado.estado === 'Anulada') {
+        mostrarError('La venta fue anulada. La descarga como documento vigente quedó inhabilitada.');
+        return;
+      }
+      await generarComprobantePDF(estadoActualizado, empresa, igv);
     } catch (err) {
       mostrarError(err.message || 'Error al generar el comprobante PDF');
     } finally {
@@ -145,7 +152,7 @@ export default function HistorialVentasPage() {
         detalles: detallesPayload,
         referencia_reembolso: pagoDigital ? referenciaReembolso.trim() : undefined,
       });
-      mostrarExito(`Venta #${String(ventaAAnular.id).padStart(6, '0')} anulada. Reembolso registrado en caja.`);
+      mostrarExito(`Venta #${String(ventaAAnular.id).padStart(6, '0')} y su registro interno anulados. Reembolso registrado en caja.`);
       cerrarModalAnular();
       cargarVentas();
       notificarCambioStock();
@@ -374,12 +381,14 @@ export default function HistorialVentasPage() {
             <div className="space-y-3 text-sm">
               {detalleVenta.estado === 'Anulada' && (
                 <div className="rounded-lg bg-red-50 p-3 text-red-700">
-                  <p className="text-xs font-semibold uppercase tracking-wide">Venta anulada</p>
+                  <p className="text-xs font-semibold uppercase tracking-wide">Venta y {detalleVenta.tipo_comprobante === 'Factura' ? 'factura' : 'boleta'} interna anuladas</p>
                   <p className="mt-1">{detalleVenta.motivo_anulacion}</p>
                   <p className="mt-1 text-xs text-red-500">
                     Por {detalleVenta.anulado_por?.nombre || '-'}
                     {detalleVenta.anulado_en ? ` el ${new Date(detalleVenta.anulado_en).toLocaleString('es-PE')}` : ''}
                   </p>
+                  <p className="mt-2 text-xs font-semibold">{obtenerEstadoDocumentoInterno(detalleVenta).etiqueta} · descarga como vigente inhabilitada.</p>
+                  <p className="mt-1 text-xs">Este sistema no comunica anulaciones a SUNAT. Si se emitió un CPE en otro proveedor, debe anularse con ese emisor.</p>
                 </div>
               )}
               <div className="grid grid-cols-2 gap-3 rounded-lg bg-gray-50 p-3">
@@ -468,7 +477,18 @@ export default function HistorialVentasPage() {
                 ))}
               </div>
 
-              {detalleVenta.estado !== 'Anulada' && (
+              {detalleVenta.estado === 'Anulada' ? (
+                <button
+                  type="button"
+                  disabled
+                  aria-disabled="true"
+                  className="flex w-full cursor-not-allowed items-center justify-center gap-2 rounded-lg bg-gray-200 py-2 text-sm font-semibold text-gray-500"
+                  title="El registro interno está anulado"
+                >
+                  <Ban className="h-4 w-4" />
+                  {detalleVenta.tipo_comprobante === 'Factura' ? 'Factura anulada · descarga inhabilitada' : 'Boleta anulada · descarga inhabilitada'}
+                </button>
+              ) : (
                 <button
                   onClick={descargarComprobante}
                   disabled={descargandoComprobante}

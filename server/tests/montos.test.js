@@ -8,8 +8,12 @@ const ventas = [];
 const movimientos = [];
 const reversiones = [];
 const bajas = [];
+let referenciaReembolsoEnUso = false;
 const modelos = {
-  sequelize: { transaction: (fn) => fn({ LOCK: { UPDATE: 'UPDATE' } }) },
+  sequelize: {
+    transaction: (fn) => fn({ LOCK: { UPDATE: 'UPDATE' } }),
+    query: async () => referenciaReembolsoEnUso ? [{ id: 222, venta_id: 88 }] : [],
+  },
   Turno: { findOne: async () => turno, findByPk: async () => turno, create: async () => turno },
   Producto: {
     findAll: async () => [],
@@ -361,13 +365,21 @@ test('Anular una venta Yape devuelve por Yape (no por caja) y separa unidades pe
   });
   assert.equal(exceso.codigo, 400);
 
+  referenciaReembolsoEnUso = true;
+  const referenciaDuplicada = await ejecutar(anular, {
+    motivo: 'Cliente devolvió', referencia_reembolso: 'REF123456', detalles: [{ id: 31, cantidad_perdida: 2, motivo_perdida: 'Dañado' }],
+  });
+  referenciaReembolsoEnUso = false;
+  assert.equal(referenciaDuplicada.codigo, 409);
+  assert.equal(movimientos.length, antes);
+
   const res = await ejecutar(anular, {
     motivo: 'Cliente devolvió', referencia_reembolso: 'REF123456', detalles: [{ id: 31, cantidad_perdida: 2, motivo_perdida: 'Dañado' }],
   });
   assert.equal(res.codigo, 200, res.datos?.mensaje);
   assert.deepEqual(movimientos.slice(antes).map(({ tipo, metodo, monto }) => [tipo, metodo, monto]), [['Anulacion', 'Yape', '50.00']]);
   assert.equal(bajas.at(-1).cantidad, 2);
-  assert.deepEqual(reversiones.map(({ reponerStock = true, cantidad }) => [reponerStock, cantidad]), [[false, 2], [true, undefined]]);
+  assert.deepEqual(reversiones.map(({ reponerStock = true, cantidadPerdida }) => [reponerStock, cantidadPerdida]), [[false, 2], [true, undefined]]);
 });
 
 test('Un vendedor no anula ventas de un turno ya cerrado', async (t) => {

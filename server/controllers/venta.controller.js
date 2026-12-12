@@ -1,6 +1,6 @@
 const { leerMonto, REGLA_MONTO, esEnteroNoNegativo, MONTO_MAXIMO, esUuid } = require('../utils/numeros');
 const crypto = require('node:crypto');
-const { Op } = require('sequelize');
+const { Op, QueryTypes } = require('sequelize');
 const { sequelize, Venta, DetalleVenta, Producto, Usuario, Cliente, Turno, MovimientoCaja, Configuracion, BajaInventario } = require('../models');
 const { presentarVenta, presentarLista } = require('../presenters/venta.presenter');
 const { consumirStockFIFO, revertirConsumo, calcularStockVigente } = require('../services/inventario.service');
@@ -684,6 +684,21 @@ const anular = async (req, res) => {
       if (ventaLock.estado === 'Anulada') {
         throw { status: 400, mensaje: 'La venta ya fue anulada' };
       }
+      if (reembolsoDigital.length > 0) {
+        const [referenciaUsada] = await sequelize.query(`
+          SELECT id
+            FROM movimientos_caja
+           WHERE tipo = 'Anulacion'
+             AND metodo IN ('Yape', 'Plin')
+             AND referencia_pago IS NOT NULL
+             AND regexp_replace(upper(referencia_pago), '[[:space:]-]', '', 'g') = :referencia
+           LIMIT 1
+           FOR UPDATE
+        `, { replacements: { referencia: referenciaReembolso }, transaction: t, type: QueryTypes.SELECT });
+        if (referenciaUsada) {
+          throw { status: 409, mensaje: 'Ese número de operación ya está registrado en otra devolución.' };
+        }
+      }
       if (plan.efectivoNeto > 0) {
         const disponible = await efectivoDisponibleEnTurno(turno.id, t);
         if (Math.round(disponible * 100) < Math.round(plan.efectivoNeto * 100)) {
@@ -710,7 +725,7 @@ const anular = async (req, res) => {
             venta_id: venta.id,
           }, { transaction: t });
           await revertirConsumo({
-            tipo: 'Venta', referencia_id: detalle.id, reponerStock: false, bajaId: bajaCreada.id, cantidad: perdida,
+            tipo: 'Venta', referencia_id: detalle.id, reponerStock: false, bajaId: bajaCreada.id, cantidadPerdida: perdida,
           }, t);
         }
         if (perdida < detalle.cantidad) {
@@ -755,6 +770,9 @@ const anular = async (req, res) => {
   } catch (err) {
     if (err.status && err.mensaje) {
       return res.status(err.status).json({ mensaje: err.mensaje });
+    }
+    if (err.original?.code === '23505' && err.original?.constraint === 'movimientos_reembolso_referencia_unica') {
+      return res.status(409).json({ mensaje: 'Ese número de operación ya está registrado en otra devolución.' });
     }
     console.error('Error al anular venta:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });

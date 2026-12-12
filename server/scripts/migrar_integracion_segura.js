@@ -124,6 +124,18 @@ async function main() {
       throw new Error(`Hay ${colisiones.grupos} grupo(s) de referencias de pago duplicadas en movimientos/ventas; corrígelas antes de indexar.`);
     }
 
+    const [referenciasReembolsoDuplicadas] = await sequelize.query(`
+      SELECT count(*)::int AS grupos FROM (
+        SELECT regexp_replace(upper(referencia_pago), '[[:space:]-]', '', 'g') AS ref
+          FROM movimientos_caja
+         WHERE tipo = 'Anulacion' AND metodo IN ('Yape', 'Plin') AND referencia_pago IS NOT NULL
+         GROUP BY ref HAVING count(*) > 1
+      ) d
+    `, { transaction, type: QueryTypes.SELECT });
+    if (referenciasReembolsoDuplicadas.grupos > 0) {
+      throw new Error(`Hay ${referenciasReembolsoDuplicadas.grupos} número(s) de operación repetidos en devoluciones de ventas; corrígelos antes de indexar.`);
+    }
+
     const [duplicadosRecepcion] = await sequelize.query(`
       SELECT count(*)::int AS grupos FROM (
         SELECT usuario_id, clave_recepcion FROM entradas_mercaderia
@@ -166,6 +178,11 @@ async function main() {
       CREATE UNIQUE INDEX IF NOT EXISTS movimientos_referencia_operacion_unica
       ON movimientos_caja (regexp_replace(upper(referencia_pago), '[[:space:]-]', '', 'g'))
       WHERE tipo IN ('Venta', 'Ingreso') AND metodo IN ('Yape', 'Plin') AND referencia_pago IS NOT NULL
+    `, { transaction });
+    await sequelize.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS movimientos_reembolso_referencia_unica
+      ON movimientos_caja (regexp_replace(upper(referencia_pago), '[[:space:]-]', '', 'g'))
+      WHERE tipo = 'Anulacion' AND metodo IN ('Yape', 'Plin') AND referencia_pago IS NOT NULL
     `, { transaction });
   });
 

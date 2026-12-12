@@ -1,6 +1,7 @@
 const { Op } = require('sequelize');
 const { EntradaMercaderia, ConsumoLote, Producto } = require('../models');
 const { hoyPeru } = require('../utils/fechas');
+const { planificarReversionConsumos } = require('../utils/reversionConsumos');
 
 // Respaldo por si un lote llega sin código propio (el formulario de Entradas
 // ya genera uno solo, pero esto cubre cualquier otro camino que cree un lote
@@ -137,12 +138,9 @@ const consumirStockFIFO = async ({ producto_id, cantidad, tipo, referencia = {},
 };
 
 // ─── Revertir un consumo (anulación de venta o baja) ──────────────────────────
-// reponerStock=false: para cuando se anula una venta pero el producto NO
-// vuelve a stock vendible (ej. devolución por daño/vencimiento) — el stock
-// ya está correctamente descontado (no se toca), y el ConsumoLote se
-// reconvierte a una baja real (bajaId) en vez de destruirse, para que la
-// pérdida quede trazable en Bajas de Inventario igual que una baja manual.
-const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaId = null }, t) => {
+// Si parte de la devolución se pierde, solo esas unidades se convierten en
+// ConsumoLote de tipo Baja; las restantes vuelven al lote del que salieron.
+const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaId = null, cantidadPerdida = 0 }, t) => {
   const where = tipo === 'Venta'
     ? { tipo: 'Venta', detalle_venta_id: referencia_id }
     : { tipo: 'Baja', baja_id: referencia_id };
@@ -151,31 +149,35 @@ const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaI
   // ConsumoLote, la segunda espera a que la primera termine (commit) y los
   // haya destruido/reconvertido — al reconsultar ya no los encuentra en su
   // forma original, en vez de revertir el mismo consumo dos veces.
-  const consumos = await ConsumoLote.findAll({ where, transaction: t, lock: t.LOCK.UPDATE });
+  const consumos = await ConsumoLote.findAll({ where, order: [['id', 'ASC']], transaction: t, lock: t.LOCK.UPDATE });
   if (!consumos.length) return;
 
-  if (!reponerStock) {
-    for (const consumo of consumos) {
+  const plan = planificarReversionConsumos(consumos, reponerStock ? 0 : cantidadPerdida);
+  let totalDevuelto = 0;
+  let producto_id = null;
+
+  for (const fila of plan) {
+    const { consumo, cantidadPerdida: perdida, cantidadRepuesta: devuelta } = fila;
+
+    if (devuelta > 0) {
+      const lote = await EntradaMercaderia.findByPk(consumo.entrada_id, { transaction: t, lock: t.LOCK.UPDATE });
+      if (!lote) throw new Error(`No se encontró el lote ${consumo.entrada_id} para revertir una venta`);
+      lote.cantidad_restante += devuelta;
+      await lote.save({ transaction: t });
+      producto_id = lote.producto_id;
+      totalDevuelto += devuelta;
+    }
+
+    if (perdida > 0) {
+      if (!bajaId) throw new Error('La pérdida requiere una baja de inventario asociada');
+      consumo.cantidad = perdida;
       consumo.tipo = 'Baja';
       consumo.baja_id = bajaId;
       consumo.detalle_venta_id = null;
       await consumo.save({ transaction: t });
+    } else {
+      await consumo.destroy({ transaction: t });
     }
-    return;
-  }
-
-  let totalDevuelto = 0;
-  let producto_id = null;
-
-  for (const consumo of consumos) {
-    const lote = await EntradaMercaderia.findByPk(consumo.entrada_id, { transaction: t, lock: t.LOCK.UPDATE });
-    if (lote) {
-      lote.cantidad_restante += consumo.cantidad;
-      await lote.save({ transaction: t });
-      producto_id = lote.producto_id;
-    }
-    totalDevuelto += consumo.cantidad;
-    await consumo.destroy({ transaction: t });
   }
 
   if (producto_id) {
