@@ -132,7 +132,7 @@ function ModalCerrarForzado({ turno, onClose, onCerrado, onDesactualizado }) {
             </div>
             <div>
               <label className="mb-1 block text-sm font-medium text-gray-700">Observaciones (obligatorias si el conteo no coincide)</label>
-              <textarea rows={2} value={observaciones} onChange={(e) => setObservaciones(e.target.value)}
+              <textarea rows={2} maxLength={1000} value={observaciones} onChange={(e) => setObservaciones(e.target.value)}
                 className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
                 placeholder="Ej: faltaron 5 soles, billetes mojados, etc."
               />

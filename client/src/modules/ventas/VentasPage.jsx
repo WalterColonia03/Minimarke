@@ -963,7 +963,7 @@ export default function VentasPage() {
               )}
               {(!catalogoListo || turnoActivo === undefined) && (
                 <button type="button" className="mt-2 text-sm font-medium text-indigo-700 underline"
-                  onClick={() => { cargarProductos(); cargarTurno(); }}>Volver a verificar el catálogo y la caja</button>
+                  onClick={() => { cargarProductos(); cargarTurno(); }}>Actualizar productos y caja</button>
               )}
 
               <div className="mt-3 space-y-2 text-sm">
@@ -1173,7 +1173,7 @@ export default function VentasPage() {
                     </label>
                   )}
                   {yapeDividido && (
-                    <p className="text-gray-700">Los dos celulares escanean el mismo QR. En la cuenta del negocio, verifica que aparezcan dos operaciones distintas, aunque los montos sean iguales.</p>
+                    <p className="text-gray-700">Usa el mismo QR y verifica ambos depósitos en la cuenta del negocio.</p>
                   )}
                   <label className="block">
                     <span className="mb-1 block font-medium">
@@ -1244,7 +1244,7 @@ export default function VentasPage() {
                       <input type="checkbox" checked={confirmarExcedente} onChange={(e) => {
                         setConfirmarExcedente(e.target.checked);
                       }} />
-                      Registrar devolución en efectivo de S/ {excedente.toFixed(1)} por transferencia de más
+                      Entregar S/ {excedente.toFixed(2)} de excedente en efectivo
                     </label>
                   )}
                   {confirmarExcedente && excedente > 0 && (
@@ -1312,7 +1312,7 @@ export default function VentasPage() {
                       }
                       setError('Se generará otro identificador. Confirma en Historial que la solicitud anterior no creó una venta antes de volver a cobrar.');
                     }} className="mt-2 block font-semibold underline">
-                      Revisé el historial y quiero iniciar otro cobro
+                      Historial revisado. Iniciar otro cobro
                     </button>
                   )}
                 </div>

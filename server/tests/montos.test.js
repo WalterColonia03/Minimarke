@@ -11,6 +11,7 @@ const reversiones = [];
 const bajas = [];
 let referenciaReembolsoEnUso = false;
 const modelos = {
+  Usuario: { findByPk: async () => ({ activo: true, sesion_activa: true, session_version: 0, rol: 'Vendedor' }) },
   sequelize: {
     transaction: (fn) => fn({ LOCK: { UPDATE: 'UPDATE' } }),
     query: async () => referenciaReembolsoEnUso ? [{ id: 222, venta_id: 88 }] : [],
@@ -81,7 +82,7 @@ async function ejecutar(controlador, cuerpo) {
     status(codigo) { this.codigo = codigo; return this; },
     json(datos) { this.datos = datos; return this; },
   };
-  await controlador({ body, params: { id: 1 }, usuario: { id: 1 } }, res);
+  await controlador({ body, params: { id: 1 }, usuario: { id: 1, rol: "Vendedor", sessionVersion: 0 } }, res);
   return res;
 }
 
@@ -324,7 +325,7 @@ test('Boleta con DNI local exige nombre y rechaza documentos o clientes contradi
 
 test('El cobro exige operacion_id y un número de operación distinto por depósito digital', async () => {
   const sinOperacion = { metodo_pago: 'Efectivo', monto_recibido: 1, items };
-  const llamada = { body: sinOperacion, params: { id: 1 }, usuario: { id: 1 } };
+  const llamada = { body: sinOperacion, params: { id: 1 }, usuario: { id: 1, rol: "Vendedor", sessionVersion: 0 } };
   const res = { status(c) { this.codigo = c; return this; }, json(d) { this.datos = d; return this; } };
   await registrar(llamada, res);
   assert.equal(res.codigo, 400);
@@ -444,7 +445,7 @@ test('Anular una venta Yape devuelve por Yape (no por caja) y separa unidades pe
   assert.equal(res.codigo, 200, res.datos?.mensaje);
   assert.deepEqual(movimientos.slice(antes).map(({ tipo, metodo, monto }) => [tipo, metodo, monto]), [['Anulacion', 'Yape', '50.00']]);
   assert.equal(bajas.at(-1).cantidad, 2);
-  assert.deepEqual(reversiones.map(({ reponerStock = true, cantidadPerdida }) => [reponerStock, cantidadPerdida]), [[false, 2], [true, undefined]]);
+  assert.deepEqual(reversiones.map(({ reponerStock = true, cantidadPerdida }) => [reponerStock, cantidadPerdida]), [[false, 2]]);
 });
 
 test('Un vendedor no anula ventas de un turno ya cerrado', async (t) => {
@@ -452,6 +453,6 @@ test('Un vendedor no anula ventas de un turno ya cerrado', async (t) => {
     id: 10, usuario_id: 1, turno_id: 99, estado: 'Completada', monto_total: '5.00', detalles: [],
   }));
   const res = { status(c) { this.codigo = c; return this; }, json(d) { this.datos = d; return this; } };
-  await anular({ body: { motivo: 'x', detalles: [] }, params: { id: 10 }, usuario: { id: 1, rol: 'Vendedor' } }, res);
+  await anular({ body: { motivo: 'Cambio de producto', detalles: [] }, params: { id: 10 }, usuario: { id: 1, rol: 'Vendedor' } }, res);
   assert.equal(res.codigo, 403);
 });

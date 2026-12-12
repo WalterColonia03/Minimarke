@@ -1,3 +1,4 @@
+const verificarOperador = require('../services/operadorCaja');
 const { fichaVenta } = require('../utils/fichaVenta');
 const { leerMonto, REGLA_MONTO, esEnteroNoNegativo, MONTO_MAXIMO, esUuid } = require('../utils/numeros');
 const crypto = require('node:crypto');
@@ -307,6 +308,7 @@ const registrar = async (req, res) => {
     }
 
     const venta = await sequelize.transaction(async (t) => {
+      await verificarOperador(req.usuario, t);
       // Re-verifica el turno con bloqueo de fila dentro de la transacción:
       // cubre la ventana entre la validación previa (arriba) y este punto,
       // por si el mismo vendedor cerró su turno desde otra pestaña/petición
@@ -651,12 +653,60 @@ const obtener = async (req, res) => {
   }
 };
 
+async function calcularReembolso(venta) {
+  const movimientosVenta = await MovimientoCaja.findAll({
+    where: { venta_id: venta.id, tipo: { [Op.in]: ['Venta', 'DevolucionTransferencia'] } },
+  });
+  if (!movimientosVenta.some((m) => m.tipo === 'Venta')) {
+    throw { status: 400, mensaje: 'La venta no tiene movimientos de caja asociados' };
+  }
+  const plan = planReembolso(movimientosVenta);
+  const reembolsoDigital = ['Yape', 'Plin'].filter((metodo) => plan.devoluciones[metodo] > 0);
+  const neto = plan.efectivoNeto + plan.devoluciones.Yape + plan.devoluciones.Plin;
+  if (reembolsoDigital.length > 1 ||
+      (venta.metodo_pago && (reembolsoDigital[0] || 'Efectivo') !== venta.metodo_pago) || Math.round(neto * 100) !== Math.round(Number(venta.monto_total) * 100)) {
+    throw { status: 409, mensaje: 'Los pagos y el total de la venta no coinciden. Revisa los movimientos de caja.' };
+  }
+  return { plan, reembolsoDigital };
+}
+
+async function turnoReembolso(actor, venta, opciones = {}) {
+  let turno = await Turno.findOne({ where: { usuario_id: actor.id, estado: 'Abierto' }, ...opciones });
+  if (actor.rol === 'Vendedor' && turno?.id !== venta.turno_id) {
+    throw { status: 403, mensaje: 'El turno de esta venta ya cerró. Solicita el reembolso al administrador o gerente.' };
+  }
+  if (!turno && actor.rol !== 'Vendedor' && venta.turno_id) {
+    turno = await Turno.findOne({ where: { id: venta.turno_id, estado: 'Abierto' }, ...opciones });
+  }
+  if (!turno) throw { status: 409, mensaje: 'Se necesita una caja abierta para registrar el reembolso.' };
+  return turno;
+}
+
+async function previsualizarReembolso(req, res) {
+  try {
+    const venta = await Venta.findByPk(req.params.id);
+    if (!venta) return res.status(404).json({ mensaje: 'Venta no encontrada.' });
+    if (req.usuario.rol === 'Vendedor' && venta.usuario_id !== req.usuario.id) {
+      return res.status(403).json({ mensaje: 'Solo puedes devolver tus propias ventas.' });
+    }
+    if (venta.estado !== 'Completada') return res.status(409).json({ mensaje: 'Esta venta ya no está vigente.' });
+    const turno = await turnoReembolso(req.usuario, venta);
+    const { plan } = await calcularReembolso(venta);
+    if (plan.efectivoNeto > 0 && plan.efectivoNeto > await efectivoDisponibleEnTurno(turno.id)) {
+      return res.status(409).json({ mensaje: 'Falta efectivo en caja. Consulta al encargado antes de entregar dinero.' });
+    }
+    return res.json({ turno_id: turno.id, ...plan });
+  } catch (err) {
+    return res.status(err.status || 500).json({ mensaje: err.mensaje || 'No se pudo comprobar el reembolso.' });
+  }
+}
+
 const anular = async (req, res) => {
   try {
-    const { motivo, detalles: decisiones, referencia_reembolso } = req.body;
+    const { motivo, detalles: decisiones, referencia_reembolso } = req.body ?? {};
 
-    if (typeof motivo !== 'string' || !motivo.trim() || motivo.trim().length > 255) {
-      return res.status(400).json({ mensaje: 'El motivo de anulación es obligatorio' });
+    if (typeof motivo !== 'string' || !/(?:\p{L}.*){3}/su.test(motivo.slice(0, 256)) || motivo.length > 255) {
+      return res.status(400).json({ mensaje: 'Describe el motivo con al menos tres letras y hasta 255 caracteres.' });
     }
 
     const venta = await Venta.findByPk(req.params.id, {
@@ -685,7 +735,8 @@ const anular = async (req, res) => {
     // Por cada línea se indica cuántas unidades se pierden (dañadas/vencidas)
     // y cuántas vuelven a stock vendible; las perdidas generan una baja real
     // para que aparezcan en el reporte de mermas.
-    if (!Array.isArray(decisiones)) {
+    if (!venta.detalles.length || !Array.isArray(decisiones) || decisiones.length !== venta.detalles.length ||
+        decisiones.some(d => !Number.isSafeInteger(d?.id) || !Number.isSafeInteger(d.cantidad_perdida))) {
       return res.status(400).json({ mensaje: 'Debes indicar qué cantidad de cada producto vuelve a stock' });
     }
     const decisionPorDetalle = new Map(decisiones.map((d) => [Number(d?.id), d]));
@@ -694,40 +745,36 @@ const anular = async (req, res) => {
       if (!decision) {
         return res.status(400).json({ mensaje: `Falta indicar qué pasa con el producto de la línea #${detalle.id}` });
       }
-      const perdida = Number(decision.cantidad_perdida ?? 0);
+      const perdida = decision.cantidad_perdida;
       if (!Number.isInteger(perdida) || perdida < 0 || perdida > detalle.cantidad) {
         return res.status(400).json({ mensaje: `La cantidad perdida de la línea #${detalle.id} debe ser un entero entre 0 y ${detalle.cantidad}` });
+      }
+      const nota = decision.motivo_perdida_detalle;
+      if ((nota != null && (typeof nota !== 'string' || nota.length > 255)) ||
+          (perdida === 0 && (decision.motivo_perdida || nota)) ||
+          (decision.motivo_perdida === 'Otro' && !/\p{L}/u.test(nota ?? ''))) {
+        return res.status(400).json({ mensaje: 'Revisa el detalle de la baja. Para otro motivo, indica la causa.' });
       }
       if (perdida > 0 && !MOTIVOS_PERDIDA_DEVOLUCION.includes(decision.motivo_perdida)) {
         return res.status(400).json({ mensaje: 'El motivo de la pérdida no es válido para un producto que no vuelve a stock' });
       }
     }
 
-    const movimientosVenta = await MovimientoCaja.findAll({
-      where: { venta_id: venta.id, tipo: { [Op.in]: ['Venta', 'DevolucionTransferencia'] } },
-    });
-    if (!movimientosVenta.some((m) => m.tipo === 'Venta')) {
-      return res.status(400).json({ mensaje: 'La venta no tiene movimientos de caja asociados' });
+    const { plan, reembolsoDigital } = await calcularReembolso(venta);
+    if (!reembolsoDigital.length && referencia_reembolso != null) {
+      return res.status(400).json({ mensaje: 'El reembolso en efectivo no lleva número de operación.' });
     }
-    const plan = planReembolso(movimientosVenta);
-    const reembolsoDigital = ['Yape', 'Plin'].filter((metodo) => plan.devoluciones[metodo] > 0);
     const referenciaReembolso = leerReferencia(referencia_reembolso);
     if (reembolsoDigital.length > 0 && !REFERENCIA_PAGO.test(referenciaReembolso)) {
       return res.status(400).json({ mensaje: `Ingresa el número de operación de la devolución por ${reembolsoDigital.join(' / ')} (6 a 30 letras o dígitos).` });
     }
 
     await sequelize.transaction(async (t) => {
+      await verificarOperador(req.usuario, t);
       const opciones = { transaction: t, lock: t.LOCK.UPDATE };
-      let turno = await Turno.findOne({
-        where: { usuario_id: req.usuario.id, estado: 'Abierto' }, ...opciones,
-      });
-      if (!turno && req.usuario.rol !== 'Vendedor') {
-        turno = await Turno.findOne({
-          where: { id: movimientosVenta[0].turno_id, estado: 'Abierto' }, ...opciones,
-        });
-      }
-      if (!turno) {
-        throw { status: 400, mensaje: 'Se necesita un turno de caja abierto para entregar el reembolso.' };
+      const turno = await turnoReembolso(req.usuario, venta, opciones);
+      if (req.body.turno_id !== undefined && req.body.turno_id !== turno.id) {
+        throw { status: 409, mensaje: 'La caja cambió. Vuelve a consultar la venta antes de reembolsar.' };
       }
 
       const ventaLock = await Venta.findByPk(venta.id, opciones);
@@ -768,13 +815,14 @@ const anular = async (req, res) => {
 
       for (const detalle of detallesOrdenados) {
         const decision = decisionPorDetalle.get(detalle.id);
-        const perdida = Number(decision.cantidad_perdida ?? 0);
+        const perdida = decision.cantidad_perdida;
         const producto = porId.get(detalle.producto_id);
         if (perdida < detalle.cantidad && !producto?.activo) {
           throw { status: 409, mensaje: `El producto "${producto?.nombre ?? detalle.producto_id}" está inactivo. Reactívalo antes de devolver unidades al inventario.` };
         }
+        let bajaCreada;
         if (perdida > 0) {
-          const bajaCreada = await BajaInventario.create({
+          bajaCreada = await BajaInventario.create({
             producto_id: detalle.producto_id,
             cantidad: perdida,
             motivo: decision.motivo_perdida,
@@ -782,13 +830,11 @@ const anular = async (req, res) => {
             usuario_id: req.usuario.id,
             venta_id: venta.id,
           }, { transaction: t });
-          await revertirConsumo({
-            tipo: 'Venta', referencia_id: detalle.id, reponerStock: false, bajaId: bajaCreada.id, cantidadPerdida: perdida, productoVenta: producto,
-          }, t);
         }
-        if (perdida < detalle.cantidad) {
-          await revertirConsumo({ tipo: 'Venta', referencia_id: detalle.id, productoVenta: producto }, t);
-        }
+        await revertirConsumo({
+          tipo: 'Venta', referencia_id: detalle.id, reponerStock: perdida === 0,
+          bajaId: bajaCreada?.id, cantidadPerdida: perdida, cantidadVendida: detalle.cantidad, productoVenta: producto,
+        }, t);
       }
 
       ventaLock.estado = 'Anulada';
@@ -837,4 +883,4 @@ const anular = async (req, res) => {
   }
 };
 
-module.exports = { registrar, listar, obtener, anular };
+module.exports = { registrar, listar, obtener, anular, previsualizarReembolso };

@@ -140,7 +140,7 @@ const consumirStockFIFO = async ({ producto_id, cantidad, tipo, referencia = {},
 // ─── Revertir un consumo (anulación de venta o baja) ──────────────────────────
 // Si parte de la devolución se pierde, solo esas unidades se convierten en
 // ConsumoLote de tipo Baja; las restantes vuelven al lote del que salieron.
-const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaId = null, cantidadPerdida = 0, productoVenta }, t) => {
+const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaId = null, cantidadPerdida = 0, cantidadVendida, productoVenta }, t) => {
   const where = tipo === 'Venta'
     ? { tipo: 'Venta', detalle_venta_id: referencia_id }
     : { tipo: 'Baja', baja_id: referencia_id };
@@ -150,6 +150,10 @@ const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaI
   // haya destruido/reconvertido — al reconsultar ya no los encuentra en su
   // forma original, en vez de revertir el mismo consumo dos veces.
   const consumos = await ConsumoLote.findAll({ where, order: [['id', 'ASC']], transaction: t, lock: t.LOCK.UPDATE });
+  if (tipo === 'Venta' && cantidadVendida != null &&
+      consumos.reduce((suma, c) => suma + c.cantidad, 0) !== cantidadVendida) {
+    throw { status: 409, mensaje: 'Los lotes no coinciden con la cantidad vendida. Revisa la venta con almacén.' };
+  }
   if (!consumos.length) return;
 
   const plan = planificarReversionConsumos(consumos, reponerStock ? 0 : cantidadPerdida);
@@ -166,6 +170,12 @@ const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaI
       // Nunca inventar una fecha ni devolver como vigente un lote sin fecha obligatoria.
       if (productoVenta && productoVenta.maneja_vencimiento !== Boolean(lote.fecha_vencimiento)) {
         throw { status: 409, mensaje: `El control de vencimiento de "${productoVenta.nombre}" no coincide con el lote original. Revisa la ficha antes de reponerlo.` };
+      }
+      if (productoVenta && (lote.producto_id !== productoVenta.id || lote.cantidad_restante + devuelta > lote.cantidad)) {
+        throw { status: 409, mensaje: 'El lote original no coincide con la devolución. Consulta a almacén.' };
+      }
+      if (productoVenta && lote.fecha_vencimiento && lote.fecha_vencimiento <= hoyPeru()) {
+        throw { status: 409, mensaje: 'El lote ya venció. Registra las unidades vencidas como baja.' };
       }
       lote.cantidad_restante += devuelta;
       await lote.save({ transaction: t });

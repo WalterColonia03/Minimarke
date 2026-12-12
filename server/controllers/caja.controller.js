@@ -1,3 +1,4 @@
+const verificarOperador = require('../services/operadorCaja');
 const crypto = require('node:crypto');
 const { leerMonto, REGLA_MONTO, esUuid } = require('../utils/numeros');
 const { Op } = require('sequelize');
@@ -58,6 +59,7 @@ const abrir = async (req, res) => {
     let turno;
     try {
       turno = await sequelize.transaction(async (t) => {
+        await verificarOperador(req.usuario, t);
         const nuevoTurno = await Turno.create({
           usuario_id:     req.usuario.id,
           monto_apertura: montoAperturaNum,
@@ -86,6 +88,7 @@ const abrir = async (req, res) => {
     const turnoCompleto = await Turno.findByPk(turno.id, { include: INCLUDE_TURNO });
     return res.status(201).json(presentarTurno(turnoCompleto));
   } catch (err) {
+    if (err.status && err.mensaje) return res.status(err.status).json({ mensaje: err.mensaje });
     console.error('Error al abrir turno:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
   }
@@ -120,6 +123,9 @@ async function prepararCierre(turno, datos, transaction) {
 // movimientos — no guarda ni valida nada más allá de eso, lo comparten
 // `cerrar` (el propio cajero) y `cerrarForzado` (Administrador/Gerente).
 const aplicarCierre = (turno, { monto_contado_efectivo, monto_contado_yape, monto_contado_plin, observaciones }) => {
+  if (observaciones != null && (typeof observaciones !== 'string' || observaciones.length > 1000)) {
+    return 'Las observaciones admiten hasta 1000 caracteres.';
+  }
   const efectivoNum = leerMonto(monto_contado_efectivo);
   const yapeNum = leerMonto(monto_contado_yape);
   const plinNum = leerMonto(monto_contado_plin ?? 0);
@@ -141,7 +147,6 @@ const aplicarCierre = (turno, { monto_contado_efectivo, monto_contado_yape, mont
   turno.monto_esperado_plin = monto_esperado_plin;
   turno.monto_contado_plin = plinNum;
   turno.diferencia_plin = Number((plinNum - monto_esperado_plin).toFixed(2));
-  if (observaciones != null && typeof observaciones !== 'string') return 'Revisa las observaciones del cierre.';
   turno.observaciones           = observaciones?.trim() || null;
 
   const hayDiferencia = [turno.diferencia_efectivo, turno.diferencia_yape, turno.diferencia_plin].some((d) => d !== 0);
@@ -162,6 +167,7 @@ const cerrar = async (req, res) => {
     }
 
     const turnoCompleto = await sequelize.transaction(async (t) => {
+      await verificarOperador(req.usuario, t);
       const turno = await Turno.findOne({
         where: { usuario_id: req.usuario.id, estado: 'Abierto' },
         transaction: t, lock: t.LOCK.UPDATE,
@@ -204,6 +210,7 @@ const cerrarForzado = async (req, res) => {
     // el segundo, tras esperar el lock, encuentra el turno ya cerrado y
     // sale con el mismo error que un intento normal fuera de tiempo.
     const turnoCompleto = await sequelize.transaction(async (t) => {
+      await verificarOperador(req.usuario, t);
       const turno = await Turno.findByPk(req.params.id, {
         transaction: t,
         lock: t.LOCK.UPDATE,
@@ -298,6 +305,7 @@ const registrarMovimiento = async (req, res) => {
     if (procesada) return res.status(201).json(presentarMovimiento(procesada));
 
     const movimiento = await sequelize.transaction(async (t) => {
+      await verificarOperador(req.usuario, t);
       const turno = await Turno.findOne({
         where: { usuario_id: req.usuario.id, estado: 'Abierto' },
         transaction: t, lock: t.LOCK.UPDATE,
@@ -405,6 +413,7 @@ const obtenerTurno = async (req, res) => {
 const aprobar = async (req, res) => {
   try {
     const turnoCompleto = await sequelize.transaction(async (transaction) => {
+      await verificarOperador(req.usuario, transaction);
       const turno = await Turno.findByPk(req.params.id, { transaction, lock: transaction.LOCK.UPDATE });
       if (!turno) throw { status: 404, mensaje: 'Turno no encontrado' };
       if (turno.estado !== 'Cerrado') throw { status: 400, mensaje: 'Solo se pueden aprobar turnos cerrados' };

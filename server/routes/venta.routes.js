@@ -25,6 +25,12 @@ router.get(
   ventaController.obtener
 );
 
+router.get(
+  '/:id/reembolso',
+  verificarRol('Administrador', 'Gerente', 'Vendedor'),
+  ventaController.previsualizarReembolso
+);
+
 router.patch(
   '/:id/anular',
   verificarRol('Administrador', 'Gerente', 'Vendedor'),
