@@ -162,6 +162,40 @@ test('regresiones de inventario, reportes y sesiones en PostgreSQL', {
     ]);
   });
 
+  await t.test('el margen queda incompleto si faltan costos sin ocultar las ventas', async () => {
+    const item = await producto('Reporte con costo faltante');
+    const venta = await Venta.create({ usuario_id: admin.id, metodo_pago: 'Efectivo', monto_total: 30 });
+    const detalle = await DetalleVenta.create({
+      venta_id: venta.id, producto_id: item.id, cantidad: 3, precio_unitario: 10, subtotal: 30,
+    });
+    const [entradaConCosto, entradaSinCosto] = await Promise.all([
+      EntradaMercaderia.create({
+        producto_id: item.id, cantidad: 1, cantidad_restante: 0,
+        costo_unitario: 4, usuario_id: admin.id,
+      }),
+      EntradaMercaderia.create({
+        producto_id: item.id, cantidad: 2, cantidad_restante: 0,
+        costo_unitario: null, usuario_id: admin.id,
+      }),
+    ]);
+    await ConsumoLote.bulkCreate([
+      { entrada_id: entradaConCosto.id, cantidad: 1, tipo: 'Venta', detalle_venta_id: detalle.id },
+      { entrada_id: entradaSinCosto.id, cantidad: 2, tipo: 'Venta', detalle_venta_id: detalle.id },
+    ]);
+
+    const margen = await api('GET', '/reportes/margen/productos');
+    assert.equal(margen.status, 200);
+    const fila = margen.data.find((row) => row.producto_id === item.id);
+    assert.deepEqual([
+      fila.total_vendido,
+      fila.ingreso_total,
+      fila.costo_total,
+      fila.unidades_sin_costo,
+      fila.margen,
+      fila.margen_pct,
+    ], [3, 30, 4, 2, null, null]);
+  });
+
   await t.test('el reporte de Lima excluye la medianoche del día siguiente', async () => {
     const moverVenta = async (createdAt) => {
       const venta = await Venta.create({ usuario_id: admin.id, metodo_pago: 'Efectivo', monto_total: 7 });
