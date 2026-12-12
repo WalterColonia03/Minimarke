@@ -404,7 +404,7 @@ test('La devolución de transferencia registra referencia, es idempotente y rech
 test('Anular una venta Yape devuelve por Yape (no por caja) y separa unidades perdidas de las repuestas', async (t) => {
   const venta = {
     id: 9, usuario_id: 1, turno_id: 1, estado: 'Completada', monto_total: '50.00',
-    detalles: [{ id: 31, producto_id: 1, cantidad: 5, producto: { id: 1, nombre: 'Producto' } }],
+    detalles: [{ id: 31, producto_id: 1, cantidad: 5, precio_unitario: '10.00', producto: { id: 1, nombre: 'Producto' } }],
     usuario: { id: 1, nombre: 'Cajero' },
     save: async () => {},
   };

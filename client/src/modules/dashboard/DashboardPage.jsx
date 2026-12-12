@@ -131,7 +131,7 @@ function TablaVentas({ ventas, notaSuperior }) {
                   {v.cliente?.nombre || v.usuario?.nombre || '—'}
                 </td>
                 <td className="px-3 py-2 text-gray-500">{v.metodo_pago}</td>
-                <td className="px-3 py-2 font-medium text-gray-800">{formatMoneda(v.monto_total)}</td>
+                <td className="px-3 py-2 font-medium text-gray-800">{formatMoneda(v.monto_neto ?? v.monto_total)}</td>
                 <td className="px-3 py-2">
                   <span
                     className={`inline-block rounded-full px-2 py-0.5 text-xs font-medium ${
@@ -795,7 +795,7 @@ export default function DashboardPage() {
           )}
           {modalActivo === 'ticket' && (
             <TablaVentas
-              ventas={ventasDelMes ? [...ventasDelMes].sort((a, b) => b.monto_total - a.monto_total) : null}
+              ventas={ventasDelMes ? [...ventasDelMes].sort((a, b) => (b.monto_neto ?? b.monto_total) - (a.monto_neto ?? a.monto_total)) : null}
               notaSuperior={
                 <p className="mb-3 text-sm text-gray-500">
                   Promedio: <strong className="text-gray-700">{formatMoneda(kpis?.promedio_venta ?? 0)}</strong> sobre {kpis?.total_ventas ?? 0} venta(s) — ordenadas de mayor a menor monto.

@@ -140,7 +140,7 @@ const consumirStockFIFO = async ({ producto_id, cantidad, tipo, referencia = {},
 // ─── Revertir un consumo (anulación de venta o baja) ──────────────────────────
 // Si parte de la devolución se pierde, solo esas unidades se convierten en
 // ConsumoLote de tipo Baja; las restantes vuelven al lote del que salieron.
-const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaId = null, cantidadPerdida = 0, cantidadVendida, productoVenta }, t) => {
+const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaId = null, cantidadPerdida = 0, cantidadVendida, cantidadDevuelta, productoVenta }, t) => {
   const where = tipo === 'Venta'
     ? { tipo: 'Venta', detalle_venta_id: referencia_id }
     : { tipo: 'Baja', baja_id: referencia_id };
@@ -156,13 +156,14 @@ const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaI
   }
   if (!consumos.length) return;
 
-  const plan = planificarReversionConsumos(consumos, reponerStock ? 0 : cantidadPerdida);
+  const plan = planificarReversionConsumos(consumos, reponerStock ? 0 : cantidadPerdida, cantidadDevuelta);
   let totalDevuelto = 0;
   let producto_id = null;
 
   for (const fila of plan) {
     const { consumo, cantidadPerdida: perdida, cantidadRepuesta: devuelta } = fila;
 
+    if (!perdida && !devuelta) continue;
     if (devuelta > 0) {
       const lote = await EntradaMercaderia.findByPk(consumo.entrada_id, { transaction: t, lock: t.LOCK.UPDATE });
       if (!lote) throw new Error(`No se encontró el lote ${consumo.entrada_id} para revertir una venta`);
@@ -183,7 +184,16 @@ const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaI
       totalDevuelto += devuelta;
     }
 
-    if (perdida > 0) {
+    // Mantener el vínculo con la venta para las unidades que conserva el cliente.
+    if (fila.cantidadConservada > 0) {
+      consumo.cantidad = fila.cantidadConservada;
+      await consumo.save({ transaction: t });
+      if (perdida) {
+        await ConsumoLote.create({
+          entrada_id: consumo.entrada_id, tipo: 'Baja', baja_id: bajaId, cantidad: perdida,
+        }, { transaction: t });
+      }
+    } else if (perdida > 0) {
       if (!bajaId) throw new Error('La pérdida requiere una baja de inventario asociada');
       consumo.cantidad = perdida;
       consumo.tipo = 'Baja';

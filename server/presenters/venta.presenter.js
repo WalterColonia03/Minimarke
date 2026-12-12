@@ -18,7 +18,11 @@ const presentarVenta = (venta) => ({
     id:     venta.usuario.id,
     nombre: venta.emision?.vendedor_nombre ?? venta.usuario.nombre,
   },
-  emision: venta.emision ? {
+  devueltas: venta.emision?.devolucion?.unidades ?? {},
+  reembolsos: venta.emision?.devolucion?.operaciones ?? [],
+  monto_neto: venta.estado === 'Anulada' ? 0 :
+    (Math.round(Number(venta.monto_total) * 100) - (venta.emision?.devolucion?.total ?? 0)) / 100,
+  emision: venta.emision?.empresa ? {
     empresa: venta.emision.empresa,
     igv_porcentaje: venta.emision.igv_porcentaje,
     base_centimos: venta.emision.base_centimos,

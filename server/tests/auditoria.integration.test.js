@@ -258,9 +258,28 @@ test('regresiones de inventario, reportes y sesiones en PostgreSQL', {
     assert.equal((await reporte('ventas/resumen')).monto_total, resumen.monto_total + 40);
     assert.equal((await item.reload()).stock, 0);
 
-    const anulacion = await request('PATCH', '/ventas/' + devuelta.id + '/anular', {
-      motivo: 'Devolución con una unidad vencida',
-      detalles: [{ id: devuelta.detalles[0].id, cantidad_perdida: 1, motivo_perdida: 'Vencido' }],
+    const ruta = '/ventas/' + devuelta.id + '/anular';
+    const parcial = {
+      version: 0, turno_id: apertura.data.id, motivo: 'Una unidad vencida',
+      detalles: [{ id: devuelta.detalles[0].id, cantidad_devuelta: 1, cantidad_perdida: 1, motivo_perdida: 'Vencido' }],
+    };
+    const resultado = await request('PATCH', ruta, parcial, sesion.data.token);
+    assert.equal(resultado.status, 200, resultado.data.mensaje);
+    assert.equal(resultado.data.estado, 'Completada');
+    assert.equal(resultado.data.monto_neto, 30);
+    assert.equal(resultado.data.devueltas[devuelta.detalles[0].id], 1);
+    assert.equal((await request('PATCH', ruta, parcial, sesion.data.token)).status, 409);
+    assert.equal((await item.reload()).stock, 0);
+    assert.equal((await reporte('ventas/resumen')).monto_total, resumen.monto_total + 30);
+    assert.equal((await reporte('ventas/por-metodo-pago')).find(m => m.metodo_pago === 'Efectivo').monto_total,
+      pagos.find(m => m.metodo_pago === 'Efectivo').monto_total + 30);
+    const parcialTop = (await reporte('ventas/productos-top')).find(row => row.producto_id === item.id);
+    assert.deepEqual([parcialTop.total_vendido, parcialTop.ingreso_total], [5, 50]);
+    const parcialMargen = (await reporte('margen/productos')).find(row => row.producto_id === item.id);
+    assert.deepEqual([parcialMargen.ingreso_total, parcialMargen.costo_total, parcialMargen.margen], [50, 20, 30]);
+    const anulacion = await request('PATCH', ruta, {
+      version: 1, turno_id: apertura.data.id, motivo: 'Devolución del saldo',
+      detalles: [{ id: devuelta.detalles[0].id, cantidad_devuelta: 3, cantidad_perdida: 0 }],
     }, sesion.data.token);
     assert.equal(anulacion.status, 200, anulacion.data.mensaje);
     assert.deepEqual(await reporte('ventas/resumen'), resumen);
