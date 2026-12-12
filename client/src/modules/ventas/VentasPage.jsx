@@ -1098,7 +1098,7 @@ export default function VentasPage() {
                   <option value="Factura">Factura</option>
                 </select>
                 <p className="mt-1 text-xs text-slate-600">
-                  PDF simulado sin valor tributario. El DNI y el RUC se validan con el servicio configurado; el comprobante no se envía a SUNAT.
+                  PDF simulado sin valor tributario.
                 </p>
               </div>
 
