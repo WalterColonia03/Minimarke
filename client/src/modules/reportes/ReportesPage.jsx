@@ -252,7 +252,7 @@ export default function ReportesPage() {
         y += 4;
         autoTable(doc, {
           startY: y,
-          head: [['Producto', 'Marca', 'Categoría', 'Vendido', 'Ingreso', 'Costo', 'Margen', 'Margen %']],
+          head: [['Producto', 'Marca', 'Categoría', 'Vendido', 'Ingreso', 'Costo conocido', 'Sin costo', 'Margen', 'Margen %']],
           body: d.margenProductos.map((p) => [
             p.nombre || '',
             p.marca || '',
@@ -260,7 +260,8 @@ export default function ReportesPage() {
             String(p.total_vendido ?? 0),
             `S/ ${Number(p.ingreso_total ?? 0).toFixed(2)}`,
             `S/ ${Number(p.costo_total ?? 0).toFixed(2)}`,
-            `S/ ${Number(p.margen ?? 0).toFixed(2)}`,
+            String(p.unidades_sin_costo ?? 0),
+            p.margen != null ? `S/ ${Number(p.margen).toFixed(2)}` : 'Incompleto',
             p.margen_pct != null ? `${Number(p.margen_pct).toFixed(1)}%` : '—',
           ]),
           theme: 'striped',
@@ -503,7 +504,7 @@ export default function ReportesPage() {
         <div className="mb-4 flex items-center justify-between">
           <div>
             <h2 className="font-semibold text-gray-700">Margen por Producto</h2>
-            <p className="mt-0.5 text-xs text-gray-400">Solo productos con costo registrado en sus lotes de compra</p>
+            <p className="mt-0.5 text-xs text-gray-400">El margen solo se calcula cuando todas las unidades tienen costo registrado</p>
           </div>
           <div className="flex items-center gap-1 text-sm text-gray-400">
             <FileText className="h-4 w-4" />
@@ -520,14 +521,18 @@ export default function ReportesPage() {
                   <th className="px-4 py-3 font-medium">Categoría</th>
                   <th className="px-4 py-3 font-medium text-right">Vendido</th>
                   <th className="px-4 py-3 font-medium text-right">Ingreso</th>
-                  <th className="px-4 py-3 font-medium text-right">Costo</th>
+                  <th className="px-4 py-3 font-medium text-right">Costo conocido</th>
+                  <th className="px-4 py-3 font-medium text-right">Sin costo</th>
                   <th className="px-4 py-3 font-medium text-right">Margen S/.</th>
                   <th className="px-4 py-3 font-medium text-right">Margen %</th>
                 </tr>
               </thead>
               <tbody>
                 {margenProductos.map((p, i) => {
-                  const positivo = (p.margen ?? 0) > 0;
+                  const positivo = p.margen != null && p.margen > 0;
+                  const colorMargen = p.margen == null
+                    ? 'text-amber-600'
+                    : (positivo ? 'text-emerald-600' : 'text-red-600');
                   return (
                     <tr key={p.producto_id} className={i % 2 === 0 ? 'bg-white' : 'bg-gray-50'}>
                       <td className="px-4 py-3 font-medium text-gray-800">{p.nombre}</td>
@@ -536,8 +541,9 @@ export default function ReportesPage() {
                       <td className="px-4 py-3 text-right text-gray-600">{p.total_vendido}</td>
                       <td className="px-4 py-3 text-right text-gray-800">S/ {Number(p.ingreso_total).toFixed(2)}</td>
                       <td className="px-4 py-3 text-right text-gray-500">S/ {Number(p.costo_total).toFixed(2)}</td>
-                      <td className={`px-4 py-3 text-right font-semibold ${positivo ? 'text-emerald-600' : 'text-red-600'}`}>
-                        S/ {Number(p.margen).toFixed(2)}
+                      <td className="px-4 py-3 text-right text-gray-600">{p.unidades_sin_costo ?? 0}</td>
+                      <td className={`px-4 py-3 text-right font-semibold ${colorMargen}`}>
+                        {p.margen != null ? `S/ ${Number(p.margen).toFixed(2)}` : 'Incompleto'}
                       </td>
                       <td className="px-4 py-3 text-right">
                         {p.margen_pct != null ? (
@@ -554,8 +560,7 @@ export default function ReportesPage() {
           </div>
         ) : (
           <div className="flex h-32 flex-col items-center justify-center gap-2 text-sm text-gray-400">
-            <span>Sin datos de costo en el período.</span>
-            <span className="text-xs">Registra el costo unitario al ingresar mercadería para ver el margen.</span>
+            <span>Sin ventas completadas en el período.</span>
           </div>
         )}
       </div>

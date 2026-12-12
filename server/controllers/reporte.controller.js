@@ -272,10 +272,12 @@ const margenProductos = async (req, res) => {
         -- primero evita repetir su cantidad y subtotal por cada lote FIFO.
         SELECT
           cl.detalle_venta_id,
-          SUM(cl.cantidad * em.costo_unitario) AS costo_total
+          SUM(cl.cantidad * em.costo_unitario)
+            FILTER (WHERE em.costo_unitario IS NOT NULL) AS costo_total,
+          SUM(cl.cantidad)
+            FILTER (WHERE em.costo_unitario IS NOT NULL) AS unidades_con_costo
         FROM consumos_lote cl
-        JOIN entradas_mercaderia em ON em.id = cl.entrada_id
-          AND em.costo_unitario IS NOT NULL
+        LEFT JOIN entradas_mercaderia em ON em.id = cl.entrada_id
         WHERE cl.tipo = 'Venta'
         GROUP BY cl.detalle_venta_id
       )
@@ -286,7 +288,11 @@ const margenProductos = async (req, res) => {
         cat.nombre AS categoria,
         CAST(SUM(dv.cantidad) AS INTEGER) AS total_vendido,
         SUM(dv.subtotal) AS ingreso_total,
-        SUM(COALESCE(cpd.costo_total, 0)) AS costo_total
+        SUM(COALESCE(cpd.costo_total, 0)) AS costo_total,
+        CAST(SUM(GREATEST(
+          dv.cantidad - COALESCE(cpd.unidades_con_costo, 0),
+          0
+        )) AS INTEGER) AS unidades_sin_costo
       FROM detalle_ventas dv
       JOIN ventas v ON v.id = dv.venta_id
         AND v.estado = 'Completada'
