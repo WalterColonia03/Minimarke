@@ -620,4 +620,66 @@ test('Ventas y turnos simultáneos con PostgreSQL', { skip: !urlPruebas }, async
     assert.deepEqual(['efectivo', 'yape', 'plin'].map(m => cierre.datos['diferencia_' + m]), [0, 0, 0]);
   });
 
+
+  await t.test('dos usuarios reciben, dos cajas compiten y se devuelve solo el segundo lote', async () => {
+    const [admin, gerente, superadmin, uno, dos] = await Promise.all([
+      crearUsuario('Administrador', 'Administración lotes'), crearUsuario('Gerente', 'Gerencia lotes'),
+      crearUsuario('SuperAdmin', 'Dirección lotes'), vendedor(75), vendedor(76),
+    ]);
+    const p = await Producto.create({ nombre: 'Lotes simultáneos', marca: 'QA', precio: 10, maneja_vencimiento: false });
+    const proveedor = await Proveedor.create({ nombre: 'Proveedor lotes', ruc: '20100000009' });
+    const s = await almacen.llamar('POST', '/inventario/solicitudes', { producto_id: p.id, cantidad: 4, proveedor_id: proveedor.id });
+    const ruta = '/inventario/solicitudes/' + s.datos.id;
+    assert.equal((await gerente.llamar('PATCH', ruta + '/aprobar', { fecha_estimada: require('../utils/fechas').hoyPeru() })).estado, 200);
+    const recibir = actor => actor.llamar('PATCH', ruta + '/completar', {
+      lotes: ['UNO', 'DOS'].map(codigo_lote => ({ codigo_lote, cantidad_recibida: 2, costo_unitario: 4 })),
+    });
+    assert.deepEqual((await Promise.all([recibir(admin), recibir(almacen)])).map(r => r.estado).sort(), [200, 409]);
+    const entradas = await EntradaMercaderia.findAll({ where: { producto_id: p.id }, order: [['id', 'ASC']] });
+    assert.equal(entradas.length, 2);
+    const [primera, segunda] = entradas;
+    const rutaLote = '/inventario/entradas/' + segunda.id;
+    const cambiar = (actor, version, bloqueado) => actor.llamar('PATCH', rutaLote + '/bloqueo',
+      { motivo: 'Control de calidad', version, bloqueado });
+    const cambios = await Promise.all([cambiar(almacen, 0, true), cambiar(superadmin, 0, true)]);
+    assert.deepEqual(cambios.map(r => r.estado).sort(), [200, 409]);
+    const catalogo = await uno.llamar('GET', '/productos/activos');
+    const articulo = catalogo.datos.find(a => a.id === p.id);
+    assert.deepEqual([articulo.stock, articulo.stock_vigente, articulo.stock_vencido], [4, 2, 0]);
+    const vender = caja => caja.llamar('POST', '/ventas', {
+      turno_id: caja.turno, operacion_id: randomUUID(), metodo_pago: 'Efectivo', monto_recibido: 30,
+      total_esperado: 30, items: [{ producto_id: p.id, cantidad: 3, ficha_venta: fichaVenta(p) }],
+    });
+    assert.equal((await vender(uno)).estado, 400);
+    assert.equal((await cambiar(superadmin, 1, false)).estado, 200);
+    const ventas = await Promise.all([vender(uno), vender(dos)]);
+    const indice = ventas.findIndex(v => v.estado === 201);
+    assert.notEqual(indice, -1, JSON.stringify(ventas));
+    assert.ok([400, 409].includes(ventas[1 - indice].estado));
+    const caja = [uno, dos][indice];
+    const venta = ventas[indice].datos;
+    const detalle = venta.detalles[0];
+    assert.deepEqual(venta.lotes_disponibles[detalle.id].map(l => l.cantidad), [2, 1]);
+    const devolver = lotes => caja.llamar('PATCH', '/ventas/' + venta.id + '/anular', {
+      motivo: 'Envase roto', version: 0, turno_id: caja.turno, detalles: [{
+        id: detalle.id, cantidad_devuelta: 1, cantidad_perdida: 1, motivo_perdida: 'Dañado', lotes,
+      }],
+    });
+    const valido = { entrada_id: segunda.id, cantidad: 1, baja: 1 };
+    for (const datos of [undefined, [], [valido, valido], [{ ...valido, entrada_id: 9999999 }], [{ ...valido, baja: 0 }]]) {
+      assert.equal((await devolver(datos)).estado, 400);
+    }
+    const devueltas = await Promise.all([devolver([valido]), devolver([valido])]);
+    assert.deepEqual(devueltas.map(r => r.estado).sort(), [200, 409]);
+    assert.equal((await primera.reload()).cantidad_restante, 0);
+    assert.equal((await segunda.reload()).cantidad_restante, 1);
+    assert.equal((await p.reload()).stock, 1);
+    assert.equal(await ConsumoLote.count({ where: { entrada_id: segunda.id, tipo: 'Baja' } }), 1);
+    assert.equal((await caja.llamar('GET', rutaLote + '/ventas')).estado, 403);
+    const traza = await almacen.llamar('GET', rutaLote + '/ventas');
+    assert.equal(traza.estado, 200, JSON.stringify(traza));
+    assert.deepEqual(traza.datos.map(v => [v.id, v.pendiente, v.devuelta]), [[venta.id, 0, 1]]);
+    assert.equal((await caja.cerrar(520)).datos.diferencia_efectivo, 0);
+    assert.equal((await [uno, dos][1 - indice].cerrar(500)).datos.diferencia_efectivo, 0);
+  });
 });

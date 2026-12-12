@@ -18,6 +18,11 @@ const presentarVenta = (venta) => ({
     id:     venta.usuario.id,
     nombre: venta.emision?.vendedor_nombre ?? venta.usuario.nombre,
   },
+  lotes_disponibles: Object.fromEntries(venta.detalles.map(d => [d.id, (d.consumos || []).map(c => ({
+    entrada_id: c.entrada_id, cantidad: c.cantidad, codigo_lote: c.lote?.codigo_lote,
+    fecha_vencimiento: c.lote?.fecha_vencimiento, bloqueado: c.lote?.bloqueado,
+    historico: !c.lote?.origen_registrado,
+  }))])),
   devueltas: venta.emision?.devolucion?.unidades ?? {},
   reembolsos: venta.emision?.devolucion?.operaciones ?? [],
   monto_neto: venta.estado === 'Anulada' ? 0 :

@@ -59,9 +59,10 @@ const EntradaMercaderia = sequelize.define('EntradaMercaderia', {
     type: DataTypes.DATEONLY,
     allowNull: true,
   },
-  // Identificador libre que pone quien registra la entrada (ej. el código de
-  // lote del proveedor, o uno interno tipo "L-2026-07-A") para distinguir
-  // lotes a simple vista además de por fecha de vencimiento. Opcional.
+  // Las entradas anteriores mezclaban códigos generados y de fabricante.
+  origen_registrado: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
+  bloqueado: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
+  historial_bloqueo: { type: DataTypes.JSONB, allowNull: false, defaultValue: [] },
   codigo_lote: {
     type: DataTypes.STRING,
     allowNull: true,

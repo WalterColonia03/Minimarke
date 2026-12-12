@@ -46,7 +46,7 @@ test('Almacenero: reposiciones de perecibles con PostgreSQL', { skip: !urlPrueba
   await once(server, 'listening');
 
   const empleados = {};
-  for (const rol of ['Almacenero', 'Gerente', 'Administrador']) {
+  for (const rol of ['Almacenero', 'Gerente', 'Administrador', 'Vendedor']) {
     const { id } = await Usuario.create({
       nombre: rol, email: rol + '@example.test', rol, password_hash: 'solo-para-pruebas',
       sesion_activa: true, session_version: 0,
@@ -84,6 +84,59 @@ test('Almacenero: reposiciones de perecibles con PostgreSQL', { skip: !urlPrueba
     assert.equal(pedido.solicitante.id, empleados.Almacenero.id);
     return { producto, pedido };
   }
+
+  await t.test('recepción por lote, bloqueo entre entregas y permisos', async () => {
+    const { producto, pedido } = await solicitar('Leche en dos lotes');
+    await aprobar(pedido);
+    for (const lotes of [[], [parcial, parcial], [null], [parcial, { ...resto, codigo_lote: '  ' }],
+      [parcial, { ...resto, fecha_vencimiento: hoyPeru() }], [{ ...resto, cantidad_recibida: 0 }]]) {
+      await cambiar(pedido, 'completar', { lotes }, 400);
+    }
+    assert.equal((await producto.reload()).stock, 0);
+    assert.deepEqual(await entradas(pedido), []);
+    const datos = { lotes: [parcial, { ...resto, cantidad_recibida: 2 }] };
+    await cambiar(pedido, 'completar', datos, 403, 'Vendedor');
+    await cambiar(pedido, 'completar', datos, 403, 'Gerente');
+    const recibida = await cambiar(pedido, 'completar', datos);
+    assert.equal(recibida.cantidad_recibida, 8);
+    const siguiente = recibida.solicitud_seguimiento;
+    assert.equal(siguiente.cantidad, 2);
+    await aprobar(siguiente);
+    await cambiar(siguiente, 'completar', { ...parcial, cantidad_recibida: 2, fecha_vencimiento: fecha(20) }, 409);
+    await cambiar(siguiente, 'completar', { ...parcial, cantidad_recibida: 2 });
+    const [a, b] = (await entradas(pedido)).sort((x, y) => x.codigo_lote.localeCompare(y.codigo_lote));
+    assert.match(a.codigo_entrada, /^ENT-\d{6,}$/);
+    assert.notEqual(a.codigo_entrada, b.codigo_entrada);
+    const ruta = '/entradas/' + a.id + '/bloqueo';
+    const bloqueo = { bloqueado: true, motivo: 'Envase con defecto', version: 0 };
+    for (const rol of ['Gerente', 'Vendedor']) await llamar('PATCH', ruta, bloqueo, 403, rol);
+    await llamar('PATCH', ruta, bloqueo);
+    await llamar('PATCH', ruta, bloqueo, 409, 'Administrador');
+    assert.equal((await entradas(siguiente))[0].bloqueado, true);
+    assert.equal((await producto.reload()).stock, 10);
+    const { calcularStockVigente } = require('../services/inventario.service');
+    assert.equal(await calcularStockVigente(producto.id), 2);
+    const liberar = { ...bloqueo, bloqueado: false, version: 1, motivo: 'Inspección conforme' };
+    await llamar('PATCH', ruta, liberar, 403);
+    await llamar('PATCH', ruta, liberar, 200, 'Administrador');
+    assert.equal(await calcularStockVigente(producto.id), 10);
+  });
+
+  await t.test('el costo no depende del orden y un conflicto revierte las filas anteriores', async () => {
+    for (const invertir of [false, true]) {
+      const { producto, pedido } = await solicitar('Costos ' + invertir);
+      await aprobar(pedido);
+      const primera = await cambiar(pedido, 'completar', { ...parcial, cantidad_recibida: 4, costo_unitario: 1 });
+      const siguiente = primera.solicitud_seguimiento;
+      await aprobar(siguiente);
+      const lotes = [{ ...resto, cantidad_recibida: 2, costo_unitario: null }, { ...parcial, cantidad_recibida: 4, costo_unitario: 4 }];
+      await cambiar(siguiente, 'completar', { lotes: [lotes[0], { ...lotes[1], fecha_vencimiento: fecha(3) }] }, 409);
+      assert.deepEqual(await entradas(siguiente), []);
+      assert.equal((await producto.reload()).stock, 4);
+      await cambiar(siguiente, 'completar', { lotes: invertir ? lotes.reverse() : lotes });
+      assert.equal(Number((await producto.reload()).costo_promedio), 2.5);
+    }
+  });
 
   await t.test('la fecha estimada admite hoy, el vencimiento exige un día posterior', async () => {
     const { producto, pedido } = await solicitar('Leche');

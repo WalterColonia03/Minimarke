@@ -558,7 +558,7 @@ export default function VentasPage() {
         const disponible = stockVendible(itemSinStock);
         setError(
           disponible < itemSinStock.stock
-            ? `"${itemSinStock.nombre}" tiene unidades vencidas: solo hay ${disponible} vigente(s) disponible(s)`
+            ? `"${itemSinStock.nombre}" tiene unidades vencidas o inmovilizadas. Solo hay ${disponible} disponibles`
             : `Stock insuficiente para "${itemSinStock.nombre}". Disponible: ${disponible}`
         );
         return;
@@ -867,7 +867,7 @@ export default function VentasPage() {
                                 : 'border-gray-200 bg-white hover:border-indigo-200 hover:shadow-sm'
                       } ${!esSoloLectura && !sinStock ? 'cursor-pointer transition-all' : ''}`}
                       onClick={() => !esSoloLectura && !sinStock && agregarAlCarrito(p)}
-                      title={vencidoTotal ? 'Todo el stock de este producto está vencido' : vencidoParcial ? `Solo ${disponible} unidad(es) vigente(s); el resto está vencido` : undefined}
+                      title={vencidoTotal ? 'Stock vencido o inmovilizado' : vencidoParcial ? `Solo ${disponible} unidades disponibles. Revisa vencimientos y bloqueos` : undefined}
                     >
                       <span className="font-medium text-gray-800 leading-tight">{p.nombre}</span>
                       <span className="mt-0.5 text-gray-400 text-xs">{p.marca}</span>
@@ -876,11 +876,11 @@ export default function VentasPage() {
                           S/. {Number(p.precio).toFixed(2)}
                         </span>
                         {vencidoTotal ? (
-                          <span className="text-xs text-red-500 font-medium">Vencido</span>
+                          <span className="text-xs text-red-500 font-medium">No disponible</span>
                         ) : sinStock ? (
                           <span className="text-xs text-red-400 font-medium">Sin stock</span>
                         ) : vencidoParcial ? (
-                          <span className="text-xs text-amber-600 font-medium">⚠ {disponible} vigente(s)</span>
+                          <span className="text-xs text-amber-600 font-medium">{disponible} disponibles</span>
                         ) : (
                           <span className="text-xs text-gray-400">{p.stock} ud.</span>
                         )}

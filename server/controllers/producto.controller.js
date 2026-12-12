@@ -19,9 +19,12 @@ const consultarCatalogo = async (filtro = {}) => {
   const productos = await Producto.findAll({
     where: filtro,
     attributes: { include: [
+      [literal(`COALESCE(SUM("entradas"."cantidad_restante") FILTER (
+        WHERE "entradas"."fecha_vencimiento" <= ${sequelize.escape(hoyPeru())}
+      ), 0)`), 'stock_vencido'],
       [sequelize.fn('MIN', sequelize.col('entradas.fecha_vencimiento')), 'proxima_fecha_vencimiento'],
       [literal(`COALESCE(SUM("entradas"."cantidad_restante") FILTER (
-        WHERE "entradas"."fecha_vencimiento" IS NULL OR "entradas"."fecha_vencimiento" > ${sequelize.escape(hoyPeru())}
+        WHERE NOT "entradas"."bloqueado" AND ("entradas"."fecha_vencimiento" IS NULL OR "entradas"."fecha_vencimiento" > ${sequelize.escape(hoyPeru())})
       ), 0)`), 'stock_vigente'],
     ] },
     include: [
@@ -33,6 +36,7 @@ const consultarCatalogo = async (filtro = {}) => {
     order: [['id', 'ASC']],
   });
   for (const producto of productos) {
+    producto.stock_vencido = Number(producto.get('stock_vencido'));
     producto.stock_vigente = Number(producto.get('stock_vigente'));
     producto.proxima_fecha_vencimiento = producto.get('proxima_fecha_vencimiento');
   }

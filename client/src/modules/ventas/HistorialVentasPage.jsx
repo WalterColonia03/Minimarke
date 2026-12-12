@@ -48,7 +48,9 @@ export default function HistorialVentasPage() {
         cargarVentas();
         return;
       }
-      setVentaAAnular({ ...venta, plan });
+      setVentaAAnular({ ...venta, plan, detalles: venta.detalles.map(d => ({
+        ...d, lotes: venta.lotes_disponibles?.[d.id] || [],
+      })) });
     } catch (err) {
       mostrarError(err.response?.data?.mensaje || 'No se pudo consultar la caja.');
       cargarVentas();
@@ -96,7 +98,7 @@ export default function HistorialVentasPage() {
       setVentas(data.data || []);
       setPagination(data.pagination || { total: 0, pagina: 1, limite: 25, totalPaginas: 0 });
     } catch (err) {
-      setError(err.response?.data?.mensaje || 'Error al carrar historial');
+      setError(err.response?.data?.mensaje || 'Error al cargar historial');
     } finally {
       setLoading(false);
     }
@@ -137,6 +139,22 @@ export default function HistorialVentasPage() {
   const lineas = (ventaAAnular?.detalles || []).map(d => {
     const disponible = d.cantidad - (ventaAAnular.devueltas[d.id] || 0);
     const decision = decisionesRepo[d.id];
+    if (d.lotes.length > 1) {
+      const lotes = d.lotes.map(c => {
+        const fila = decision.reparto?.[c.entrada_id] ?? { cantidad: '0', baja: '' };
+        const cantidad = Number(fila.cantidad);
+        const baja = Number(fila.baja);
+        const valida = /^\d+$/.test(fila.cantidad) && cantidad <= c.cantidad &&
+          (cantidad === 0 || (/^\d+$/.test(fila.baja) && baja <= cantidad));
+        return { entrada_id: c.entrada_id, cantidad, baja, valida };
+      });
+      const cantidad = lotes.reduce((s, l) => s + l.cantidad, 0);
+      const perdida = lotes.reduce((s, l) => s + l.baja, 0);
+      const valida = cantidad <= disponible && lotes.every(l => l.valida);
+      return { ...d, disponible, cantidad, valida, lotesElegidos: lotes.filter(l => l.cantidad > 0),
+        decision: { ...decision, cantidad: String(cantidad), perdida: String(perdida) },
+        importe: valida ? cantidad * Math.round(Number(d.precio_unitario) * 100) : 0 };
+    }
     const cantidad = Number(decision?.cantidad);
     const valida = /^\d+$/.test(decision?.cantidad) && cantidad <= disponible;
     return { ...d, disponible, decision, cantidad, valida,
@@ -164,7 +182,7 @@ export default function HistorialVentasPage() {
     }
     for (const detalle of lineas) {
       if (!detalle.cantidad) continue;
-      const decision = decisionesRepo[detalle.id];
+      const decision = detalle.decision;
       if (!/^\d+$/.test(decision.perdida) || Number(decision.perdida) > detalle.cantidad) {
         mostrarError('Indica cuántas unidades retirar de cada producto.');
         return;
@@ -180,11 +198,12 @@ export default function HistorialVentasPage() {
     }
     setAnulando(true);
     try {
-      const detallesPayload = (ventaAAnular.detalles || []).map((detalle) => {
-        const decision = decisionesRepo[detalle.id];
+      const detallesPayload = lineas.map((detalle) => {
+        const decision = detalle.decision;
         return {
           id: detalle.id,
           cantidad_devuelta: Number(decision.cantidad),
+          lotes: detalle.lotesElegidos,
           cantidad_perdida: Number(decision.perdida),
           motivo_perdida: decision.perdida > 0 ? decision.motivo : undefined,
           motivo_perdida_detalle: decision.perdida > 0 ? (decision.detalle.trim() || undefined) : undefined,
@@ -458,7 +477,9 @@ export default function HistorialVentasPage() {
                     <div key={i} className="break-words border-t border-indigo-100 pt-2 text-xs">
                       <p className="font-semibold">Reembolso {soles(op.importe)} · {op.motivo}</p>
                       <p>{new Date(op.fecha).toLocaleString('es-PE', { timeZone: 'America/Lima' })} · {op.responsable} · Turno #{op.turno_id}</p>
-                      {op.lineas.map(l => <p key={l.id}>{l.cantidad} × {detalleVenta.detalles.find(d => d.id === l.id)?.producto.nombre} · {soles(l.importe)}{l.baja > 0 && ' · Baja de ' + l.baja + ' (' + l.motivo + ')'}</p>)}
+                      {op.lineas.map(l => <p key={l.id}>{l.cantidad} × {detalleVenta.detalles.find(d => d.id === l.id)?.producto.nombre} · {soles(l.importe)}{l.baja > 0 && ' · Baja de ' + l.baja + ' (' + l.motivo + ')'}
+                        {l.lotes?.map(c => <span key={c.entrada_id} className="block pl-2">ENT-{String(c.entrada_id).padStart(6, '0')}{c.codigo_lote && ' · ' + c.codigo_lote} · Repuestas {c.cantidad - c.baja} · Baja {c.baja}{c.bloqueado && c.cantidad > c.baja && ' · Inmovilizado al devolver'}</span>)}
+                      </p>)}
                       <p>{Object.entries(op.pagos).filter(([,m]) => m > 0).map(([medio,m]) => medio + ' S/ ' + m.toFixed(2)).join(' · ')} {op.referencia}</p>
                       {op.reintegro > 0 && <p>Excedente recuperado S/ {op.reintegro.toFixed(2)}</p>}
                     </div>
@@ -557,6 +578,11 @@ export default function HistorialVentasPage() {
                     <div>
                       <p className="font-medium text-gray-700">{d.producto?.nombre || 'Producto'}</p>
                       <p className="text-xs text-gray-400">{d.producto?.marca || ''} x{d.cantidad}{detalleVenta.devueltas[d.id] > 0 && ' · Devueltas ' + detalleVenta.devueltas[d.id]}</p>
+                      {detalleVenta.lotes_disponibles?.[d.id]?.map(l => (
+                        <p key={l.entrada_id} className="break-words text-xs text-gray-600">
+                          ENT-{String(l.entrada_id).padStart(6, '0')} · {l.codigo_lote || 'Sin lote informado'} · Sin devolver {l.cantidad}
+                        </p>
+                      ))}
                       {d.tributo && <p className="text-xs text-gray-600">{afectaciones[d.tributo.codigo]} · IGV {d.tributo.porcentaje}% · S/ {(d.tributo.igv_centimos / 100).toFixed(2)}</p>}
                     </div>
                     <span className="font-medium text-gray-800">S/. {Number(d.subtotal).toFixed(2)}</span>
@@ -606,6 +632,7 @@ export default function HistorialVentasPage() {
                 setReferenciaReembolso('');
                 setDecisionesRepo(Object.fromEntries(lineas.map(l => [l.id, {
                   cantidad: String(l.disponible), perdida: '', motivo: '', detalle: '',
+                  reparto: Object.fromEntries(l.lotes.map(c => [c.entrada_id, { cantidad: String(c.cantidad), baja: '' }])),
                 }])));
               }}>Devolver todo</button>
             </div>
@@ -632,7 +659,7 @@ export default function HistorialVentasPage() {
                         <strong>{detalle.producto.nombre}</strong>
                         <p className="text-xs text-gray-500">{detalle.disponible} disponibles · S/ {Number(detalle.precio_unitario).toFixed(2)} c/u</p>
                       </div>
-                      <label className="flex items-center gap-2 text-xs">
+                      {detalle.lotes.length <= 1 && <label className="flex items-center gap-2 text-xs">
                         Devolver
                         <input type="number" min={0} max={detalle.disponible} step={1}
                           value={decision.cantidad}
@@ -644,10 +671,36 @@ export default function HistorialVentasPage() {
                             });
                           }}
                           className="w-16 rounded-md border px-2 py-1" />
-                      </label>
+                      </label>}
                     </div>
-                    {!detalle.valida && <p className="text-xs text-red-700">Ingresa un entero de 0 a {detalle.disponible}.</p>}
-                    {detalle.valida && detalle.cantidad > 0 && (
+                    {detalle.lotes.map(lote => {
+                      const fila = decision.reparto?.[lote.entrada_id] ?? { cantidad: '0', baja: '' };
+                      const cambiar = cambios => {
+                        setReferenciaReembolso('');
+                        actualizarDecision(detalle.id, {
+                          reparto: { ...decision.reparto, [lote.entrada_id]: { ...fila, ...cambios } },
+                          motivo: '', detalle: '',
+                        });
+                      };
+                      return (
+                        <div key={lote.entrada_id} className="mt-2 rounded-lg bg-gray-50 p-2 text-xs">
+                          <p className="break-words">ENT-{String(lote.entrada_id).padStart(6, '0')} · {lote.codigo_lote || 'Sin lote informado'}
+                            {lote.historico && ' (registro anterior)'} · {lote.cantidad} unidades
+                            {lote.fecha_vencimiento && ' · Vence ' + lote.fecha_vencimiento}</p>
+                          {lote.bloqueado && <p className="text-amber-800">Inmovilizado. Las unidades repuestas seguirán fuera de venta.</p>}
+                          {detalle.lotes.length > 1 && <div className="mt-2 flex flex-wrap gap-3">
+                            <label>Devolver <input type="number" min="0" max={lote.cantidad} step="1" value={fila.cantidad}
+                              onChange={e => cambiar({ cantidad: e.target.value, baja: '' })} className="w-16 rounded border p-1" /></label>
+                            {Number(fila.cantidad) > 0 && <label>Retirar <input type="number" min="0" max={fila.cantidad} step="1" value={fila.baja}
+                              onChange={e => cambiar({ baja: e.target.value })} className="w-16 rounded border p-1" /></label>}
+                          </div>}
+                        </div>
+                      );
+                    })}
+                    {detalle.lotes.length > 1 && <p className="mt-1 text-xs">Verifica el envase. En Retirar escribe 0 si todas las unidades vuelven al inventario.</p>}
+                    {detalle.lotes.length > 1 && !detalle.valida && <p className="text-xs text-red-700">Completa y revisa las cantidades por lote.</p>}
+                    {detalle.lotes.length <= 1 && !detalle.valida && <p className="text-xs text-red-700">Ingresa un entero de 0 a {detalle.disponible}.</p>}
+                    {detalle.lotes.length <= 1 && detalle.valida && detalle.cantidad > 0 && (
                     <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                       <span>{soles(detalle.importe)} · Escribe 0 si todas vuelven al stock.</span>
                       <label className="flex items-center gap-2">

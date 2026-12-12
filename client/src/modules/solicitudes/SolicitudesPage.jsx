@@ -371,10 +371,13 @@ function ModalCerrarSolicitud({ abierto, onCerrar, solicitud, onCerrada, cancela
 const DIAS_ALERTA_VENCIMIENTO_CERCANO = 7;
 
 function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada, desactualizada, recargar }) {
-  const [fechaVencimiento, setFechaVencimiento] = useState('');
-  const [cantidadRecibida, setCantidadRecibida] = useState('');
-  const [codigoLote, setCodigoLote] = useState('');
-  const [costoUnitario, setCostoUnitario] = useState('');
+  const nuevoLote = () => ({ lote: '', cantidad: '', costo: '', vencimiento: '' });
+  const [filas, setFilas] = useState([]);
+  const total = filas.reduce((suma, f) => suma + Number(f.cantidad), 0);
+  const actualizar = (index, campos) => {
+    setError('');
+    setFilas(prev => prev.map((f, i) => i === index ? { ...f, ...campos } : f));
+  };
   const [enviando, setEnviando] = useState(false);
   const [error, setError] = useState('');
   const enviandoRef = useRef(false);
@@ -382,18 +385,9 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada, desactuali
   const fechaHoy = fechaPeruISO();
   const fechaMinimaVencimiento = fechaPeruISO(new Date(Date.now() + 86400000));
   const manejaVencimiento = solicitud?.producto?.maneja_vencimiento !== false;
-  // Advertencia no bloqueante para fechas muy próximas (posible error de
-  // digitación), sin impedir registrar productos de vida corta legítimos.
-  const diasParaVencer = fechaVencimiento
-    ? Math.round((new Date(fechaVencimiento + 'T00:00:00') - new Date(fechaHoy + 'T00:00:00')) / 86400000)
-    : null;
-
   useEffect(() => {
     if (abierto && solicitud) {
-      setFechaVencimiento('');
-      setCantidadRecibida('');
-      setCostoUnitario('');
-      setCodigoLote('');
+      setFilas([nuevoLote()]);
       setError('');
     }
   }, [abierto, solicitud]);
@@ -403,29 +397,21 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada, desactuali
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (enviandoRef.current || desactualizada) return;
-    const cr = Number(cantidadRecibida);
-    if (!Number.isInteger(cr) || cr < 1 || cr > solicitud.cantidad) {
-      setError('Ingresa la cantidad recibida, entre 1 y la cantidad aprobada');
+    if (!filas.length || total > solicitud.cantidad || filas.some(f => !/^[1-9]\d*$/.test(f.cantidad))) {
+      setError('Revisa las cantidades por lote y el total aprobado.');
       return;
     }
-    if (manejaVencimiento) {
-      if (!fechaVencimiento) {
-        setError('La fecha de vencimiento es obligatoria para este producto');
-        return;
-      }
-      if (fechaVencimiento <= fechaPeruISO()) {
-        setError('La fecha de vencimiento debe ser posterior a hoy');
-        return;
-      }
+    if (filas.some(f => f.lote && !f.lote.trim())) {
+      setError('Escribe el lote del envase o deja el campo vacío.');
+      return;
     }
     enviandoRef.current = true;
     setEnviando(true);
     setError('');
     try {
-      const { data } = await api.patch(`/inventario/solicitudes/${solicitud.id}/completar`, datosRecepcion({
-        cantidad: cr, costo: costoUnitario, lote: codigoLote,
-        vencimiento: fechaVencimiento, manejaVencimiento,
-      }));
+      const { data } = await api.patch(`/inventario/solicitudes/${solicitud.id}/completar`, {
+        lotes: filas.map(f => datosRecepcion({ ...f, cantidad: Number(f.cantidad), manejaVencimiento })),
+      });
       onCompletada(data);
     } catch (err) {
       if ([400, 404, 409].includes(err.response?.status)) recargar();
@@ -456,66 +442,41 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada, desactuali
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="mb-1 block text-sm font-medium text-gray-700">
-              Cantidad recibida
-            </label>
-            <input
-              type="number"
-              min="1"
-              max={solicitud.cantidad}
-              step="1"
-              value={cantidadRecibida}
-              onChange={(e) => setCantidadRecibida(e.target.value)}
-              required
-              className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm"
-            />
-            {Number(cantidadRecibida) > 0 && Number(cantidadRecibida) < solicitud.cantidad && (
-              <p className="mt-1 text-xs text-amber-800">
-                Se creará una solicitud por las {solicitud.cantidad - Number(cantidadRecibida)} unidades faltantes.
-              </p>
-            )}
-          </div>
-
-          <label className="block text-sm font-medium text-gray-700">
-            Código del lote recibido (opcional)
-            <input type="text" maxLength={100} value={codigoLote}
-              onChange={e => setCodigoLote(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-gray-200 px-4 py-2 text-sm" />
-          </label>
-
-          <div>
-            <label className="mb-1 block text-sm font-medium text-gray-700">
-              Costo unitario (S/) <span className="text-xs font-normal text-gray-400">(opcional)</span>
-            </label>
-            <input
-              {...propsMonto(costoUnitario, setCostoUnitario)}
-              placeholder="0,0"
-              className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1 block text-sm font-medium text-gray-700">
-              Fecha de vencimiento {manejaVencimiento && <span className="text-red-500">*</span>}
-            </label>
-            <input
-              type="date"
-              value={fechaVencimiento}
-              onChange={(e) => setFechaVencimiento(e.target.value)}
-              min={fechaMinimaVencimiento}
-              required={manejaVencimiento}
-              disabled={!manejaVencimiento}
-              className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400 disabled:bg-gray-50 disabled:text-gray-400"
-            />
-            {!manejaVencimiento && (
-              <p className="mt-1 text-xs text-gray-400">Este producto no maneja fecha de vencimiento.</p>
-            )}
-            {diasParaVencer !== null && diasParaVencer >= 0 && diasParaVencer < DIAS_ALERTA_VENCIMIENTO_CERCANO && (
-              <p className="mt-1 text-xs text-amber-600">
-                ⚠ Este producto vence muy pronto (en {diasParaVencer} día{diasParaVencer !== 1 ? 's' : ''}). Verifica la fecha.
-              </p>
-            )}
+          {filas.map((fila, i) => (
+            <fieldset key={i} disabled={enviando} className="rounded-xl border p-3 text-sm">
+              <legend className="px-1 font-semibold">Lote {i + 1}</legend>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="col-span-2">Lote del fabricante (opcional)
+                  <input maxLength={100} value={fila.lote} placeholder="Código del envase"
+                    onChange={e => actualizar(i, { lote: e.target.value })} className="mt-1 w-full rounded-lg border p-2" />
+                </label>
+                <label>Cantidad recibida
+                  <input type="number" min="1" step="1" max={solicitud.cantidad} required value={fila.cantidad}
+                    onChange={e => actualizar(i, { cantidad: e.target.value })} className="mt-1 w-full rounded-lg border p-2" />
+                </label>
+                <label>Costo unitario (S/)
+                  <input {...propsMonto(fila.costo, costo => actualizar(i, { costo }))}
+                    placeholder="Opcional" className="mt-1 w-full rounded-lg border p-2" />
+                </label>
+                {manejaVencimiento && <label className="col-span-2">Fecha de vencimiento
+                  <input type="date" required min={fechaMinimaVencimiento} value={fila.vencimiento}
+                    onChange={e => actualizar(i, { vencimiento: e.target.value })} className="mt-1 w-full rounded-lg border p-2" />
+                  {fila.vencimiento && (Date.parse(fila.vencimiento) - Date.parse(fechaHoy)) / 86400000 < DIAS_ALERTA_VENCIMIENTO_CERCANO &&
+                    <span className="text-xs text-amber-800">Vence en menos de una semana. Verifica la fecha.</span>}
+                </label>}
+              </div>
+              {filas.length > 1 && <button type="button" className="mt-2 text-xs text-red-700"
+                onClick={() => { setFilas(filas.filter((_, j) => i !== j)); setError(''); }}>Quitar lote {i + 1}</button>}
+            </fieldset>
+          ))}
+          <button type="button" disabled={enviando || filas.length >= 50} className="text-sm font-semibold text-indigo-700 disabled:opacity-50"
+            onClick={() => setFilas([...filas, nuevoLote()])}>+ Agregar otro lote</button>
+          <div className="rounded-lg bg-indigo-50 p-3 text-sm" aria-live="polite">
+            <strong>Recibido · {total} de {solicitud.cantidad} unidades</strong>
+            {total > solicitud.cantidad && <p className="text-red-700">La suma supera la cantidad aprobada.</p>}
+            {total > 0 && total < solicitud.cantidad && <p>Se solicitará aprobación para las {solicitud.cantidad - total} unidades faltantes.</p>}
+            {filas.length > 0 && filas.every(f => f.costo) && <p>Costo total S/ {(filas.reduce((sum, f) =>
+              sum + Number(f.cantidad) * Math.round(Number(String(f.costo).replace(',', '.')) * 100), 0) / 100).toFixed(2)}</p>}
           </div>
 
           {(desactualizada || error) && <div role="alert" className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-700">{desactualizada ? avisoCambio : error}</div>}
@@ -690,7 +651,7 @@ export default function SolicitudesPage() {
                         {s.lotes?.length > 0 && (puedeRecibir ? (
                           <Link to={`/inventario?solicitud=${s.id}`} className="inline-block whitespace-nowrap py-1 text-xs text-indigo-700 hover:underline">Ver entradas</Link>
                         ) : (
-                          <div className="text-xs text-gray-500">{s.lotes.map((l) => l.codigo_lote || '#' + l.id).join(', ')}</div>
+                          <div className="text-xs text-gray-500">{s.lotes.map((l) => 'ENT-' + String(l.id).padStart(6, '0') + ' · ' + (l.codigo_lote || 'Sin lote informado')).join(', ')}</div>
                         ))}
                         {solicitudes.filter((seguimiento) => seguimiento.solicitud_origen_id === s.id).map((seguimiento) => (
                           <Link key={seguimiento.id} className="block text-xs text-indigo-700 hover:underline"

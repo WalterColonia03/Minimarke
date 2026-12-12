@@ -1,3 +1,4 @@
+const verificarOperador = require('../services/operadorCaja');
 const { Op } = require('sequelize');
 const {
   sequelize,
@@ -10,7 +11,7 @@ const {
   AjusteInventario,
 } = require('../models');
 const { presentarEntrada, presentarBaja, presentarSolicitud, presentarAjuste } = require('../presenters/inventario.presenter');
-const { crearLote, consumirStockFIFO, buscarSolicitudAbierta } = require('../services/inventario.service');
+const { grupoLote, crearLotes, crearLote, consumirStockFIFO, buscarSolicitudAbierta } = require('../services/inventario.service');
 const { inicioDiaPeru, finDiaPeruExclusivo, hoyPeru } = require('../utils/fechas');
 const { leerMonto, REGLA_MONTO } = require('../utils/numeros');
 
@@ -50,8 +51,8 @@ const leerCostoUnitario = (valor) => {
 };
 
 const leerCodigoLote = (valor) => {
-  if (valor == null) return null;
-  if (typeof valor !== 'string' || valor.length > 100) {
+  if (valor == null || valor === '') return null;
+  if (typeof valor !== 'string' || valor.length > 100 || !valor.trim() || /[\p{Cc}\p{Cf}]/u.test(valor)) {
     throw { status: 400, mensaje: 'El código de lote debe ser texto de hasta 100 caracteres' };
   }
   return valor.trim() || null;
@@ -106,6 +107,7 @@ const registrarEntrada = async (req, res) => {
     }
 
     const { entrada, creada } = await sequelize.transaction(async (t) => {
+      await verificarOperador(req.usuario, t);
       // El chequeo de primera carga y el alta del lote usan el mismo bloqueo.
       const producto = await Producto.findByPk(productoId, { transaction: t, lock: t.LOCK.NO_KEY_UPDATE });
       const fecha = producto?.maneja_vencimiento ? (fecha_vencimiento || null) : null;
@@ -121,7 +123,7 @@ const registrarEntrada = async (req, res) => {
           if (anterior.producto_id !== productoId || anterior.proveedor_id !== proveedorId
             || anterior.cantidad !== cantidad || anterior.fecha_vencimiento !== fecha
             // Si el operador no proporcionó código, el servidor generó el del lote original.
-            || costoAnterior !== costo || (codigo !== null && anterior.codigo_lote !== codigo)) {
+            || costoAnterior !== costo || anterior.codigo_lote !== codigo) {
             throw { status: 409, mensaje: 'Esta recepción ya se registró con otros datos. Revisa el historial de entradas.' };
           }
           return { entrada: presentarEntrada(anterior), creada: false };
@@ -251,6 +253,7 @@ const registrarBaja = async (req, res) => {
     }
 
     const baja = await sequelize.transaction(async (t) => {
+      await verificarOperador(req.usuario, t);
       const producto = await Producto.findByPk(producto_id, { transaction: t, lock: t.LOCK.NO_KEY_UPDATE });
       if (!producto || !producto.activo) {
         throw { status: 404, mensaje: 'Producto no encontrado o inactivo' };
@@ -373,6 +376,7 @@ const registrarAjuste = async (req, res) => {
     const motivo = leerMotivo(observaciones, 'El motivo del ajuste');
 
     const ajuste = await sequelize.transaction(async (t) => {
+      await verificarOperador(req.usuario, t);
       const producto = await Producto.findByPk(productoId, { transaction: t, lock: t.LOCK.NO_KEY_UPDATE });
       if (!producto?.activo) throw { status: 404, mensaje: 'Producto no encontrado o inactivo' };
       if (stockEsperado !== producto.stock || (version_esperada != null && version_esperada !== producto.updatedAt.getTime())) {
@@ -421,6 +425,7 @@ const registrarAjuste = async (req, res) => {
           proveedor_id: null,
           cantidad: diferencia,
           fecha_vencimiento: fechaVencimientoAjuste,
+          codigo_lote: leerCodigoLote(req.body.codigo_lote),
           usuario_id: req.usuario.id,
           ajuste_id: ajusteCreado.id,
         }, t);
@@ -520,6 +525,7 @@ const crearSolicitud = async (req, res) => {
     if (!productoId || !cantidad) throw { status: 400, mensaje: 'Indica un producto y una cantidad entera mayor a 0' };
 
     const solicitud = await sequelize.transaction(async (transaction) => {
+      await verificarOperador(req.usuario, transaction);
       const producto = await Producto.findByPk(productoId, { transaction, lock: transaction.LOCK.NO_KEY_UPDATE });
       if (!producto?.activo) throw { status: 404, mensaje: 'Producto no encontrado o inactivo' };
       await obtenerProveedorActivo(proveedorId, transaction);
@@ -576,6 +582,7 @@ const decidirSolicitud = (estados, resolver) => async (req, res) => {
     const id = leerEnteroPositivo(req.params.id);
     if (!id) throw { status: 400, mensaje: 'Solicitud inválida' };
     await sequelize.transaction(async (transaction) => {
+      await verificarOperador(req.usuario, transaction);
       const solicitud = await SolicitudReposicion.findByPk(id, { transaction, lock: transaction.LOCK.UPDATE });
       if (!solicitud) throw { status: 404, mensaje: 'Solicitud no encontrada' };
       if (!estados.includes(solicitud.estado)) throw { status: 409, mensaje: 'La solicitud cambió de estado. Actualiza la lista.' };
@@ -620,11 +627,35 @@ const completarSolicitud = async (req, res) => {
   try {
     const solicitudId = leerEnteroPositivo(req.params.id);
     if (!solicitudId) throw { status: 400, mensaje: 'La solicitud indicada no es válida' };
-    const { cantidad_recibida, fecha_vencimiento, costo_unitario, codigo_lote } = req.body ?? {};
-    const costo = leerCostoUnitario(costo_unitario);
-    const codigo = leerCodigoLote(codigo_lote);
+    const cuerpo = req.body;
+    if (!cuerpo || typeof cuerpo !== 'object' || Array.isArray(cuerpo)) {
+      throw { status: 400, mensaje: 'Recepción inválida' };
+    }
+    const multiple = Object.hasOwn(cuerpo, 'lotes');
+    if (!multiple && cuerpo.cantidad_recibida === undefined && !cuerpo.fecha_vencimiento) {
+      throw { status: 400, mensaje: 'Indica la cantidad recibida.' };
+    }
+    const filas = multiple ? cuerpo.lotes : [cuerpo];
+    if (!Array.isArray(filas) || !filas.length || filas.length > 50 ||
+        (multiple && Object.keys(cuerpo).length !== 1)) {
+      throw { status: 400, mensaje: 'Indica entre 1 y 50 lotes por recepción.' };
+    }
+    const codigos = new Set();
+    const lotes = filas.map(fila => {
+      if (!fila || typeof fila !== 'object' || Array.isArray(fila)) throw { status: 400, mensaje: 'Lote inválido' };
+      if (multiple && Object.keys(fila).some(k => !['codigo_lote', 'cantidad_recibida', 'fecha_vencimiento', 'costo_unitario'].includes(k))) {
+        throw { status: 400, mensaje: 'La recepción contiene campos de lote desconocidos.' };
+      }
+      const codigo_lote = leerCodigoLote(fila.codigo_lote);
+      if (codigo_lote && codigos.has(codigo_lote)) throw { status: 400, mensaje: 'Agrupa las unidades del mismo lote en una fila.' };
+      codigos.add(codigo_lote);
+      const cantidad = !multiple && fila.cantidad_recibida === undefined ? undefined : leerEnteroPositivo(fila.cantidad_recibida);
+      if (cantidad === null) throw { status: 400, mensaje: 'Cada lote debe tener una cantidad entera positiva.' };
+      return { cantidad, codigo_lote, costo_unitario: leerCostoUnitario(fila.costo_unitario), fecha_vencimiento: fila.fecha_vencimiento };
+    });
 
     const respuesta = await sequelize.transaction(async (t) => {
+      await verificarOperador(req.usuario, t);
       const solicitud = await SolicitudReposicion.findByPk(solicitudId, { transaction: t, lock: t.LOCK.UPDATE });
       if (!solicitud) throw { status: 404, mensaje: 'Solicitud no encontrada' };
       if (solicitud.estado === 'Completada') {
@@ -634,27 +665,27 @@ const completarSolicitud = async (req, res) => {
         throw { status: 400, mensaje: 'Solo se pueden completar solicitudes aprobadas' };
       }
 
-      const cantidad = leerEnteroPositivo(cantidad_recibida ?? solicitud.cantidad);
-      if (!cantidad || cantidad > solicitud.cantidad) {
-        throw { status: 400, mensaje: 'La cantidad recibida debe ser un entero entre 1 y la cantidad aprobada' };
+      const cantidad = lotes.reduce((total, fila) => total + (fila.cantidad ?? solicitud.cantidad), 0);
+      if (cantidad > solicitud.cantidad) {
+        throw { status: 400, mensaje: 'La suma de los lotes supera la cantidad aprobada.' };
       }
-
       const producto = await Producto.findByPk(solicitud.producto_id, { transaction: t, lock: t.LOCK.NO_KEY_UPDATE });
       if (!producto?.activo) throw { status: 404, mensaje: 'Producto no encontrado o inactivo' };
-      const errorFecha = validarFechaVencimiento(fecha_vencimiento, producto.maneja_vencimiento);
-      if (errorFecha) throw { status: 400, mensaje: errorFecha };
       await obtenerProveedorActivo(solicitud.proveedor_id, t);
-
-      await crearLote({
-        producto,
-        proveedor_id: solicitud.proveedor_id,
-        cantidad,
-        fecha_vencimiento: producto.maneja_vencimiento ? fecha_vencimiento : null,
-        usuario_id: req.usuario.id,
-        solicitud_id: solicitud.id,
-        codigo_lote: codigo,
-        costo_unitario: costo,
-      }, t);
+      const filasValidadas = lotes.map(lote => {
+        if (!producto.maneja_vencimiento && lote.fecha_vencimiento != null && lote.fecha_vencimiento !== '') {
+          throw { status: 400, mensaje: 'El producto no tiene activado el control de vencimiento.' };
+        }
+        const errorFecha = validarFechaVencimiento(lote.fecha_vencimiento, producto.maneja_vencimiento);
+        if (errorFecha) throw { status: 400, mensaje: errorFecha };
+        return {
+          ...lote, proveedor_id: solicitud.proveedor_id,
+          cantidad: lote.cantidad ?? solicitud.cantidad,
+          fecha_vencimiento: producto.maneja_vencimiento ? lote.fecha_vencimiento : null,
+          usuario_id: req.usuario.id, solicitud_id: solicitud.id,
+        };
+      });
+      await crearLotes(producto, filasValidadas, t);
       await solicitud.update({ estado: 'Completada' }, { transaction: t });
 
       const consulta = { include: INCLUDE_SOLICITUD, transaction: t };
@@ -682,7 +713,77 @@ const completarSolicitud = async (req, res) => {
   }
 };
 
+const cambiarBloqueo = async (req, res) => {
+  try {
+    const { bloqueado, version, motivo } = req.body ?? {};
+    if (typeof bloqueado !== 'boolean' || !Number.isSafeInteger(version) || version < 0 ||
+        typeof motivo !== 'string' || motivo.length > 255 || !/(?:\p{L}.*){3}/su.test(motivo)) {
+      throw { status: 400, mensaje: 'Revisa la acción y describe el motivo con al menos tres letras.' };
+    }
+    if (!bloqueado && !['Administrador', 'SuperAdmin'].includes(req.usuario.rol)) {
+      throw { status: 403, mensaje: 'Solo un administrador puede liberar el lote.' };
+    }
+    const resultado = await sequelize.transaction(async t => {
+      await verificarOperador(req.usuario, t);
+      const entrada = await EntradaMercaderia.findByPk(req.params.id, { transaction: t });
+      if (!entrada) throw { status: 404, mensaje: 'Entrada no encontrada.' };
+      await Producto.findByPk(entrada.producto_id, { transaction: t, lock: t.LOCK.NO_KEY_UPDATE });
+      const grupo = await EntradaMercaderia.findAll({
+        where: grupoLote(entrada), transaction: t, lock: t.LOCK.UPDATE,
+      });
+      const actual = grupo.find(e => e.id === entrada.id);
+      if (!actual || actual.historial_bloqueo.length !== version || actual.bloqueado === bloqueado) {
+        throw { status: 409, mensaje: 'El estado del lote cambió. Revisa las entradas.' };
+      }
+      const evento = { bloqueado, motivo: motivo.trim(), usuario_id: req.usuario.id,
+        responsable: req.usuario.nombre, fecha: new Date().toISOString() };
+      for (const e of grupo) {
+        await e.update({ bloqueado, historial_bloqueo: [...e.historial_bloqueo, evento] }, { transaction: t });
+      }
+      return { entradas: grupo.length, bloqueado };
+    });
+    res.json(resultado);
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ mensaje: err.mensaje });
+    console.error('Error en cambiarBloqueo:', err);
+    res.status(500).json({ mensaje: 'No se pudo cambiar el estado del lote.' });
+  }
+};
+
+// Reconstruir la venta desde los consumos aún vigentes y las unidades ya
+// devueltas. No exponer datos personales ni importes al personal de almacén.
+const ventasLote = async (req, res) => {
+  try {
+    const entrada = await EntradaMercaderia.findByPk(req.params.id);
+    if (!entrada) return res.status(404).json({ mensaje: 'Entrada no encontrada.' });
+    const grupo = await EntradaMercaderia.findAll({ where: grupoLote(entrada), attributes: ['id'] });
+    const ventas = await sequelize.query(`
+      WITH movimientos AS (
+        SELECT d.venta_id, c.cantidad, 0 AS devuelta
+        FROM consumos_lote c JOIN detalle_ventas d ON d.id = c.detalle_venta_id
+        WHERE c.tipo = 'Venta' AND c.entrada_id IN (:ids)
+        UNION ALL
+        SELECT v.id, 0, (l->>'cantidad')::integer
+        FROM ventas v
+        CROSS JOIN LATERAL jsonb_array_elements(v.emision #> '{devolucion,operaciones}') op
+        CROSS JOIN LATERAL jsonb_array_elements(op->'lineas') fila
+        CROSS JOIN LATERAL jsonb_array_elements(fila->'lotes') l
+        WHERE (l->>'entrada_id')::integer IN (:ids)
+      )
+      SELECT v.id, v."createdAt", SUM(m.cantidad)::int AS pendiente, SUM(m.devuelta)::int AS devuelta
+      FROM movimientos m JOIN ventas v ON v.id = m.venta_id
+      GROUP BY v.id ORDER BY v.id DESC
+    `, { replacements: { ids: grupo.map(e => e.id) }, type: sequelize.QueryTypes.SELECT });
+    return res.json(ventas);
+  } catch (err) {
+    console.error('Error en ventasLote:', err);
+    res.status(500).json({ mensaje: 'No se pudo consultar el historial del lote.' });
+  }
+};
+
 module.exports = {
+  ventasLote,
+  cambiarBloqueo,
   registrarEntrada,
   listarEntradas,
   registrarBaja,
