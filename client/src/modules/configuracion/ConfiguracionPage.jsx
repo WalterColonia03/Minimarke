@@ -61,6 +61,9 @@ export default function ConfiguracionPage() {
     setError('');
     setExito('');
 
+    if (!/\p{L}/u.test(form.nombre_empresa) || !/\p{L}/u.test(form.direccion) || form.direccion.trim().length < 3) {
+      return setError('Ingresa un nombre y una dirección del negocio con letras.');
+    }
     if (!rucValido(form.ruc) || !/^(10|20)/.test(form.ruc)) {
       return setError('Revisa el RUC del emisor y su dígito de control.');
     }
@@ -210,10 +213,9 @@ export default function ConfiguracionPage() {
                 name="ruc"
                 value={form.ruc}
                 onChange={(e) => {
-                  cambiar({ target: { name: 'ruc', value: e.target.value.replace(/\D/g, '').slice(0, 11) } });
+                  cambiar({ target: { name: 'ruc', value: e.target.value } });
                   setConfirmarCambioRuc(false);
                 }}
-                maxLength={11}
                 required
                 placeholder="20999999981"
                 className="flex-1 rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
@@ -294,9 +296,8 @@ export default function ConfiguracionPage() {
                 name="serie_boleta"
                 value={form.serie_boleta}
                 onChange={(e) =>
-                  cambiar({ target: { name: 'serie_boleta', value: e.target.value.toUpperCase().slice(0, 4) } })
+                  cambiar({ target: { name: 'serie_boleta', value: e.target.value.toUpperCase() } })
                 }
-                maxLength={4}
                 required
                 placeholder="B001"
                 className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm uppercase focus:outline-none focus:ring-2 focus:ring-indigo-400"
@@ -311,9 +312,8 @@ export default function ConfiguracionPage() {
                 name="serie_factura"
                 value={form.serie_factura}
                 onChange={(e) =>
-                  cambiar({ target: { name: 'serie_factura', value: e.target.value.toUpperCase().slice(0, 4) } })
+                  cambiar({ target: { name: 'serie_factura', value: e.target.value.toUpperCase() } })
                 }
-                maxLength={4}
                 required
                 placeholder="F001"
                 className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm uppercase focus:outline-none focus:ring-2 focus:ring-indigo-400"

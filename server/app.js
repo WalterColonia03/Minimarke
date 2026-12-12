@@ -74,6 +74,7 @@ app.use(async (req, res, next) => {
 });
 
 // ─── Rutas ────────────────────────────────────────────────────────────────────
+app.use('/api', require('./middlewares/filtros'));
 app.use('/api/auth',       authRoutes);
 app.use('/api/usuarios',   usuarioRoutes);
 app.use('/api/categorias', categoriaRoutes);

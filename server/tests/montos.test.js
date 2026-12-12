@@ -308,6 +308,8 @@ test('Boleta con DNI local exige nombre y rechaza documentos o clientes contradi
   };
   for (const cambio of [
     { cliente_dni: '00998877' }, { cliente_tipo_documento: 'constructor' },
+    { cliente_nombre: 'A..' }, { cliente_numero_documento: '000000009' },
+    { monto_digital: 1 }, { referencia_digital: 'OP1234' },
     { cliente_nombre: '' }, { cliente_nombre: 12345 }, { cliente_numero_documento: '123' },
   ]) {
     assert.equal((await ejecutar(registrar, { ...base, ...cambio })).codigo, 400);

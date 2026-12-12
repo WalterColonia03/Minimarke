@@ -9,6 +9,7 @@ const usuarioController          = require('../controllers/usuario.controller');
 const { verificarToken, verificarRol } = require('../middlewares/auth.middleware');
 
 const router = Router();
+router.param('id', require('../middlewares/id'));
 
 // Todas las rutas de este módulo requieren autenticación
 router.use(verificarToken);

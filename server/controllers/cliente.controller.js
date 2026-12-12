@@ -1,5 +1,7 @@
 const { Cliente, Venta } = require('../models');
 
+const { validarDocumento } = require('../utils/documentos');
+
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // Solo lectura: consulta si ya existe un cliente con ese DNI, sin crearlo.
@@ -10,7 +12,7 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const buscarPorDni = async (req, res) => {
   try {
     const { dni } = req.params;
-    if (!/^\d{8}$/.test(dni)) {
+    if (validarDocumento('DNI', dni)) {
       return res.status(400).json({ mensaje: 'DNI inválido' });
     }
 
@@ -52,9 +54,13 @@ const listar = async (req, res) => {
 const actualizar = async (req, res) => {
   try {
     const { id } = req.params;
-    const { email } = req.body;
+    const { email: valor } = req.body;
+    if (valor !== null && typeof valor !== 'string') {
+      return res.status(400).json({ mensaje: 'Revisa el cliente y el correo.' });
+    }
+    const email = valor?.trim();
 
-    if (email && !EMAIL_REGEX.test(email)) {
+    if (email && (email.length > 254 || email.includes('..') || !EMAIL_REGEX.test(email))) {
       return res.status(400).json({ mensaje: 'Formato de email inválido' });
     }
 

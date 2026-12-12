@@ -130,11 +130,9 @@ export default function ReportesPage() {
     cargarStockCritico(umbral, true);
   }, [stockVersion]);
 
+  const umbralValido = /^\d+$/.test(umbralInput) && Number(umbralInput) <= 2147483647;
   const aplicarUmbral = () => {
-    const val = parseInt(umbralInput, 10);
-    if (!isNaN(val) && val >= 0) {
-      setUmbral(val);
-    }
+    if (umbralValido) setUmbral(Number(umbralInput));
   };
 
   const generarPDF = async () => {
@@ -646,9 +644,10 @@ export default function ReportesPage() {
               onKeyDown={(e) => e.key === 'Enter' && aplicarUmbral()}
               className="w-20 rounded-lg border border-gray-200 px-3 py-1.5 text-sm text-center focus:outline-none focus:ring-2 focus:ring-indigo-400"
             />
+            {!umbralValido && <span role="alert" className="text-xs text-red-700">Ingresa un entero de 0 a 2147483647.</span>}
             <button
               onClick={aplicarUmbral}
-              disabled={cargandoStock}
+              disabled={cargandoStock || !umbralValido}
               className="flex items-center gap-1.5 rounded-lg bg-[#6366f1] px-3 py-1.5 text-sm text-white transition-colors hover:bg-indigo-600 disabled:opacity-70"
             >
               {cargandoStock

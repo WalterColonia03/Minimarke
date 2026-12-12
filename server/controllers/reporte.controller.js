@@ -181,7 +181,7 @@ const ventasPorMetodoPago = async (req, res) => {
 const stockCritico = async (req, res) => {
   try {
     const { umbral } = req.query;
-    const limite = parseInt(umbral) || 5;
+    const limite = Number(umbral ?? 5);
 
     const productos = await Producto.findAll({
       where: {
