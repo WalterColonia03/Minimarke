@@ -7,7 +7,7 @@ import useToast from '../../hooks/useToast';
 import { useAuth } from '../../context/AuthContext';
 import { rolSatisface } from '../../utils/roles';
 import { useStockSync } from '../../context/StockSyncContext';
-import { generarComprobantePDF, construirNumeroComprobante } from '../../utils/comprobante';
+import { afectaciones, generarComprobantePDF, construirNumeroComprobante } from '../../utils/comprobante';
 import { obtenerEstadoDocumentoInterno } from '../../utils/estadoDocumento';
 
 // Mismo catálogo que MOTIVOS_PERDIDA_DEVOLUCION en venta.controller.js.
@@ -380,12 +380,19 @@ export default function HistorialVentasPage() {
               {detalleVenta.emision ? (
                 <div className="break-words rounded-lg bg-gray-50 p-3 text-xs text-gray-700">
                   <p className="font-semibold">{detalleVenta.emision.empresa.nombre}</p>
-                  <p>RUC {detalleVenta.emision.empresa.ruc} · IGV {detalleVenta.emision.igv_porcentaje}% · S/ {(detalleVenta.emision.igv_centimos / 100).toFixed(2)}</p>
+                  <p>RUC {detalleVenta.emision.empresa.ruc} · IGV total S/ {(detalleVenta.emision.igv_centimos / 100).toFixed(2)}</p>
                 </div>
               ) : (
                 <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-900">
                   Registro histórico parcial. Faltan el emisor y el IGV originales. Los nombres del vendedor y los productos provienen de las fichas actuales.
                 </p>
+              )}
+              <p className="text-xs font-medium text-amber-800">Simulación académica sin valor tributario. No se envía a SUNAT.</p>
+              {detalleVenta.tipo_comprobante === 'Factura' && (
+                <div className="break-words text-xs text-gray-700">
+                  <p className="font-semibold">{detalleVenta.cliente_razon_social} · RUC {detalleVenta.cliente_ruc}</p>
+                  <p>{detalleVenta.cliente_direccion}</p>
+                </div>
               )}
               {detalleVenta.estado === 'Anulada' && (
                 <div className="rounded-lg bg-red-50 p-3 text-red-700">
@@ -479,6 +486,7 @@ export default function HistorialVentasPage() {
                     <div>
                       <p className="font-medium text-gray-700">{d.producto?.nombre || 'Producto'}</p>
                       <p className="text-xs text-gray-400">{d.producto?.marca || ''} x{d.cantidad}</p>
+                      {d.tributo && <p className="text-xs text-gray-600">{afectaciones[d.tributo.codigo]} · IGV {d.tributo.porcentaje}% · S/ {(d.tributo.igv_centimos / 100).toFixed(2)}</p>}
                     </div>
                     <span className="font-medium text-gray-800">S/. {Number(d.subtotal).toFixed(2)}</span>
                   </div>
@@ -503,7 +511,7 @@ export default function HistorialVentasPage() {
                   className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-600 disabled:opacity-60"
                 >
                   {descargandoComprobante ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
-                  {detalleVenta.tipo_comprobante === 'Factura' ? 'Descargar Factura PDF' : 'Descargar Boleta PDF'}
+                  {detalleVenta.tipo_comprobante === 'Factura' ? 'Descargar factura simulada (PDF)' : 'Descargar boleta simulada (PDF)'}
                 </button>
               )}
             </div>

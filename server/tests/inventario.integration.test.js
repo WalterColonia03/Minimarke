@@ -173,6 +173,53 @@ test('Recepciones, saldos y mermas con PostgreSQL', { skip: !urlPruebas }, async
     assert.equal((await p.reload()).stock, 4);
   });
 
+  await t.test('la migración del IGV conserva productos anteriores y las clasificaciones posteriores', async () => {
+    const { migrar } = require('../scripts/migrar_afectacion_igv');
+    const previo = await producto('Producto anterior al IGV', { precio: 3.5 });
+    await sequelize.getQueryInterface().removeColumn('productos', 'afectacion_igv');
+    await sequelize.query('DROP INDEX IF EXISTS ventas_serie_numero_unico');
+    const antes = await migrar(sequelize);
+    assert.equal(antes.columna, false);
+    assert.equal(antes.indice_unico, false);
+    const despues = await migrar(sequelize, true);
+    assert.equal(despues.restriccion, true);
+    assert.equal(despues.indice_unico, true);
+    assert.equal(despues.duplicados, 0);
+    assert.equal((await previo.reload()).afectacion_igv, '10');
+    assert.equal(Number(previo.precio), 3.5);
+    await previo.update({ afectacion_igv: '20' });
+    assert.equal((await migrar(sequelize, true)).restriccion, true);
+    assert.equal((await previo.reload()).afectacion_igv, '20');
+    await assert.rejects(
+      sequelize.query("UPDATE productos SET afectacion_igv = '99' WHERE id = $1", { bind: [previo.id] }),
+      (err) => err.original?.code === '23514'
+    );
+  });
+
+  await t.test('el catálogo valida el IGV, conserva ediciones parciales y evita cambios simultáneos', async () => {
+    const crear = (afectacion_igv) => llamar('POST', '/productos', {
+      nombre: 'Producto de venta exonerada', marca: 'Prueba', precio: 7, afectacion_igv,
+    });
+    for (const codigo of ['99', ' 10', null, 20, ['30']]) {
+      assert.equal((await crear(codigo)).estado, 400);
+    }
+    const alta = await crear('20');
+    assert.equal(alta.estado, 201);
+    assert.equal(alta.datos.afectacion_igv, '20');
+    const ruta = '/productos/' + alta.datos.id;
+    assert.equal((await llamar('PUT', ruta, { afectacion_igv: '30' })).estado, 409);
+    assert.equal((await llamar('PUT', ruta, { afectacion_igv: '00', version: alta.datos.version })).estado, 400);
+    const editar = (afectacion_igv, rol) => llamar('PUT', ruta, { afectacion_igv, version: alta.datos.version }, rol);
+    const cambios = await Promise.all([editar('30', 'Administrador'), editar('10', 'SuperAdmin')]);
+    assert.deepEqual(cambios.map(c => c.estado).sort(), [200, 409]);
+    const confirmado = cambios.find(c => c.estado === 200).datos;
+    assert.ok(['10', '30'].includes(confirmado.afectacion_igv));
+    const parcial = await llamar('PUT', ruta, { precio: 8, version: confirmado.version });
+    assert.equal(parcial.datos.afectacion_igv, confirmado.afectacion_igv);
+    const activos = await llamar('GET', '/productos/activos');
+    assert.equal(activos.datos.find(p => p.id === alta.datos.id).afectacion_igv, confirmado.afectacion_igv);
+  });
+
   await t.test('las altas concurrentes conservan una sola identidad y los códigos vacíos se pueden editar', async () => {
     const alta = (nombre, marca, rol) => llamar('POST', '/productos', { nombre, marca, precio: 7 }, rol);
     const dos = await Promise.all([alta('Catálogo simultáneo', 'QA'), alta(' CATÁLOGO SIMULTÁNEO ', 'qa', 'SuperAdmin')]);

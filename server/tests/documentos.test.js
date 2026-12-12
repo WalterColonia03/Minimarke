@@ -3,6 +3,21 @@ const assert = require('node:assert/strict');
 const { exigeIdentificacion, TIPOS_DOCUMENTO, validarDocumento, normalizarNumeroDocumento, NOMBRE_VALIDO } = require('../utils/documentos');
 const { planReembolso } = require('../services/caja.service');
 
+test('Caja y servidor validan el mismo RUC de ejemplo y los datos simulados del comprador', async () => {
+  const caja = await import('../../client/src/utils/documentos.js');
+  for (const reglas of [caja, require('../utils/documentos')]) {
+    assert.equal(reglas.rucValido('20999999990'), true);
+    for (const invalido of ['20999999991', '2099999999', '99999999999', 20999999990, null]) {
+      assert.equal(reglas.rucValido(invalido), false);
+    }
+    assert.equal(reglas.razonSocialValida('Mercado Ejemplo S.A.C.'), true);
+    assert.equal(reglas.razonSocialValida('     '), false);
+    assert.equal(reglas.razonSocialValida('1234'), false);
+    assert.equal(reglas.direccionValida('Av. Ejemplo 123, Lima'), true);
+    assert.equal(reglas.direccionValida('A'.repeat(201)), false);
+  }
+});
+
 test('S/ 700.00 exactos no exigen identificación; S/ 700.10 sí', () => {
   assert.equal(exigeIdentificacion(700), false);
   assert.equal(exigeIdentificacion(699.9), false);

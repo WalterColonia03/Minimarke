@@ -37,6 +37,12 @@ const Producto = sequelize.define('Producto', {
       min: 0.01,
     },
   },
+  afectacion_igv: {
+    type: DataTypes.STRING(2),
+    allowNull: false,
+    defaultValue: '10',
+    validate: { isIn: [['10', '20', '30']] },
+  },
   stock: {
     type: DataTypes.INTEGER,
     defaultValue: 0,

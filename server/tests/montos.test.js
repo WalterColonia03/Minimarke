@@ -17,10 +17,11 @@ const modelos = {
   Turno: { findOne: async () => turno, findByPk: async () => turno, create: async () => turno },
   Producto: {
     findAll: async () => [],
-    findByPk: async (id) => ({ id, activo: true, stock: 10, nombre: 'Producto', precio: precios[id - 1] }),
+    findByPk: async (id) => ({ id, activo: true, stock: 10, nombre: 'Producto', afectacion_igv: '10', precio: precios[id - 1] }),
   },
-  Configuracion: { findByPk: async () => ({ igv: 18, qr_pago: 'data:image/png;base64,AAAA', save: async () => {} }) },
+  Configuracion: { findByPk: async () => ({ igv: 18, serie_boleta: 'B001', serie_factura: 'F001', qr_pago: 'data:image/png;base64,AAAA', save: async () => {} }) },
   Venta: {
+    max: async () => ventas.length,
     findOne: async () => null,
     findByPk: async () => ({ ...ventas.at(-1), usuario: { id: 1 }, detalles: [] }),
     create: async (venta) => {
@@ -35,7 +36,7 @@ const modelos = {
     findOne: async () => null,
   },
   BajaInventario: { create: async (baja) => { bajas.push(baja); return { id: bajas.length, ...baja }; } },
-  Cliente: { findOne: async () => null, findOrCreate: async () => [{ id: 1 }] },
+  Cliente: { findOne: async () => null, findOrCreate: async ({ defaults }) => [{ id: 1, ...defaults }, true] },
 };
 
 function simularModulo(ruta, exports) {
@@ -256,6 +257,54 @@ test('S/ 700.0 exactos se vende como boleta simple', async () => {
   } finally {
     precios[0] = anterior;
   }
+});
+
+test('Factura simulada valida los datos manuales y detecta cambios en un reintento', async (t) => {
+  const base = {
+    metodo_pago: 'Efectivo', monto_recibido: 0.3, items, tipo_comprobante: 'Factura',
+    operacion_id: '123e4567-e89b-42d3-a456-426614170005',
+    cliente_ruc: '20999999990', cliente_razon_social: 'Mercado  Ejemplo S.A.C.',
+    cliente_direccion: 'Av. Ejemplo 123, Lima',
+  };
+  const cantidadVentas = ventas.length;
+  for (const cambio of [
+    { cliente_ruc: '20999999991' }, { cliente_razon_social: ' ' },
+    { cliente_direccion: null }, { cliente_nombre: 'Nombre' },
+    { cliente_direccion: 'A'.repeat(201) }, { cliente_tipo_documento: 'DNI' },
+    { tipo_comprobante: 'Boleta' }, { tipo_comprobante: 'Otro' },
+  ]) {
+    assert.equal((await ejecutar(registrar, { ...base, ...cambio })).codigo, 400);
+  }
+  t.mock.method(modelos.Venta, 'findOne', async ({ where }) =>
+    ventas.find(v => v.operacion_id === where?.operacion_id) || null);
+  const cobro = await ejecutar(registrar, base);
+  assert.equal(cobro.codigo, 201, cobro.datos.mensaje);
+  assert.equal(cobro.datos.cliente_razon_social, 'Mercado Ejemplo S.A.C.');
+  assert.equal(cobro.datos.cliente_direccion, base.cliente_direccion);
+  assert.equal(cobro.datos.cliente_numero_documento, null);
+  for (const cambio of [{ cliente_direccion: 'Otra calle 55' }, { cliente_razon_social: 'Otra empresa' }]) {
+    assert.equal((await ejecutar(registrar, { ...base, ...cambio })).codigo, 409);
+  }
+  assert.equal(ventas.length, cantidadVentas + 1);
+});
+
+test('Boleta con DNI local exige nombre y rechaza documentos o clientes contradictorios', async (t) => {
+  const base = {
+    metodo_pago: 'Efectivo', monto_recibido: 0.3, items,
+    cliente_tipo_documento: 'DNI', cliente_numero_documento: '00112233', cliente_nombre: 'Ana Pérez',
+  };
+  for (const cambio of [
+    { cliente_dni: '00998877' }, { cliente_tipo_documento: 'constructor' },
+    { cliente_nombre: '' }, { cliente_nombre: 12345 }, { cliente_numero_documento: '123' },
+  ]) {
+    assert.equal((await ejecutar(registrar, { ...base, ...cambio })).codigo, 400);
+  }
+  t.mock.method(modelos.Cliente, 'findOrCreate', async () => [{ id: 1, nombre: 'ANA PÉREZ' }, false]);
+  const cobro = await ejecutar(registrar, base);
+  assert.equal(cobro.codigo, 201, cobro.datos.mensaje);
+  assert.equal(cobro.datos.cliente_dni, '00112233');
+  assert.equal(cobro.datos.cliente_nombre, 'Ana Pérez');
+  assert.equal((await ejecutar(registrar, { ...base, cliente_nombre: 'Otra Persona' })).codigo, 409);
 });
 
 test('El cobro exige operacion_id y un número de operación distinto por depósito digital', async () => {

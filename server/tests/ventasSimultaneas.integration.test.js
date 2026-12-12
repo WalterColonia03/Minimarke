@@ -74,7 +74,7 @@ test('Ventas y turnos simultáneos con PostgreSQL', { skip: !urlPruebas }, async
     const apertura = await llamar('POST', '/caja/abrir', { monto_apertura: 500 });
     assert.equal(apertura.estado, 201, JSON.stringify(apertura));
     return {
-      id,
+      id, llamar,
       turno: apertura.datos.id,
       consultar: idVenta => llamar('GET', '/ventas/' + idVenta),
       vender: (...productos) => llamar('POST', '/ventas', {
@@ -301,5 +301,49 @@ test('Ventas y turnos simultáneos con PostgreSQL', { skip: !urlPruebas }, async
     assert.deepEqual(anulacion.datos.emision, original.emision);
     assert.deepEqual(anulacion.datos.detalles, original.detalles);
     await item.verificarStock(1);
+  });
+
+  await t.test('el impuesto mixto sobrevive a una edición y cada serie reanuda su numeración', async () => {
+    const caja = await vendedor(9);
+    const config = await Configuracion.findByPk(1);
+    await config.update({ serie_boleta: 'BA01', igv: 18 });
+    const a = await producto('Gravado', 3);
+    const b = await producto('Exonerado', 1);
+    const c = await producto('Inafecto', 1);
+    await Producto.update({ afectacion_igv: '20' }, { where: { id: b.id } });
+    await Producto.update({ afectacion_igv: '30' }, { where: { id: c.id } });
+    const compra = await caja.llamar('POST', '/ventas', {
+      operacion_id: randomUUID(), metodo_pago: 'Efectivo', monto_recibido: 30, total_esperado: 30,
+      items: [a, b, c].map(p => ({ producto_id: p.id, cantidad: 1 })),
+    });
+    assert.equal(compra.estado, 201, JSON.stringify(compra));
+    assert.equal(compra.datos.numero_comprobante, 1);
+    assert.equal(compra.datos.emision.igv_centimos, 153);
+    assert.equal(compra.datos.emision.base_centimos, 2847);
+    await Producto.update({ afectacion_igv: '10' }, { where: { id: b.id } });
+    const copia = (await caja.consultar(compra.datos.id)).datos;
+    assert.deepEqual(copia.detalles.map(d => d.tributo.codigo), ['10', '20', '30']);
+    assert.deepEqual(copia.detalles.map(d => d.tributo.igv_centimos), [153, 0, 0]);
+    assert.equal((await caja.devolver(copia)).estado, 200);
+    await config.update({ serie_boleta: 'BA02' });
+    assert.equal((await caja.vender(a)).datos.numero_comprobante, 1);
+    await config.update({ serie_boleta: 'BA01' });
+    assert.equal((await caja.vender(a)).datos.numero_comprobante, 2);
+  });
+
+  await t.test('dos cajas facturan simultáneamente y el comprador queda vinculado una sola vez', async () => {
+    const cajas = await Promise.all([vendedor(10), vendedor(11)]);
+    const productos = await Promise.all([producto('Pera'), producto('Manzana')]);
+    const clientes = { cliente_ruc: '20999999990', cliente_razon_social: 'Comercial Demo SAC', cliente_direccion: 'Jr. Uno 125' };
+    const respuestas = await Promise.all(cajas.map((caja, i) => caja.llamar('POST', '/ventas', {
+      operacion_id: randomUUID(), tipo_comprobante: 'Factura', ...clientes, metodo_pago: 'Efectivo',
+      total_esperado: 10, monto_recibido: 10, items: [{ producto_id: productos[i].id, cantidad: 1 }],
+    })));
+    assert.deepEqual(respuestas.map(r => r.estado), [201, 201], JSON.stringify(respuestas));
+    assert.deepEqual(respuestas.map(r => r.datos.numero_comprobante).sort(), [1, 2]);
+    assert.equal(respuestas[0].datos.cliente.id, respuestas[1].datos.cliente.id);
+    assert.equal(respuestas[0].datos.serie_comprobante, 'F001');
+    const { crearPDF } = await import('../../client/src/utils/pdfSimulado.js');
+    assert.equal(crearPDF(respuestas[0].datos).getNumberOfPages(), 1);
   });
 });

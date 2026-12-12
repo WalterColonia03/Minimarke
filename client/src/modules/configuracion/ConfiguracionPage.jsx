@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
-import { Settings, Search, Loader2 } from 'lucide-react';
+import { Settings } from 'lucide-react';
+import { rucValido } from '../../utils/documentos';
 import api from '../../utils/axios';
 import { notificarConfiguracionActualizada } from '../../hooks/useConfiguracion';
 import { leerMonto, propsMonto, REGLA_MONTO } from '../../utils/format';
@@ -22,19 +23,8 @@ export default function ConfiguracionPage() {
   const [mensajeQr, setMensajeQr] = useState('');
   const [errorQr, setErrorQr] = useState('');
   const [guardando, setGuardando] = useState(false);
-  const [buscandoRuc, setBuscandoRuc] = useState(false);
   const [exito, setExito] = useState('');
   const [error, setError] = useState('');
-  // true cuando nombre_empresa vino de una consulta a SUNAT exitosa: el
-  // nombre oficial no debería poder editarse a mano en ese caso. Se
-  // resetea apenas cambia el RUC, porque ese nombre ya no corresponde al
-  // RUC que quedó escrito.
-  const [nombreDesdeSunat, setNombreDesdeSunat] = useState(false);
-  // RUC tal como estaba guardado al cargar la página — sirve para detectar si
-  // el usuario lo está cambiando a uno distinto, ya que el sistema no tiene
-  // forma de verificar que un RUC realmente le pertenezca al negocio (no hay
-  // integración con SUNAT para eso), así que lo único que se puede hacer es
-  // pedir confirmación explícita antes de guardar un RUC nuevo.
   const [rucOriginal, setRucOriginal] = useState('');
   const [confirmarCambioRuc, setConfirmarCambioRuc] = useState(false);
 
@@ -47,7 +37,7 @@ export default function ConfiguracionPage() {
           ruc: data.ruc,
           direccion: data.direccion,
           telefono: data.telefono,
-          igv: String(data.igv),
+          igv: '18',
           monto_minimo_apertura: String(Number(data.monto_minimo_apertura ?? 500)),
           serie_boleta: data.serie_boleta || 'B001',
           serie_factura: data.serie_factura || 'F001',
@@ -64,26 +54,6 @@ export default function ConfiguracionPage() {
     setError('');
   };
 
-  const buscarRuc = async () => {
-    if (!/^(10|20)\d{9}$/.test(form.ruc)) return;
-    setBuscandoRuc(true);
-    setError('');
-    setExito('');
-    try {
-      const { data } = await api.get(`/consulta/ruc/${form.ruc}`);
-      setForm((f) => ({
-        ...f,
-        nombre_empresa: data.razon_social || f.nombre_empresa,
-        direccion: data.direccion || f.direccion,
-      }));
-      if (data.razon_social) setNombreDesdeSunat(true);
-    } catch (err) {
-      setError(err.response?.data?.mensaje || 'No se encontró información para ese RUC');
-    } finally {
-      setBuscandoRuc(false);
-    }
-  };
-
   const TELEFONO_REGEX = /^(9\d{8}|0\d{1,3}-?\d{6,7})$/;
 
   const guardar = async (e) => {
@@ -91,29 +61,22 @@ export default function ConfiguracionPage() {
     setError('');
     setExito('');
 
-    if (!/^(10|20)\d{9}$/.test(form.ruc)) {
-      return setError('El RUC debe tener 11 dígitos y empezar con 10 o 20');
+    if (!rucValido(form.ruc) || !/^(10|20)/.test(form.ruc)) {
+      return setError('Revisa el RUC del emisor y su dígito de control.');
     }
 
     if (!TELEFONO_REGEX.test(form.telefono.trim())) {
       return setError('El teléfono debe ser un celular (9XXXXXXXX) o un fijo con código de área (ej. 044-123456)');
     }
 
-    const igvNum = Number(form.igv);
-    if (!/^\d+$/.test(form.igv) || igvNum < 0 || igvNum > 100) {
-      return setError('El IGV debe ser un número entero entre 0 y 100');
-    }
+    const igvNum = 18;
     const minimoApertura = leerMonto(form.monto_minimo_apertura);
     if (!Number.isFinite(minimoApertura) || minimoApertura < 0 || minimoApertura > 5000) {
       return setError(`El monto mínimo de apertura debe estar entre S/ 0 y S/ 5000. ${REGLA_MONTO}`);
     }
 
-    const serieRegex = /^[A-Z]\d{3}$/;
-    if (!serieRegex.test(form.serie_boleta.toUpperCase())) {
-      return setError('La serie de boleta debe tener el formato: 1 letra + 3 dígitos (ej. B001)');
-    }
-    if (!serieRegex.test(form.serie_factura.toUpperCase())) {
-      return setError('La serie de factura debe tener el formato: 1 letra + 3 dígitos (ej. F001)');
+    if (!/^B[A-Z0-9]{3}$/.test(form.serie_boleta) || !/^F[A-Z0-9]{3}$/.test(form.serie_factura)) {
+      return setError('Usa B para boletas y F para facturas, seguidas de tres letras o dígitos.');
     }
 
     // El RUC cambió respecto al guardado: no hay forma de verificar que el
@@ -219,8 +182,7 @@ export default function ConfiguracionPage() {
 
       <div className="rounded-2xl border border-gray-100 bg-white p-6 shadow-sm">
         <p className="mb-5 text-sm text-gray-500">
-          Estos datos aparecen en los registros internos de venta. Este sistema no emite ni envía comprobantes electrónicos a SUNAT.
-          Actualízalos con la información real del negocio antes de salir a producción.
+          Los PDF son simulaciones académicas sin valor tributario. Usa datos ficticios. Los cambios solo afectan a ventas futuras.
         </p>
 
         <form onSubmit={guardar} className="space-y-4">
@@ -233,24 +195,9 @@ export default function ConfiguracionPage() {
               name="nombre_empresa"
               value={form.nombre_empresa}
               onChange={cambiar}
-              readOnly={nombreDesdeSunat}
-              required
-              className={`w-full rounded-lg border px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400 ${
-                nombreDesdeSunat ? 'border-gray-200 bg-gray-50 text-gray-600' : 'border-gray-200'
-              }`}
+              required maxLength={255}
+              className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
             />
-            {nombreDesdeSunat ? (
-              <p className="mt-1 text-xs text-gray-400">
-                Nombre oficial según SUNAT — no editable.{' '}
-                <button
-                  type="button"
-                  onClick={() => setNombreDesdeSunat(false)}
-                  className="font-medium text-indigo-500 hover:underline"
-                >
-                  Editar manualmente
-                </button>
-              </p>
-            ) : null}
           </div>
 
           <div>
@@ -264,24 +211,13 @@ export default function ConfiguracionPage() {
                 value={form.ruc}
                 onChange={(e) => {
                   cambiar({ target: { name: 'ruc', value: e.target.value.replace(/\D/g, '').slice(0, 11) } });
-                  setNombreDesdeSunat(false);
                   setConfirmarCambioRuc(false);
                 }}
-                onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), buscarRuc())}
                 maxLength={11}
                 required
-                placeholder="20123456789"
+                placeholder="20999999981"
                 className="flex-1 rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
               />
-              <button
-                type="button"
-                onClick={buscarRuc}
-                disabled={!/^(10|20)\d{9}$/.test(form.ruc) || buscandoRuc}
-                title="Consultar SUNAT"
-                className="rounded-lg bg-indigo-500 px-3 py-2 text-white transition-colors hover:bg-indigo-600 disabled:opacity-50"
-              >
-                {buscandoRuc ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-              </button>
             </div>
             {form.ruc.length > 0 && form.ruc.length < 11 && (
               <p className="mt-1 text-xs text-red-500">El RUC debe tener 11 dígitos</p>
@@ -297,7 +233,7 @@ export default function ConfiguracionPage() {
             </label>
             <input
               type="text"
-              name="direccion"
+              name="direccion" maxLength={255}
               value={form.direccion}
               onChange={cambiar}
               required
@@ -326,15 +262,10 @@ export default function ConfiguracionPage() {
             <input
               type="number"
               name="igv"
-              value={form.igv}
-              onChange={cambiar}
-              min={0}
-              max={100}
-              step={1}
-              required
-              className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+              value={form.igv} readOnly
+              className="w-full rounded-lg border border-gray-200 bg-gray-50 px-4 py-2 text-sm"
             />
-            <p className="mt-1 text-xs text-gray-400">Actualmente en Perú: 18%</p>
+            <p className="mt-1 text-xs text-gray-500">Tasa general. Marca las excepciones en cada ficha de producto.</p>
           </div>
 
           <div>
@@ -389,7 +320,7 @@ export default function ConfiguracionPage() {
               />
             </div>
           </div>
-          <p className="-mt-3 text-xs text-gray-400">Formato SUNAT: 1 letra + 3 dígitos. Se usan para numerar boletas y facturas (ej. B001-00000023).</p>
+          <p className="-mt-3 text-xs text-gray-400">Usa B para boletas y F para facturas, seguidas de tres letras o dígitos. Cada serie conserva su propia numeración.</p>
 
           {error && (
             <div className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-600">{error}</div>

@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  Search, User, X, Trash2, Minus, Plus, Banknote,
+  Search, X, Trash2, Minus, Plus, Banknote,
   CheckCircle, Loader2, ShoppingCart, ChevronLeft, ChevronRight,
   ScanLine, ChevronDown, ChevronUp, FileText, AlertTriangle,
 } from 'lucide-react';
@@ -13,6 +13,7 @@ import { generarComprobantePDF, construirNumeroComprobante } from '../../utils/c
 import { calcularMontosCaja, crearIdOperacionCaja } from '../../utils/caja';
 import { propsMonto, leerMonto, REGLA_MONTO } from '../../utils/format';
 import {
+  rucValido, razonSocialValida, direccionValida,
   UMBRAL_IDENTIFICACION, TIPOS_DOCUMENTO, normalizarDocumento, documentoValido, nombreValido, referenciaValida, exigeIdentificacion,
 } from '../../utils/documentos';
 
@@ -36,7 +37,8 @@ function ModalComprobante({ venta, pdfError, onCerrar, onDescargarPDF }) {
         <div className="mb-4 text-center">
           <CheckCircle className="mx-auto h-12 w-12 text-green-500" />
           <h2 className="mt-3 text-lg font-bold text-gray-800">¡Venta realizada!</h2>
-          <p className="mt-1 text-sm text-gray-400">Registro interno · {esFactura ? 'Factura' : 'Boleta'} {numero}</p>
+          <p className="mt-1 text-sm text-gray-400">{esFactura ? 'Factura' : 'Boleta'} {numero}</p>
+          <p className="mt-1 text-xs font-medium text-amber-800">Simulación académica · Sin valor tributario</p>
         </div>
 
         <div className="space-y-2">
@@ -83,8 +85,9 @@ function ModalComprobante({ venta, pdfError, onCerrar, onDescargarPDF }) {
             {venta.metodo_pago}
           </span>
         </div>
+        {!esFactura && venta.cliente_nombre && <p className="mt-2 break-words text-center text-xs text-gray-600">{venta.cliente_nombre}</p>}
         {(venta.cliente_razon_social || venta.cliente_direccion) && (
-          <div className="mt-2 text-xs text-gray-500 text-center">
+          <div className="mt-2 break-words text-xs text-gray-500 text-center">
             {venta.cliente_razon_social && <p>{venta.cliente_razon_social}</p>}
             {venta.cliente_direccion && <p>{venta.cliente_direccion}</p>}
           </div>
@@ -121,7 +124,7 @@ function ModalComprobante({ venta, pdfError, onCerrar, onDescargarPDF }) {
           className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-600"
         >
           <FileText className="h-4 w-4" />
-          Descargar registro interno PDF
+          Descargar PDF simulado
         </button>
 
         <button
@@ -163,7 +166,6 @@ export default function VentasPage() {
   const [nombreDocumento, setNombreDocumento] = useState('');
   const [referenciaPrimer, setReferenciaPrimer] = useState('');
   const [referenciaSegundo, setReferenciaSegundo] = useState('');
-  const [clienteDni, setClienteDni] = useState('');
   const [clienteRuc, setClienteRuc] = useState('');
   const [clienteRazonSocial, setClienteRazonSocial] = useState('');
   const [clienteDireccion, setClienteDireccion] = useState('');
@@ -180,25 +182,6 @@ export default function VentasPage() {
   const inputCodigoRef = useRef(null);
   const buscarRef = useRef(null);
   const enviandoVentaRef = useRef(false);
-
-  const [buscandoDni, setBuscandoDni] = useState(false);
-  const [buscandoRuc, setBuscandoRuc] = useState(false);
-  const [nombreDni, setNombreDni] = useState('');
-  const [dniValidado, setDniValidado] = useState(false);
-  const [rucValidado, setRucValidado] = useState(false);
-  const [rucInfo, setRucInfo] = useState(null);
-  // Guardan el DNI/RUC exacto de la última consulta que dio un resultado
-  // definitivo negativo (no existe / no encontrado / dado de baja), para no
-  // volver a gastar una petición a la API externa (cuota limitada) si el
-  // cajero le da varias veces a la lupita sin cambiar el valor. Un fallo
-  // transitorio del proveedor (caído, sin cuota) NO se guarda acá — ese caso
-  // debe poder reintentarse siempre.
-  const [dniNoEncontrado, setDniNoEncontrado] = useState('');
-  const [rucNoEncontrado, setRucNoEncontrado] = useState('');
-  // true cuando el DNI ya estaba registrado con un nombre distinto al que
-  // acaba de devolver RENIEC — no bloquea la venta, solo avisa (podría ser un
-  // DNI mal tecleado que coincide con el de otra persona ya registrada).
-  const [clienteNombreNoCoincide, setClienteNombreNoCoincide] = useState(false);
 
   // undefined = todavía cargando, null = no tiene turno abierto, objeto = turno activo.
   // Esto es solo una guía de UX (deshabilitar el botón, mostrar el aviso antes de
@@ -459,11 +442,10 @@ export default function VentasPage() {
   const datosClienteValidos = () => {
     if (tipoComprobante === 'BoletaSimple') return !requiereIdentificacion;
     if (tipoComprobante === 'BoletaDocumento') {
-      if (tipoDocumento === 'DNI') return /^\d{8}$/.test(clienteDni) && dniValidado;
       return documentoValido(tipoDocumento, numeroDocumento) && nombreValido(nombreDocumento);
     }
     if (tipoComprobante === 'Factura') {
-      return /^\d{11}$/.test(clienteRuc) && rucValidado;
+      return rucValido(clienteRuc) && razonSocialValida(clienteRazonSocial) && direccionValida(clienteDireccion);
     }
     return false;
   };
@@ -509,116 +491,12 @@ export default function VentasPage() {
     setNombreDocumento('');
     setReferenciaPrimer('');
     setReferenciaSegundo('');
-    setClienteDni('');
     setClienteRuc('');
     setClienteRazonSocial('');
     setClienteDireccion('');
-    setNombreDni('');
-    setDniValidado(false);
-    setRucValidado(false);
-    setRucInfo(null);
-    setClienteNombreNoCoincide(false);
-    setDniNoEncontrado('');
-    setRucNoEncontrado('');
     setError('');
     setPdfError('');
     inputCodigoRef.current?.focus();
-  };
-
-  const buscarDni = async () => {
-    if (clienteDni.length !== 8) return;
-    // Ya validado con éxito: no volver a gastar una consulta si no cambió el
-    // valor (dniValidado se resetea a false apenas se edita el campo).
-    if (dniValidado) return;
-    // Ese DNI puntual ya salió "no encontrado" — no reintentar hasta que
-    // cambie el valor. Se sigue mostrando el mismo mensaje para que el clic
-    // no se sienta como si no hiciera nada.
-    if (clienteDni === dniNoEncontrado) {
-      setError('No se encontró información para ese DNI');
-      return;
-    }
-    setBuscandoDni(true);
-    setClienteNombreNoCoincide(false);
-    setError('');
-    try {
-      const { data } = await api.get(`/consulta/dni/${clienteDni}`);
-      setNombreDni(data.nombre_completo);
-      setDniValidado(true);
-      // Solo lectura: el cliente recién se crea si la venta se concreta
-      // (server/controllers/venta.controller.js). Esto solo es para avisar
-      // si el DNI ya estaba registrado con otro nombre (posible error de
-      // digitación), sin crear nada todavía.
-      try {
-        const { data: cliente } = await api.get(`/clientes/dni/${clienteDni}`);
-        setClienteNombreNoCoincide(
-          cliente.existe && cliente.nombre.trim().toLowerCase() !== data.nombre_completo.trim().toLowerCase()
-        );
-      } catch {
-        setClienteNombreNoCoincide(false);
-      }
-    } catch (err) {
-      setNombreDni('');
-      setError(err.response?.data?.mensaje || 'No se encontró información para ese DNI');
-      // Solo se marca como "no encontrado" (bloquea reintentos del mismo
-      // valor) cuando RENIEC respondió con certeza que el DNI no existe
-      // (404). Un error de servicio (502/503/500 — caído, sin cuota, sin
-      // configurar) no se guarda acá: ese sí debe poder reintentarse.
-      if (err.response?.status === 404) {
-        setDniNoEncontrado(clienteDni);
-      }
-    } finally {
-      setBuscandoDni(false);
-    }
-  };
-
-  const buscarRuc = async (rucValue) => {
-    const ruc = rucValue ?? clienteRuc;
-    if (ruc.length !== 11) return;
-    // Mismo criterio que buscarDni: ya validado, o ya se sabe que este RUC
-    // puntual no sirve — no gastar otra consulta contra la API externa.
-    if (rucValidado && ruc === clienteRuc) return;
-    if (ruc === rucNoEncontrado) {
-      setError('No se encontró información para ese RUC en SUNAT');
-      return;
-    }
-    setBuscandoRuc(true);
-    setRucValidado(false);
-    setRucInfo(null);
-    setClienteRazonSocial('');
-    setClienteDireccion('');
-    setError('');
-    try {
-      const { data } = await api.get(`/consulta/ruc/${ruc}`);
-
-      // "Dado de baja" / "no habido" son respuestas definitivas de SUNAT
-      // para este RUC (no un fallo del servicio) — se marcan igual que un
-      // "no encontrado" para no reintentar el mismo valor sin necesidad.
-      if (data.estado && data.estado.toUpperCase() !== 'ACTIVO') {
-        setError(`RUC dado de baja en SUNAT (estado: ${data.estado})`);
-        setRucNoEncontrado(ruc);
-        return;
-      }
-      if (data.condicion && data.condicion.toUpperCase() !== 'HABIDO') {
-        setError(`RUC con domicilio no habido en SUNAT (condición: ${data.condicion})`);
-        setRucNoEncontrado(ruc);
-        return;
-      }
-
-      if (data.razon_social) setClienteRazonSocial(data.razon_social);
-      if (data.direccion) setClienteDireccion(data.direccion);
-      setRucValidado(true);
-      setRucInfo({ razon_social: data.razon_social, condicion: data.condicion, estado: data.estado });
-    } catch (err) {
-      setError(err.response?.data?.mensaje || 'No se encontró información para ese RUC en SUNAT');
-      // Igual que en buscarDni: solo se bloquea el reintento cuando SUNAT
-      // confirmó que el RUC no existe (404) — un error de servicio se puede
-      // reintentar siempre.
-      if (err.response?.status === 404) {
-        setRucNoEncontrado(ruc);
-      }
-    } finally {
-      setBuscandoRuc(false);
-    }
   };
 
   const realizarVenta = async () => {
@@ -659,18 +537,10 @@ export default function VentasPage() {
       if (!datosClienteValidos()) {
         if (identificacionPendiente) {
           setError(`Las compras mayores a S/ ${UMBRAL_IDENTIFICACION} requieren identificar al cliente o emitir factura con RUC.`);
-        } else if (tipoComprobante === 'BoletaDocumento' && tipoDocumento !== 'DNI') {
-          setError(`Revisa el número de ${TIPOS_DOCUMENTO[tipoDocumento].etiqueta} y los apellidos y nombres del cliente`);
         } else if (tipoComprobante === 'BoletaDocumento') {
-          if (!/^\d{8}$/.test(clienteDni)) {
-            setError('El DNI debe tener exactamente 8 dígitos');
-          } else if (!dniValidado) {
-            setError('Debes verificar el DNI con RENIEC antes de continuar');
-          } else {
-            setError('No se pudo registrar el cliente con ese DNI. Vuelve a consultar el DNI antes de continuar.');
-          }
+          setError(`Revisa el número de ${TIPOS_DOCUMENTO[tipoDocumento].etiqueta} y los apellidos y nombres del cliente`);
         } else if (tipoComprobante === 'Factura') {
-          setError('El RUC debe tener 11 dígitos');
+          setError('Revisa el RUC, la razón social y la dirección del comprador.');
         }
         return;
       }
@@ -718,13 +588,14 @@ export default function VentasPage() {
           tipo_comprobante: tipoComprobante === 'Factura' ? 'Factura' : 'Boleta',
           ...(tipoComprobante === 'BoletaDocumento' && {
             cliente_tipo_documento: tipoDocumento,
-            cliente_numero_documento: tipoDocumento === 'DNI' ? clienteDni : normalizarDocumento(numeroDocumento),
-            cliente_nombre: tipoDocumento === 'DNI' ? nombreDni : nombreDocumento.trim(),
+            cliente_numero_documento: normalizarDocumento(numeroDocumento),
+            cliente_nombre: nombreDocumento.trim(),
           }),
-          // razón social y dirección ya no se envían: el servidor las toma
-          // directo de su propia consulta a SUNAT (venta.controller.js), no
-          // de estos campos (que en el frontend son de solo lectura).
-          cliente_ruc: tipoComprobante === 'Factura' ? clienteRuc : null,
+          ...(tipoComprobante === 'Factura' && {
+            cliente_ruc: clienteRuc,
+            cliente_razon_social: clienteRazonSocial.trim(),
+            cliente_direccion: clienteDireccion.trim(),
+          }),
         };
 
         const { data } = await api.post('/ventas', body);
@@ -1081,18 +952,31 @@ export default function VentasPage() {
                 <label className="mb-1 block text-sm font-medium text-gray-700">Tipo de comprobante</label>
                 <select
                   value={tipoComprobante}
-                  onChange={(e) => setTipoComprobante(e.target.value)}
+                  aria-label="Tipo de comprobante"
+                  onChange={(e) => {
+                    setTipoComprobante(e.target.value);
+                    setTipoDocumento('DNI');
+                    setNumeroDocumento('');
+                    setNombreDocumento('');
+                    setClienteRuc('');
+                    setClienteRazonSocial('');
+                    setClienteDireccion('');
+                    setError('');
+                  }}
                   className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                 >
-                  <option value="BoletaSimple">Registro de boleta (interno)</option>
-                  <option value="BoletaDocumento">Registro de boleta con documento</option>
-                  <option value="Factura">Registro de factura (interno)</option>
+                  <option value="BoletaSimple">Boleta simple</option>
+                  <option value="BoletaDocumento">Boleta con documento</option>
+                  <option value="Factura">Factura</option>
                 </select>
+                <p className="mt-1 text-xs text-slate-600">
+                  PDF simulado sin valor tributario. Usa datos de prueba. La caja no consulta RENIEC ni envía comprobantes a SUNAT.
+                </p>
               </div>
 
               {identificacionPendiente && (
                 <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                  En una compra mayor a S/ {UMBRAL_IDENTIFICACION} se requiere identificar al adquirente en el CPE. Este sistema solo guarda el registro interno; gestiona la boleta o factura electrónica con tu proveedor autorizado.
+                  Para compras mayores a S/ {UMBRAL_IDENTIFICACION}, selecciona boleta con documento o factura.
                 </p>
               )}
 
@@ -1100,6 +984,7 @@ export default function VentasPage() {
                 <div className="mb-3">
                   <label className="mb-1 block text-sm font-medium text-gray-700">Tipo de documento</label>
                   <select
+                    aria-label="Tipo de documento"
                     value={tipoDocumento}
                     onChange={(e) => { setTipoDocumento(e.target.value); setNumeroDocumento(''); setNombreDocumento(''); }}
                     className="mb-3 w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
@@ -1111,123 +996,94 @@ export default function VentasPage() {
                 </div>
               )}
 
-              {tipoComprobante === 'BoletaDocumento' && tipoDocumento !== 'DNI' && (
+              {tipoComprobante === 'BoletaDocumento' && (
                 <div className="mb-3 space-y-2">
                   <input
                     type="text"
+                    aria-label="Número de documento"
+                    inputMode={tipoDocumento === 'DNI' ? 'numeric' : 'text'}
                     value={numeroDocumento}
-                    onChange={(e) => setNumeroDocumento(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 15))}
-                    placeholder={`Número de ${TIPOS_DOCUMENTO[tipoDocumento].etiqueta.toLowerCase()}`}
-                    className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
-                  />
-                  <input
-                    type="text"
-                    value={nombreDocumento}
-                    onChange={(e) => setNombreDocumento(e.target.value.slice(0, 150))}
-                    placeholder="Apellidos y nombres (como figura en el documento)"
+                    onChange={(e) => {
+                      setNumeroDocumento(tipoDocumento === 'DNI'
+                        ? e.target.value.replace(/\D/g, '').slice(0, 8)
+                        : e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 15));
+                      setNombreDocumento('');
+                    }}
+                    placeholder={tipoDocumento === 'DNI' ? 'DNI de 8 dígitos' : 'Número de documento'}
                     className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                   />
                   {numeroDocumento && !documentoValido(tipoDocumento, numeroDocumento) && (
-                    <p className="text-xs text-red-500">El número no tiene un formato válido para este documento</p>
+                    <p className="text-xs text-red-600">Revisa el formato del documento.</p>
                   )}
-                </div>
-              )}
-
-              {tipoComprobante === 'BoletaDocumento' && tipoDocumento === 'DNI' && (
-                <div className="mb-3">
-                  <label className="mb-1 block text-sm font-medium text-gray-700">DNI <span className="text-red-500">*</span></label>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={clienteDni}
-                      onChange={(e) => { setClienteDni(e.target.value.replace(/\D/g, '').slice(0, 8)); setNombreDni(''); setDniValidado(false); }}
-                      onKeyDown={(e) => e.key === 'Enter' && buscarDni()}
-                      placeholder="12345678"
-                      maxLength={8}
-                      className="flex-1 rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
-                    />
-                    <button
-                      type="button"
-                      onClick={buscarDni}
-                      disabled={clienteDni.length !== 8 || buscandoDni || dniValidado || clienteDni === dniNoEncontrado}
-                      title="Consultar RENIEC"
-                      className="rounded-lg bg-indigo-500 px-3 py-2 text-white transition-colors hover:bg-indigo-600 disabled:opacity-50"
-                    >
-                      {buscandoDni ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-                    </button>
-                  </div>
-                  {clienteDni.length > 0 && clienteDni.length < 8 && (
-                    <p className="mt-1 text-xs text-red-500">El DNI debe tener 8 dígitos</p>
-                  )}
-                  {nombreDni && (
-                    <p className="mt-1 text-xs font-medium text-emerald-600">{nombreDni}</p>
-                  )}
-                  {clienteNombreNoCoincide && (
-                    <p className="mt-1 text-xs text-amber-600">
-                      ⚠ Este DNI ya estaba registrado con otro nombre. Verifica que sea la persona correcta.
-                    </p>
+                  <input
+                    type="text"
+                    aria-label="Apellidos y nombres"
+                    value={nombreDocumento}
+                    maxLength={150}
+                    onChange={(e) => setNombreDocumento(e.target.value)}
+                    placeholder="Apellidos y nombres"
+                    className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                  />
+                  {nombreDocumento && !nombreValido(nombreDocumento) && (
+                    <p className="text-xs text-red-600">Escribe los nombres y apellidos sin números, con al menos 3 caracteres.</p>
                   )}
                 </div>
               )}
 
               {tipoComprobante === 'Factura' && (
                 <div className="mb-3 space-y-2">
-                  <div>
-                    <label className="mb-1 block text-sm font-medium text-gray-700">RUC <span className="text-red-500">*</span></label>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={clienteRuc}
-                        onChange={(e) => {
-                          const val = e.target.value.replace(/\D/g, '').slice(0, 11);
-                          setClienteRuc(val);
-                          setRucValidado(false);
-                          setRucInfo(null);
-                        }}
-                        onKeyDown={(e) => e.key === 'Enter' && buscarRuc()}
-                        placeholder="20123456789"
-                        maxLength={11}
-                        className="flex-1 rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => buscarRuc()}
-                        disabled={clienteRuc.length !== 11 || buscandoRuc || rucValidado || clienteRuc === rucNoEncontrado}
-                        title="Consultar SUNAT"
-                        className="rounded-lg bg-indigo-500 px-3 py-2 text-white transition-colors hover:bg-indigo-600 disabled:opacity-50"
-                      >
-                        {buscandoRuc ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-                      </button>
-                    </div>
-                    {clienteRuc.length > 0 && clienteRuc.length < 11 && (
-                      <p className="mt-1 text-xs text-red-500">El RUC debe tener 11 dígitos</p>
-                    )}
-                    {rucValidado && rucInfo && (
-                      <p className="mt-1 text-xs font-medium text-emerald-600">
-                        ✓ {rucInfo.razon_social} — {rucInfo.estado} / {rucInfo.condicion}
-                      </p>
-                    )}
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-sm font-medium text-gray-700">Razón Social <span className="text-red-500">*</span></label>
-                    <input
-                      type="text"
-                      value={clienteRazonSocial}
-                      disabled
-                      placeholder="Se completa al verificar el RUC con SUNAT"
-                      className="w-full rounded-lg border border-gray-200 bg-gray-50 px-4 py-2 text-sm text-gray-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-sm font-medium text-gray-700">Dirección <span className="text-red-500">*</span></label>
-                    <input
-                      type="text"
-                      value={clienteDireccion}
-                      disabled
-                      placeholder="Se completa al verificar el RUC con SUNAT"
-                      className="w-full rounded-lg border border-gray-200 bg-gray-50 px-4 py-2 text-sm text-gray-500"
-                    />
-                  </div>
+                  <button
+                    type="button"
+                    className="text-xs font-semibold text-indigo-700 hover:underline"
+                    onClick={() => {
+                      setClienteRuc('20999999990');
+                      setClienteRazonSocial('Mercado Ejemplo S.A.C.');
+                      setClienteDireccion('Av. Ejemplo 123, Lima');
+                      setError('');
+                    }}
+                  >
+                    Usar comprador de ejemplo
+                  </button>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    aria-label="RUC del comprador"
+                    value={clienteRuc}
+                    onChange={(e) => {
+                      setClienteRuc(e.target.value.replace(/\D/g, '').slice(0, 11));
+                      setClienteRazonSocial('');
+                      setClienteDireccion('');
+                    }}
+                    placeholder="RUC del comprador (11 dígitos)"
+                    className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                  />
+                  {clienteRuc && !rucValido(clienteRuc) && (
+                    <p className="text-xs text-red-600">Revisa los 11 dígitos del RUC y el dígito verificador.</p>
+                  )}
+                  <input
+                    type="text"
+                    aria-label="Razón social"
+                    value={clienteRazonSocial}
+                    maxLength={150}
+                    onChange={(e) => setClienteRazonSocial(e.target.value)}
+                    placeholder="Razón social o nombre completo"
+                    className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                  />
+                  {clienteRazonSocial && !razonSocialValida(clienteRazonSocial) && (
+                    <p className="text-xs text-red-600">Revisa la razón social. Debe incluir letras y al menos 2 caracteres.</p>
+                  )}
+                  <input
+                    type="text"
+                    aria-label="Dirección del comprador"
+                    value={clienteDireccion}
+                    maxLength={200}
+                    onChange={(e) => setClienteDireccion(e.target.value)}
+                    placeholder="Dirección del comprador"
+                    className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                  />
+                  {clienteDireccion && !direccionValida(clienteDireccion) && (
+                    <p className="text-xs text-red-600">Revisa la dirección. Debe incluir letras y al menos 3 caracteres.</p>
+                  )}
                 </div>
               )}
 

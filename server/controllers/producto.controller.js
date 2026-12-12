@@ -209,9 +209,17 @@ const responderErrorCatalogo = (operacion, err, res) => {
   return res.status(500).json({ mensaje: 'Error interno del servidor' });
 };
 
+// Catálogo 07 de SUNAT, operaciones de venta onerosa incluidas en el POS.
+function validarAfectacion(codigo) {
+  if (!['10', '20', '30'].includes(codigo)) {
+    throw { status: 400, mensaje: 'Elige una afectación del IGV válida para el producto' };
+  }
+}
+
 const crear = async (req, res) => {
   try {
-    const { nombre, marca, categoria_id, precio, codigo_barras, stock_minimo, maneja_vencimiento } = req.body;
+    const { nombre, marca, categoria_id, precio, codigo_barras, stock_minimo, maneja_vencimiento, afectacion_igv = '10' } = req.body;
+    validarAfectacion(afectacion_igv);
 
     if (typeof nombre !== 'string' || !nombre.trim() || nombre.trim().length > 255) {
       return res.status(400).json({ mensaje: 'El nombre del producto es requerido' });
@@ -265,6 +273,7 @@ const crear = async (req, res) => {
       marca: marca.trim(),
       categoria_id,
       precio: precioNum,
+      afectacion_igv,
       stock: 0,
       codigo_barras: codigo,
       activo: true,
@@ -282,7 +291,13 @@ const crear = async (req, res) => {
 
 const actualizar = async (req, res) => {
   try {
-    const { nombre, marca, categoria_id, proveedor_id, precio, codigo_barras, stock_minimo, maneja_vencimiento, version } = req.body;
+    const { nombre, marca, categoria_id, proveedor_id, precio, codigo_barras, stock_minimo, maneja_vencimiento, afectacion_igv, version } = req.body;
+    if (afectacion_igv !== undefined) {
+      validarAfectacion(afectacion_igv);
+      if (version == null) {
+        throw { status: 409, mensaje: 'Actualiza la ficha antes de cambiar la afectación del IGV' };
+      }
+    }
     const precioNum = leerMonto(precio);
     if (precio !== undefined && (Number.isNaN(precioNum) || precioNum <= 0)) {
       throw { status: 400, mensaje: `El precio debe ser mayor a 0. ${REGLA_MONTO}` };
@@ -340,6 +355,7 @@ const actualizar = async (req, res) => {
       if (categoria_id !== undefined) producto.categoria_id = categoria_id || null;
       if (proveedor_id !== undefined) producto.proveedor_id = proveedor_id || null;
       if (precio !== undefined) producto.precio = precioNum;
+      if (afectacion_igv !== undefined) producto.afectacion_igv = afectacion_igv;
       if (codigo_barras !== undefined) producto.codigo_barras = codigo;
       if (stock_minimo !== undefined) producto.stock_minimo = stock_minimo == null || stock_minimo === '' ? null : Number(stock_minimo);
       await producto.save({ transaction });
