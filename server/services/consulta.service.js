@@ -70,6 +70,15 @@ const consultarProveedor = async (tipo, numero) => {
   }
 
   const body = await leerJson(response, proveedor, servicio);
+  if (body?.success === false) {
+    const mensajeProveedor = [body.message, body.mensaje, body.error]
+      .filter((valor) => typeof valor === 'string')
+      .join(' ');
+    if (/(?:no\s+(?:(?:se\s+)?encuentra|se\s+encontr[oó](?:n)?|se\s+encontraron|existe|fue\s+encontrad[oa])|not\s+found|does\s+not\s+exist|inexistente)/i.test(mensajeProveedor)) {
+      throw { status: 404, mensaje: `${servicio === 'RENIEC' ? 'DNI' : 'RUC'} no encontrado en la consulta ${servicio}.` };
+    }
+    throw { status: 502, mensaje: `El servicio de consulta ${servicio} no devolvió una identidad válida.` };
+  }
   return body?.data && typeof body.data === 'object' ? body.data : body;
 };
 
