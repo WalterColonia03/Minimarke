@@ -1,112 +1,135 @@
-// Consultas contra RENIEC/SUNAT (vía decolecta.com). Centralizado acá porque
-// lo necesita más de un lugar: consulta.controller (endpoint que usa el
-// frontend para autocompletar DNI/RUC) y venta.controller (revalida el RUC
-// server-side antes de aceptar una venta con Factura — el frontend puede
-// omitirse llamando la API de ventas directo, así que la validación real
-// tiene que vivir acá también, no solo en la UI).
-// Ambas funciones lanzan { status, mensaje } en los mismos casos que antes
-// respondía el controller directamente, para que cualquier consumidor pueda
-// traducirlo a una respuesta HTTP con el mismo criterio.
+// Consultas de identidad a través de Decolecta o APIs Perú. Las credenciales
+// son de servidor; APIS_PERU_TOKEN nunca se envía a la base URL de Decolecta.
+// Si existen ambas credenciales se prioriza Decolecta, salvo que
+// CONSULTA_API_PROVIDER indique explícitamente "apisperu".
 
-const API_TOKEN = process.env.DECOLECTA_API_KEY || process.env.APIS_PERU_TOKEN;
-const BASE_URL = (process.env.DECOLECTA_API_URL || 'https://api.decolecta.com/v1').replace(/\/+$/, '');
+const DECOLECTA_API_KEY = process.env.DECOLECTA_API_KEY;
+const DECOLECTA_BASE_URL = (process.env.DECOLECTA_API_URL || 'https://api.decolecta.com/v1').replace(/\/+$/, '');
+const APIS_PERU_TOKEN = process.env.APIS_PERU_TOKEN;
+const APIS_PERU_BASE_URL = (process.env.APIS_PERU_API_URL || 'https://dniruc.apisperu.com/api/v1').replace(/\/+$/, '');
 
-const headers = () => ({
-  Authorization: `Bearer ${API_TOKEN}`,
-  Accept: 'application/json',
-});
+const seleccionarProveedor = () => {
+  const elegido = process.env.CONSULTA_API_PROVIDER?.trim().toLowerCase();
+  if (elegido && !['decolecta', 'apisperu'].includes(elegido)) {
+    throw { status: 500, mensaje: 'CONSULTA_API_PROVIDER debe ser decolecta o apisperu.' };
+  }
+  return elegido || (DECOLECTA_API_KEY ? 'decolecta' : 'apisperu');
+};
 
-const requireToken = () => {
-  if (!API_TOKEN) {
-    throw { status: 500, mensaje: 'Servicio de consulta de RUC/DNI no configurado (falta DECOLECTA_API_KEY o APIS_PERU_TOKEN)' };
+const obtenerToken = (proveedor) => {
+  const token = proveedor === 'decolecta' ? DECOLECTA_API_KEY : APIS_PERU_TOKEN;
+  if (!token) {
+    const variable = proveedor === 'decolecta' ? 'DECOLECTA_API_KEY' : 'APIS_PERU_TOKEN';
+    throw { status: 503, mensaje: `Servicio de consulta ${proveedor} no configurado (${variable}).` };
+  }
+  return token;
+};
+
+const leerJson = async (response, servicio, documento) => {
+  const rawText = await response.text();
+  if ([400, 404, 422].includes(response.status)) {
+    throw { status: 404, mensaje: `${documento} no encontrado en la consulta ${servicio}.` };
+  }
+  if (!response.ok) {
+    console.error(`Error de consulta ${servicio}: status=${response.status}`);
+    throw {
+      status: response.status === 429 ? 503 : 502,
+      mensaje: `No se pudo validar ${documento} en este momento. Intenta nuevamente más tarde.`,
+    };
+  }
+
+  try {
+    return JSON.parse(rawText);
+  } catch {
+    console.error(`Respuesta de consulta ${servicio} no es JSON válido`);
+    throw { status: 502, mensaje: 'El servicio de validación devolvió una respuesta inválida.' };
   }
 };
 
-const consultarDniReniec = async (dni) => {
-  requireToken();
+const consultarProveedor = async (tipo, numero) => {
+  const proveedor = seleccionarProveedor();
+  const token = obtenerToken(proveedor);
+  const servicio = tipo === 'dni' ? 'RENIEC' : 'SUNAT';
+  const base = proveedor === 'decolecta' ? DECOLECTA_BASE_URL : APIS_PERU_BASE_URL;
+  const url = proveedor === 'decolecta'
+    ? new URL(`${base}/${tipo === 'dni' ? 'reniec/dni' : 'sunat/ruc'}`)
+    : new URL(`${base}/${tipo}/${numero}`);
+
+  if (proveedor === 'decolecta') url.searchParams.set('numero', numero);
+  else url.searchParams.set('token', token);
+
+  const headers = { Accept: 'application/json' };
+  if (proveedor === 'decolecta') headers.Authorization = `Bearer ${token}`;
 
   let response;
   try {
-    response = await fetch(`${BASE_URL}/reniec/dni?numero=${dni}`, { headers: headers() });
+    response = await fetch(url, { headers, signal: AbortSignal.timeout(10000) });
   } catch (err) {
-    console.error('Error de red al consultar RENIEC:', err);
-    throw { status: 503, mensaje: 'No se pudo conectar con el servicio de RENIEC. Intenta nuevamente en unos minutos.' };
+    console.error(`Error de red al consultar ${servicio} con ${proveedor}:`, err.name || 'network');
+    throw { status: 503, mensaje: `No se pudo conectar con el servicio de consulta ${servicio}. Intenta nuevamente.` };
   }
 
-  const rawText = await response.text();
+  const body = await leerJson(response, proveedor, servicio);
+  return body?.data && typeof body.data === 'object' ? body.data : body;
+};
 
-  if (response.status === 404) {
-    throw { status: 404, mensaje: 'DNI no encontrado en RENIEC' };
-  }
-  if (!response.ok) {
-    console.error(`Error al consultar RENIEC: status=${response.status}`);
-    throw { status: 502, mensaje: 'No se pudo consultar RENIEC en este momento. Intenta nuevamente más tarde.' };
+const texto = (...valores) => {
+  const valor = valores.find((item) => typeof item === 'string' && item.trim());
+  return valor ? valor.trim() : '';
+};
+
+const normalizarDocumentoDevuelto = (valor) =>
+  typeof valor === 'string' || typeof valor === 'number' ? String(valor).replace(/\D/g, '') : '';
+
+const consultarDniReniec = async (dni) => {
+  if (!/^\d{8}$/.test(dni)) throw { status: 400, mensaje: 'El DNI debe tener 8 dígitos.' };
+  const data = await consultarProveedor('dni', dni);
+  const dniDevuelto = normalizarDocumentoDevuelto(data.dni || data.numero_documento || data.document_number);
+  if (!dniDevuelto || dniDevuelto !== dni) {
+    throw { status: 502, mensaje: 'La consulta devolvió datos asociados a otro DNI.' };
   }
 
-  let data;
-  try {
-    data = JSON.parse(rawText);
-  } catch {
-    console.error('Respuesta de RENIEC no es JSON válido');
-    throw { status: 502, mensaje: 'No se pudo consultar RENIEC en este momento. Intenta nuevamente más tarde.' };
-  }
+  const nombres = texto(data.nombres, data.first_name, data.first_names);
+  const apellidoPaterno = texto(data.apellidoPaterno, data.apellido_paterno, data.first_last_name, data.paternal_surname);
+  const apellidoMaterno = texto(data.apellidoMaterno, data.apellido_materno, data.second_last_name, data.maternal_surname);
+  const nombreCompleto = texto(
+    data.nombre_completo,
+    data.full_name,
+    data.fullName,
+    data.nombreCompleto,
+    [apellidoPaterno, apellidoMaterno, nombres].filter(Boolean).join(' '),
+  ).replace(/\s+/g, ' ');
 
+  if (!nombreCompleto) throw { status: 404, mensaje: 'DNI no encontrado en la consulta RENIEC.' };
   return {
-    nombres: data.first_name,
-    apellido_paterno: data.first_last_name,
-    apellido_materno: data.second_last_name,
-    nombre_completo: data.full_name || `${data.first_name} ${data.first_last_name} ${data.second_last_name}`.trim(),
+    dni: dniDevuelto,
+    nombres,
+    apellido_paterno: apellidoPaterno,
+    apellido_materno: apellidoMaterno,
+    nombre_completo: nombreCompleto,
   };
 };
 
 const consultarRucSunat = async (ruc) => {
-  requireToken();
-
-  let response;
-  try {
-    response = await fetch(`${BASE_URL}/sunat/ruc?numero=${ruc}`, { headers: headers() });
-  } catch (err) {
-    console.error('Error de red al consultar SUNAT:', err);
-    throw { status: 503, mensaje: 'No se pudo conectar con el servicio de SUNAT. Intenta nuevamente en unos minutos.' };
+  if (!/^\d{11}$/.test(ruc)) throw { status: 400, mensaje: 'El RUC debe tener 11 dígitos.' };
+  const data = await consultarProveedor('ruc', ruc);
+  const rucDevuelto = normalizarDocumentoDevuelto(data.ruc || data.numero_documento || data.document_number);
+  if (rucDevuelto !== ruc) {
+    throw { status: 502, mensaje: 'La consulta no confirmó el mismo número de RUC.' };
   }
 
-  const rawText = await response.text();
-
-  // decolecta.com no siempre usa 404 para "el RUC no existe" — un RUC bien
-  // formado pero inexistente o inválido en SUNAT suele volver como 400 o 422
-  // con un mensaje en el body, no como 404.
-  if ([400, 404, 422].includes(response.status)) {
-    throw { status: 404, mensaje: 'RUC inaceptable: no se encontró información para ese número en SUNAT.' };
-  }
-
-  if (!response.ok) {
-    console.error(`Error al consultar SUNAT: status=${response.status}`);
-    throw { status: 502, mensaje: 'No se pudo consultar SUNAT en este momento. Intenta nuevamente más tarde.' };
-  }
-
-  let data;
-  try {
-    data = JSON.parse(rawText);
-  } catch {
-    console.error('Respuesta de SUNAT no es JSON válido');
-    throw { status: 502, mensaje: 'No se pudo consultar SUNAT en este momento. Intenta nuevamente más tarde.' };
-  }
-
-  // Algunos RUC inexistentes vuelven con 200 OK pero sin razón social en vez
-  // de un status de error — sin ese dato no hay nada útil que devolver.
-  if (!data.razon_social) {
-    throw { status: 404, mensaje: 'RUC inaceptable: no se encontró información para ese número en SUNAT.' };
-  }
+  const razonSocial = texto(data.razon_social, data.razonSocial, data.business_name, data.display_name, data.name);
+  if (!razonSocial) throw { status: 404, mensaje: 'RUC no encontrado en la consulta SUNAT.' };
 
   return {
-    ruc: data.numero_documento,
-    razon_social: data.razon_social,
-    estado: data.estado || null,
-    condicion: data.condicion || null,
-    direccion: data.direccion || null,
-    distrito: data.distrito || null,
-    provincia: data.provincia || null,
-    departamento: data.departamento || null,
+    ruc: rucDevuelto,
+    razon_social: razonSocial,
+    estado: texto(data.estado, data.status) || null,
+    condicion: texto(data.condicion, data.condition) || null,
+    direccion: texto(data.direccion, data['dirección'], data.direccion_fiscal, data.address, data.fiscal_address) || null,
+    distrito: texto(data.distrito, data.district) || null,
+    provincia: texto(data.provincia, data.province) || null,
+    departamento: texto(data.departamento, data.department) || null,
   };
 };
 

@@ -15,7 +15,7 @@ React (Vite + Tailwind), desplegado en Vercel (serverless).
 - `node-cron` para jobs programados
 - `nodemailer` para recuperación de contraseña por email
 - `libphonenumber-js` para validar teléfonos
-- Consulta de RUC/DNI vía Decolecta, con `APIS_PERU_TOKEN` como variable heredada
+- Consulta de RUC/DNI vía Decolecta o APIs Perú, usando la credencial propia de cada proveedor
 
 **Frontend** (`client/`)
 - React 18 + React Router 6, Vite 5, Tailwind CSS 3
@@ -51,8 +51,12 @@ npm run db:reset # limpia y re-siembra la BD (scripts server/scripts/limpiar_bd.
 Variables de entorno (`.env` en la raíz, ver [.env.example](.env.example)):
 `DATABASE_URL`, `JWT_SECRET`, `JWT_EXPIRES_IN`, `PORT`, `DB_SSL`, `CORS_ORIGIN`
 (opcional), `SMTP_HOST/PORT/USER/PASS` (opcional, recuperación de contraseña),
-`DECOLECTA_API_URL` y `DECOLECTA_API_KEY` para consultar DNI/RUC. Si falta
-`DECOLECTA_API_KEY`, el backend lee `APIS_PERU_TOKEN`.
+`DECOLECTA_API_URL` y `DECOLECTA_API_KEY` consultan Decolecta. `APIS_PERU_TOKEN`
+y `APIS_PERU_API_URL` consultan APIs Perú; una credencial nunca se envía al
+otro proveedor. `CONSULTA_API_PROVIDER=decolecta|apisperu` permite elegirlo
+explícitamente; si se omite, se usa Decolecta cuando su clave existe y APIs Perú
+en caso contrario. Los datos de identidad se consultan en servidor y la caja
+los vuelve a comprobar al registrar una boleta identificada o factura.
 Mailtrap usa `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER` y `SMTP_PASS` para
 autenticarse, y `MAILTRAP_FROM_EMAIL` y `MAILTRAP_FROM_NAME` para el remitente.
 

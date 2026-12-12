@@ -170,6 +170,14 @@ export default function VentasPage() {
   const [clienteRuc, setClienteRuc] = useState('');
   const [clienteRazonSocial, setClienteRazonSocial] = useState('');
   const [clienteDireccion, setClienteDireccion] = useState('');
+  const [dniValidado, setDniValidado] = useState(null);
+  const [rucValidado, setRucValidado] = useState(null);
+  const [verificandoDni, setVerificandoDni] = useState(false);
+  const [verificandoRuc, setVerificandoRuc] = useState(false);
+  const [errorDni, setErrorDni] = useState('');
+  const [errorRuc, setErrorRuc] = useState('');
+  const consultaDniActual = useRef(0);
+  const consultaRucActual = useRef(0);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -452,13 +460,94 @@ export default function VentasPage() {
   const requiereIdentificacion = total !== null && exigeIdentificacion(total);
   const identificacionPendiente = requiereIdentificacion && tipoComprobante === 'BoletaSimple';
 
+  const consultarDni = async () => {
+    const dni = numeroDocumento;
+    if (tipoDocumento !== 'DNI' || !/^\d{8}$/.test(dni)) {
+      setErrorDni('Ingresa un DNI válido de 8 dígitos.');
+      return;
+    }
+
+    const consulta = ++consultaDniActual.current;
+    setVerificandoDni(true);
+    setDniValidado(null);
+    setNombreDocumento('');
+    setErrorDni('');
+    try {
+      const { data } = await api.get(`/consulta/dni/${dni}`);
+      if (consulta !== consultaDniActual.current) return;
+      const dniConsultado = String(data.dni || data.numero_documento || data.document_number || '').replace(/\D/g, '');
+      const nombreOficial = String(data.nombre_completo || data.full_name || '').trim().replace(/\s+/g, ' ');
+      if (dniConsultado !== dni || !nombreValido(nombreOficial)) {
+        setErrorDni('La consulta no confirmó una identidad válida para este DNI. Intenta nuevamente.');
+        return;
+      }
+      setDniValidado({ dni, nombre: nombreOficial });
+      setNombreDocumento(nombreOficial);
+    } catch (err) {
+      if (consulta === consultaDniActual.current) {
+        setDniValidado(null);
+        setErrorDni(err.response?.data?.mensaje || 'No se pudo validar el DNI en este momento.');
+      }
+    } finally {
+      if (consulta === consultaDniActual.current) setVerificandoDni(false);
+    }
+  };
+
+  const consultarRuc = async () => {
+    const ruc = clienteRuc;
+    if (!rucValido(ruc)) {
+      setErrorRuc('Ingresa un RUC válido de 11 dígitos.');
+      return;
+    }
+
+    const consulta = ++consultaRucActual.current;
+    setVerificandoRuc(true);
+    setRucValidado(null);
+    setClienteRazonSocial('');
+    setClienteDireccion('');
+    setErrorRuc('');
+    try {
+      const { data } = await api.get(`/consulta/ruc/${ruc}`);
+      if (consulta !== consultaRucActual.current) return;
+      const rucConsultado = String(data.ruc || data.numero_documento || '').replace(/\D/g, '');
+      const razonSocial = String(data.razon_social || '').trim().replace(/\s+/g, ' ');
+      const direccion = String(data.direccion || '').trim().replace(/\s+/g, ' ');
+      const estado = String(data.estado || '').trim().toUpperCase();
+      const condicion = String(data.condicion || '').trim().toUpperCase();
+      if (rucConsultado !== ruc || !razonSocial || !direccion) {
+        setErrorRuc('La consulta SUNAT no devolvió una identidad completa para este RUC.');
+        return;
+      }
+      if (estado !== 'ACTIVO' || condicion !== 'HABIDO') {
+        setErrorRuc(`El RUC debe figurar ACTIVO y HABIDO (recibido: ${estado || 'sin estado'} / ${condicion || 'sin condición'}).`);
+        return;
+      }
+      setRucValidado({ ruc, razonSocial, direccion, estado, condicion });
+      setClienteRazonSocial(razonSocial);
+      setClienteDireccion(direccion);
+    } catch (err) {
+      if (consulta === consultaRucActual.current) {
+        setRucValidado(null);
+        setErrorRuc(err.response?.data?.mensaje || 'No se pudo validar el RUC en este momento.');
+      }
+    } finally {
+      if (consulta === consultaRucActual.current) setVerificandoRuc(false);
+    }
+  };
+
   const datosClienteValidos = () => {
     if (tipoComprobante === 'BoletaSimple') return !requiereIdentificacion;
     if (tipoComprobante === 'BoletaDocumento') {
-      return documentoValido(tipoDocumento, numeroDocumento) && nombreValido(nombreDocumento);
+      const documentoYNombreValidos = documentoValido(tipoDocumento, numeroDocumento) && nombreValido(nombreDocumento);
+      if (!documentoYNombreValidos) return false;
+      if (tipoDocumento === 'DNI') {
+        return dniValidado?.dni === numeroDocumento && dniValidado.nombre === nombreDocumento;
+      }
+      return true;
     }
     if (tipoComprobante === 'Factura') {
-      return rucValido(clienteRuc) && razonSocialValida(clienteRazonSocial) && direccionValida(clienteDireccion);
+      return rucValido(clienteRuc) && razonSocialValida(clienteRazonSocial) && direccionValida(clienteDireccion) &&
+        rucValidado?.ruc === clienteRuc && rucValidado.razonSocial === clienteRazonSocial && rucValidado.direccion === clienteDireccion;
     }
     return false;
   };
@@ -992,6 +1081,14 @@ export default function VentasPage() {
                     setClienteRuc('');
                     setClienteRazonSocial('');
                     setClienteDireccion('');
+                    consultaDniActual.current += 1;
+                    consultaRucActual.current += 1;
+                    setDniValidado(null);
+                    setRucValidado(null);
+                    setVerificandoDni(false);
+                    setVerificandoRuc(false);
+                    setErrorDni('');
+                    setErrorRuc('');
                     setError('');
                   }}
                   className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
@@ -1001,7 +1098,7 @@ export default function VentasPage() {
                   <option value="Factura">Factura</option>
                 </select>
                 <p className="mt-1 text-xs text-slate-600">
-                  PDF simulado sin valor tributario. Usa datos de prueba. La caja no consulta RENIEC ni envía comprobantes a SUNAT.
+                  PDF simulado sin valor tributario. El DNI y el RUC se validan con el servicio configurado; el comprobante no se envía a SUNAT.
                 </p>
               </div>
 
@@ -1017,7 +1114,15 @@ export default function VentasPage() {
                   <select
                     aria-label="Tipo de documento"
                     value={tipoDocumento}
-                    onChange={(e) => { setTipoDocumento(e.target.value); setNumeroDocumento(''); setNombreDocumento(''); }}
+                    onChange={(e) => {
+                      consultaDniActual.current += 1;
+                      setTipoDocumento(e.target.value);
+                      setNumeroDocumento('');
+                      setNombreDocumento('');
+                      setDniValidado(null);
+                      setVerificandoDni(false);
+                      setErrorDni('');
+                    }}
                     className="mb-3 w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                   >
                     {Object.entries(TIPOS_DOCUMENTO).map(([clave, { etiqueta }]) => (
@@ -1039,6 +1144,10 @@ export default function VentasPage() {
                         ? e.target.value.replace(/\D/g, '').slice(0, 8)
                         : e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 15));
                       setNombreDocumento('');
+                      consultaDniActual.current += 1;
+                      setDniValidado(null);
+                      setVerificandoDni(false);
+                      setErrorDni('');
                     }}
                     placeholder={tipoDocumento === 'DNI' ? 'DNI de 8 dígitos' : 'Número de documento'}
                     className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
@@ -1046,15 +1155,34 @@ export default function VentasPage() {
                   {numeroDocumento && !documentoValido(tipoDocumento, numeroDocumento) && (
                     <p className="text-xs text-red-600">Revisa el formato del documento.</p>
                   )}
+                  {tipoDocumento === 'DNI' && (
+                    <button
+                      type="button"
+                      onClick={consultarDni}
+                      disabled={!/^\d{8}$/.test(numeroDocumento) || verificandoDni}
+                      className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {verificandoDni && <Loader2 className="h-4 w-4 animate-spin" />}
+                      {verificandoDni ? 'Consultando RENIEC…' : 'Consultar DNI en RENIEC'}
+                    </button>
+                  )}
                   <input
                     type="text"
                     aria-label="Apellidos y nombres"
                     value={nombreDocumento}
                     maxLength={150}
                     onChange={(e) => setNombreDocumento(e.target.value)}
+                    readOnly={tipoDocumento === 'DNI'}
                     placeholder="Apellidos y nombres"
-                    className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                    className={`w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400 ${tipoDocumento === 'DNI' ? 'bg-slate-50 text-slate-700' : ''}`}
                   />
+                  {tipoDocumento === 'DNI' && dniValidado?.dni === numeroDocumento && (
+                    <p className="text-xs text-emerald-700">Identidad confirmada por RENIEC. Los nombres están bloqueados.</p>
+                  )}
+                  {tipoDocumento !== 'DNI' && (
+                    <p className="text-xs text-slate-600">Para este documento, ingresa los nombres manualmente; la consulta RENIEC disponible valida DNI.</p>
+                  )}
+                  {errorDni && <p className="text-xs text-red-600">{errorDni}</p>}
                   {nombreDocumento && !nombreValido(nombreDocumento) && (
                     <p className="text-xs text-red-600">Escribe los nombres y apellidos sin números, con al menos 3 caracteres.</p>
                   )}
@@ -1063,18 +1191,6 @@ export default function VentasPage() {
 
               {tipoComprobante === 'Factura' && (
                 <div className="mb-3 space-y-2">
-                  <button
-                    type="button"
-                    className="text-xs font-semibold text-indigo-700 hover:underline"
-                    onClick={() => {
-                      setClienteRuc('20999999990');
-                      setClienteRazonSocial('Mercado Ejemplo S.A.C.');
-                      setClienteDireccion('Av. Ejemplo 123, Lima');
-                      setError('');
-                    }}
-                  >
-                    Usar comprador de ejemplo
-                  </button>
                   <input
                     type="text"
                     inputMode="numeric"
@@ -1084,6 +1200,10 @@ export default function VentasPage() {
                       setClienteRuc(e.target.value.replace(/\D/g, '').slice(0, 11));
                       setClienteRazonSocial('');
                       setClienteDireccion('');
+                      consultaRucActual.current += 1;
+                      setRucValidado(null);
+                      setVerificandoRuc(false);
+                      setErrorRuc('');
                     }}
                     placeholder="RUC del comprador (11 dígitos)"
                     className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
@@ -1091,14 +1211,23 @@ export default function VentasPage() {
                   {clienteRuc && !rucValido(clienteRuc) && (
                     <p className="text-xs text-red-600">Revisa los 11 dígitos del RUC y el dígito verificador.</p>
                   )}
+                  <button
+                    type="button"
+                    onClick={consultarRuc}
+                    disabled={!rucValido(clienteRuc) || verificandoRuc}
+                    className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {verificandoRuc && <Loader2 className="h-4 w-4 animate-spin" />}
+                    {verificandoRuc ? 'Consultando SUNAT…' : 'Consultar RUC en SUNAT'}
+                  </button>
                   <input
                     type="text"
                     aria-label="Razón social"
                     value={clienteRazonSocial}
                     maxLength={150}
-                    onChange={(e) => setClienteRazonSocial(e.target.value)}
+                    readOnly
                     placeholder="Razón social o nombre completo"
-                    className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                    className="w-full rounded-lg border border-gray-200 bg-slate-50 px-4 py-2 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-400"
                   />
                   {clienteRazonSocial && !razonSocialValida(clienteRazonSocial) && (
                     <p className="text-xs text-red-600">Revisa la razón social. Debe incluir letras y al menos 2 caracteres.</p>
@@ -1108,10 +1237,14 @@ export default function VentasPage() {
                     aria-label="Dirección del comprador"
                     value={clienteDireccion}
                     maxLength={200}
-                    onChange={(e) => setClienteDireccion(e.target.value)}
+                    readOnly
                     placeholder="Dirección del comprador"
-                    className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                    className="w-full rounded-lg border border-gray-200 bg-slate-50 px-4 py-2 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-400"
                   />
+                  {rucValidado?.ruc === clienteRuc && (
+                    <p className="text-xs text-emerald-700">RUC {rucValidado.estado} y {rucValidado.condicion}. Razón social y domicilio fiscal bloqueados.</p>
+                  )}
+                  {errorRuc && <p className="text-xs text-red-600">{errorRuc}</p>}
                   {clienteDireccion && !direccionValida(clienteDireccion) && (
                     <p className="text-xs text-red-600">Revisa la dirección. Debe incluir letras y al menos 3 caracteres.</p>
                   )}
