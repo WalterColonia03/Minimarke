@@ -6,13 +6,14 @@
 /**
  * Devuelve los campos públicos de un producto con su categoría.
  * @param {object} producto - Instancia Sequelize de Producto
- * @returns {{ id, nombre, marca, precio, stock, activo, categoria: { id, nombre } }}
+ * @returns {object}
  */
 const presentarProducto = (producto) => ({
   id:     producto.id,
   nombre: producto.nombre,
   marca:  producto.marca,
   precio: producto.precio,
+  afectacion_igv: producto.afectacion_igv,
   stock:  producto.stock,
   version: producto.updatedAt?.getTime() ?? null,
   stock_minimo: producto.stock_minimo ?? null,

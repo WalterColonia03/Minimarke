@@ -7,6 +7,7 @@ const presentarDetalle = (detalle) => ({
     codigo_barras: (detalle.producto_original ?? detalle.producto).codigo_barras,
   },
   cantidad:        detalle.cantidad,
+  tributo:         detalle.producto_original?.tributo ?? null,
   precio_unitario: detalle.precio_unitario,
   subtotal:        detalle.subtotal,
 });

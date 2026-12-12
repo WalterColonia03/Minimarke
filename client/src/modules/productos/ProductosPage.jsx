@@ -23,11 +23,14 @@ const ALERTA_POR_QUERY = {
   porVencer: 'Por vencer',
 };
 
+const AFECTACIONES_IGV = { '10': 'Gravado', '20': 'Exonerado', '30': 'Inafecto' };
+
 function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categorias, productos, onProductoExistente }) {
   const [nombre, setNombre] = useState('');
   const [marca, setMarca] = useState('');
   const [categoriaId, setCategoriaId] = useState('');
   const [precio, setPrecio] = useState('');
+  const [afectacionIgv, setAfectacionIgv] = useState('10');
   const [stockMinimo, setStockMinimo] = useState('');
   const [manejaVencimiento, setManejaVencimiento] = useState(true);
   const [codigoBarras, setCodigoBarras] = useState('');
@@ -44,6 +47,7 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
 
   useEffect(() => {
     if (abierto) {
+      setAfectacionIgv(productoEditando?.afectacion_igv ?? '10');
       if (productoEditando) {
         setNombre(productoEditando.nombre || '');
         setMarca(productoEditando.marca || '');
@@ -133,6 +137,7 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
         nombre: nombreLimpio,
         marca: marcaLimpia,
         categoria_id: categoriaId ? Number(categoriaId) : null,
+        afectacion_igv: afectacionIgv,
         codigo_barras: codigoBarras.trim() || null,
         stock_minimo: stockMinimo !== '' ? Number(stockMinimo) : null,
         maneja_vencimiento: manejaVencimiento,
@@ -300,16 +305,36 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
           </div>
 
           <div>
-            <label className="mb-1 block text-sm font-medium text-gray-700">Precio</label>
+            <label htmlFor="precio_producto" className="mb-1 block text-sm font-medium text-gray-700">Precio final de venta</label>
             <div className="relative">
-              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-gray-400">S./</span>
+              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-gray-400">S/</span>
               <input
+                id="precio_producto"
                 {...campoPrecio}
                 placeholder="Ej. 10.1"
                 required
                 className="w-full rounded-lg border border-gray-200 px-4 py-2 pl-10 focus:outline-none focus:ring-2 focus:ring-indigo-400"
               />
             </div>
+          </div>
+
+          <div>
+            <label htmlFor="afectacion_igv" className="mb-1 block text-sm font-medium text-gray-700">Afectación del IGV</label>
+            <select
+              id="afectacion_igv"
+              value={afectacionIgv}
+              onChange={(e) => setAfectacionIgv(e.target.value)}
+              required
+              className="w-full rounded-lg border border-gray-200 px-4 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+            >
+              {Object.entries(AFECTACIONES_IGV).map(([codigo, nombre]) => (
+                <option key={codigo} value={codigo}>{codigo} · {nombre}</option>
+              ))}
+            </select>
+            <p className="mt-1 text-xs text-gray-500">
+              {afectacionIgv === '10' ? 'El precio ya incluye el IGV.' : 'La venta de este producto no genera IGV.'}
+              {!esCreacion && ' El cambio solo afecta a ventas futuras.'}
+            </p>
           </div>
 
           <div>
@@ -892,7 +917,10 @@ export default function ProductosPage() {
                     <td className="px-4 py-3 text-gray-500">
                       {p.categoria?.nombre || categorias.find((c) => String(c.id) === String(p.categoria?.id))?.nombre || '-'}
                     </td>
-                    <td className="px-4 py-3 text-gray-800">{formatMoneda(p.precio)}</td>
+                    <td className="px-4 py-3 text-gray-800">
+                      {formatMoneda(p.precio)}
+                      <span className="block text-xs text-gray-500">{AFECTACIONES_IGV[p.afectacion_igv]}</span>
+                    </td>
                     <td className="px-4 py-3 text-gray-600">{formatStock(p.stock)}</td>
                     <td className="px-4 py-3 text-gray-600">{p.stock_minimo != null ? p.stock_minimo : '—'}</td>
                     <td className="px-4 py-3 text-gray-600">{p.proxima_fecha_vencimiento ? formatFecha(p.proxima_fecha_vencimiento) : '-'}</td>

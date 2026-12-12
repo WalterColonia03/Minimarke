@@ -24,7 +24,7 @@ const NOMBRE_VALIDO = /^[\p{L}][\p{L}\s.'-]{2,149}$/u;
 
 // Devuelve null si el documento es válido, o el mensaje de error.
 function validarDocumento(tipo, numero) {
-  const definicion = TIPOS_DOCUMENTO[tipo];
+  const definicion = typeof tipo === 'string' && Object.hasOwn(TIPOS_DOCUMENTO, tipo) && TIPOS_DOCUMENTO[tipo];
   if (!definicion) return 'Tipo de documento no válido';
   if (!definicion.patron.test(normalizarNumeroDocumento(numero))) {
     return `Número de ${definicion.etiqueta} no válido`;
@@ -35,7 +35,22 @@ function validarDocumento(tipo, numero) {
 // total en soles. Estrictamente mayor a 700: S/ 700.00 exactos no obligan.
 const exigeIdentificacion = (total) => Number(total) > UMBRAL_IDENTIFICACION;
 
+// Solo comprueba la estructura local. No acredita inscripción, estado ni domicilio.
+const rucValido = (valor) => {
+  if (typeof valor !== 'string' || !/^(10|15|16|17|20)\d{9}$/.test(valor)) return false;
+  const pesos = [5, 4, 3, 2, 7, 6, 5, 4, 3, 2];
+  const suma = pesos.reduce((total, peso, i) => total + peso * Number(valor[i]), 0);
+  return (11 - suma % 11) % 10 === Number(valor[10]);
+};
+
+const razonSocialValida = (valor) => typeof valor === 'string' &&
+  /^(?=.*\p{L})[\p{L}\d .,'"#&()º°/+-]{2,150}$/u.test(valor.trim().replace(/\s+/g, ' '));
+
+const direccionValida = (valor) => typeof valor === 'string' &&
+  /^(?=.*\p{L})[\p{L}\d .,'"#&()º°/+-]{3,200}$/u.test(valor.trim().replace(/\s+/g, ' '));
+
 module.exports = {
+  rucValido, razonSocialValida, direccionValida,
   UMBRAL_IDENTIFICACION, TIPOS_DOCUMENTO, NOMBRE_VALIDO,
   normalizarNumeroDocumento, normalizarNombre, validarDocumento, exigeIdentificacion,
 };

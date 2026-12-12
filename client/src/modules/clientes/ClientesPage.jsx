@@ -33,7 +33,7 @@ export default function ClientesPage() {
     const q = busqueda.toLowerCase();
     return (
       c.nombre.toLowerCase().includes(q) ||
-      (c.dni && c.dni.includes(q)) ||
+      (c.numero_documento || c.dni || '').toLowerCase().includes(q) ||
       (puedeVerEmail && c.email && c.email.toLowerCase().includes(q))
     );
   });
@@ -98,7 +98,7 @@ export default function ClientesPage() {
         <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
         <input
           type="text"
-          placeholder={puedeVerEmail ? 'Buscar por nombre, DNI o email…' : 'Buscar por nombre o DNI…'}
+          placeholder={puedeVerEmail ? 'Buscar por nombre, documento o email…' : 'Buscar por nombre o documento…'}
           value={busqueda}
           onChange={(e) => setBusqueda(e.target.value)}
           className="w-full rounded-lg border border-gray-300 py-2 pl-9 pr-4 text-sm focus:border-indigo-500 focus:outline-none"
@@ -114,7 +114,7 @@ export default function ClientesPage() {
                 Nombre
               </th>
               <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-500">
-                DNI
+                Documento
               </th>
               {puedeVerEmail && (
                 <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-500">
@@ -149,9 +149,9 @@ export default function ClientesPage() {
                 <tr key={c.id} className="hover:bg-gray-50">
                   <td className="px-4 py-3 text-sm font-medium text-gray-900">{c.nombre}</td>
                   <td className="px-4 py-3 text-sm text-gray-600">
-                    {c.dni ? (
+                    {c.numero_documento || c.dni ? (
                       <span className="rounded-full bg-gray-100 px-2 py-0.5 font-mono text-xs">
-                        {c.dni}
+                        {c.tipo_documento || 'DNI'} {c.numero_documento || c.dni}
                       </span>
                     ) : (
                       <span className="text-gray-300">—</span>
@@ -226,7 +226,7 @@ export default function ClientesPage() {
 
       {puedeVerEmail && (
         <p className="text-xs text-gray-400">
-          Los clientes se registran automáticamente al procesar boletas con DNI. El email es opcional
+          Los clientes se registran automáticamente al procesar boletas con documento o facturas. El email es opcional
           y se puede editar desde aquí.
         </p>
       )}

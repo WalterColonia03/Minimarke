@@ -5,8 +5,8 @@ const { sequelize, Venta, DetalleVenta, Producto, Usuario, Cliente, Turno, Movim
 const { presentarVenta, presentarLista } = require('../presenters/venta.presenter');
 const { consumirStockFIFO, revertirConsumo, calcularStockVigente } = require('../services/inventario.service');
 const { calcularEsperados, planReembolso, METODOS_DIGITALES } = require('../services/caja.service');
-const { consultarRucSunat, consultarDniReniec } = require('../services/consulta.service');
 const {
+  rucValido, razonSocialValida, direccionValida,
   UMBRAL_IDENTIFICACION, NOMBRE_VALIDO, normalizarNumeroDocumento, normalizarNombre, validarDocumento, exigeIdentificacion,
 } = require('../utils/documentos');
 const { inicioDiaPeru, finDiaPeruExclusivo } = require('../utils/fechas');
@@ -29,7 +29,7 @@ const MSG_REINTENTO_DISTINTO = 'Este identificador ya corresponde a una solicitu
 
 function hashSolicitudVenta({ metodo_pago, montoRecibido, totalEsperado, items, tipo_comprobante, cliente_ruc,
   cliente_tipo_documento, cliente_numero_documento, cliente_dni, cliente_nombre, esDigital, montosDigitales,
-  referencias, depositos, efectivo, devolucion }) {
+  referencias, depositos, efectivo, devolucion, razonSocialFinal, direccionFinal }) {
   const normalizado = {
     metodo_pago,
     monto_recibido: montoRecibido,
@@ -41,6 +41,7 @@ function hashSolicitudVenta({ metodo_pago, montoRecibido, totalEsperado, items, 
     cliente_tipo_documento: cliente_tipo_documento || (cliente_dni ? 'DNI' : null),
     cliente_numero_documento: normalizarNumeroDocumento(cliente_numero_documento || cliente_dni || ''),
     cliente_nombre: normalizarNombre(cliente_nombre || ''),
+    ...(tipo_comprobante === 'Factura' && { cliente_razon_social: razonSocialFinal, cliente_direccion: direccionFinal }),
     pagos_digitales: esDigital ? {
       depositos: depositos.map((deposito, i) => ({
         monto: montosDigitales[i],
@@ -171,7 +172,49 @@ const registrar = async (req, res) => {
       }
     }
 
+    // Los datos de demostración se validan localmente antes de reservar el cobro.
+    const { cliente_razon_social, cliente_direccion } = req.body;
+    const esFactura = tipo_comprobante === 'Factura';
+    const datosBoleta = [cliente_tipo_documento, cliente_numero_documento, cliente_dni, cliente_nombre];
+    const datosFactura = [cliente_ruc, cliente_razon_social, cliente_direccion];
+    if (tipo_comprobante !== undefined && !['Boleta', 'Factura'].includes(tipo_comprobante)) {
+      return res.status(400).json({ mensaje: 'El comprobante debe ser boleta o factura.' });
+    }
+    const presente = valor => valor != null && valor !== '';
+    if ([...datosBoleta, ...datosFactura].some(valor => presente(valor) && typeof valor !== 'string') ||
+        (esFactura ? datosBoleta : datosFactura).some(presente)) {
+      return res.status(400).json({ mensaje: 'Los datos del comprador no corresponden al comprobante seleccionado.' });
+    }
+
+    const razonSocialFinal = esFactura ? normalizarNombre(cliente_razon_social) : null;
+    const direccionFinal = esFactura ? normalizarNombre(cliente_direccion) : null;
+    let tipoDocFinal = null;
+    let numeroDocFinal = null;
+    let nombreFinal = null;
+    if (esFactura) {
+      if (!rucValido(cliente_ruc)) {
+        return res.status(400).json({ mensaje: 'Revisa los 11 dígitos del RUC, incluido el dígito verificador.' });
+      }
+      if (!razonSocialValida(razonSocialFinal) || !direccionValida(direccionFinal)) {
+        return res.status(400).json({ mensaje: 'Revisa la razón social y la dirección del comprador.' });
+      }
+    } else if (datosBoleta.some(presente)) {
+      tipoDocFinal = cliente_tipo_documento || (cliente_dni ? 'DNI' : null);
+      numeroDocFinal = normalizarNumeroDocumento(cliente_numero_documento || cliente_dni);
+      if (cliente_dni && (tipoDocFinal !== 'DNI' || normalizarNumeroDocumento(cliente_dni) !== numeroDocFinal)) {
+        return res.status(400).json({ mensaje: 'El DNI no coincide con el documento del comprador.' });
+      }
+      const errorDocumento = validarDocumento(tipoDocFinal, numeroDocFinal);
+      if (errorDocumento) return res.status(400).json({ mensaje: errorDocumento });
+      nombreFinal = normalizarNombre(cliente_nombre);
+      if (!NOMBRE_VALIDO.test(nombreFinal)) {
+        return res.status(400).json({ mensaje: 'Ingresa los apellidos y nombres del comprador.' });
+      }
+    }
+    const sinIdentificar = !esFactura && !numeroDocFinal;
+
     hashSolicitud = hashSolicitudVenta({
+      razonSocialFinal, direccionFinal,
       metodo_pago, montoRecibido, totalEsperado, items, tipo_comprobante, cliente_ruc,
       cliente_tipo_documento, cliente_numero_documento, cliente_dni, cliente_nombre,
       esDigital, montosDigitales, referencias, depositos, efectivo, devolucion,
@@ -196,70 +239,6 @@ const registrar = async (req, res) => {
     if (Date.now() - new Date(turnoActivo.fecha_apertura).getTime() > HORAS_MAXIMAS_TURNO * 3600000) {
       return res.status(400).json({ mensaje: `Tu turno lleva más de ${HORAS_MAXIMAS_TURNO} horas abierto. Ciérralo y abre uno nuevo para seguir vendiendo.` });
     }
-
-    // Se llenan solo si es Factura, con lo que devuelve la propia consulta a
-    // SUNAT de acá abajo — nunca con cliente_razon_social/cliente_direccion
-    // del body. El frontend ya deja esos campos de solo lectura tras validar
-    // el RUC, pero eso es solo UI: nada impide llamar este endpoint directo
-    // con una razón social o dirección inventada junto a un RUC real: sin
-    // esto, la factura se emitía igual con el dato falso, aunque el RUC
-    // estuviera perfectamente validado.
-    let razonSocialFinal = null;
-    let direccionFinal = null;
-
-    if (tipo_comprobante === 'Factura') {
-      if (!/^\d{11}$/.test(cliente_ruc)) {
-        return res.status(400).json({ mensaje: 'Para emitir factura se requiere un RUC válido de 11 dígitos' });
-      }
-      let datosRuc;
-      try {
-        datosRuc = await consultarRucSunat(cliente_ruc);
-      } catch (err) {
-        return res.status(err.status || 502).json({ mensaje: err.mensaje || 'No se pudo verificar el RUC con SUNAT' });
-      }
-      if (datosRuc.estado && datosRuc.estado.toUpperCase() !== 'ACTIVO') {
-        return res.status(400).json({ mensaje: `RUC dado de baja en SUNAT (estado: ${datosRuc.estado})` });
-      }
-      if (datosRuc.condicion && datosRuc.condicion.toUpperCase() !== 'HABIDO') {
-        return res.status(400).json({ mensaje: `RUC con domicilio no habido en SUNAT (condición: ${datosRuc.condicion})` });
-      }
-      razonSocialFinal = datosRuc.razon_social || null;
-      direccionFinal = datosRuc.direccion || null;
-    }
-
-    // Identificación del comprador en boleta. Con DNI el nombre sale de
-    // RENIEC (o del cliente ya registrado), nunca del body. Con carné de
-    // extranjería, pasaporte u otro documento no hay servicio de consulta: el
-    // cajero transcribe el nombre del documento que tiene a la vista.
-    let tipoDocFinal = null;
-    let numeroDocFinal = null;
-    let nombreFinal = null;
-    const tipoDocBody = cliente_tipo_documento || (cliente_dni ? 'DNI' : null);
-    const numeroDocBody = normalizarNumeroDocumento(cliente_numero_documento || cliente_dni || '');
-    if (tipo_comprobante !== 'Factura' && (tipoDocBody || numeroDocBody)) {
-      const errorDocumento = validarDocumento(tipoDocBody, numeroDocBody);
-      if (errorDocumento) return res.status(400).json({ mensaje: errorDocumento });
-      tipoDocFinal = tipoDocBody;
-      numeroDocFinal = numeroDocBody;
-      if (tipoDocFinal === 'DNI') {
-        const existente = await Cliente.findOne({ where: { dni: numeroDocFinal } });
-        if (existente) {
-          nombreFinal = existente.nombre;
-        } else {
-          try {
-            nombreFinal = (await consultarDniReniec(numeroDocFinal)).nombre_completo;
-          } catch (err) {
-            return res.status(err.status || 502).json({ mensaje: err.mensaje || 'No se pudo verificar el DNI con RENIEC' });
-          }
-        }
-      } else {
-        nombreFinal = normalizarNombre(cliente_nombre);
-        if (!NOMBRE_VALIDO.test(nombreFinal)) {
-          return res.status(400).json({ mensaje: 'Ingresa los apellidos y nombres tal como figuran en el documento' });
-        }
-      }
-    }
-    const sinIdentificar = tipo_comprobante !== 'Factura' && !numeroDocFinal;
 
     // ─── Validaciones previas (fuera de transacción) ──────────────────────────
     let totalPrevioDecimos = 0;
@@ -342,6 +321,7 @@ const registrar = async (req, res) => {
             nombre: producto.nombre,
             marca: producto.marca,
             codigo_barras: producto.codigo_barras ?? null,
+            tributo: { codigo: producto.afectacion_igv },
           },
           cantidad:         cantidadBase,
           precio_unitario:  producto.precio,
@@ -379,12 +359,6 @@ const registrar = async (req, res) => {
         }
       }
 
-      // Correlativo real por serie: cada tipo de comprobante lleva su propio
-      // contador atómico en Configuracion, incrementado bajo lock dentro de
-      // esta misma transacción — así dos ventas simultáneas nunca terminan
-      // con el mismo número, y boletas/facturas intercaladas no dejan huecos
-      // en la numeración de la otra serie (antes se usaba el id autoincremental
-      // de Venta, compartido entre ambas).
       const tipoComprobanteFinal = tipo_comprobante || 'Boleta';
       let config = await Configuracion.findByPk(1, { transaction: t, lock: t.LOCK.UPDATE });
       if (!config) {
@@ -409,30 +383,53 @@ const registrar = async (req, res) => {
           throw { status: 409, mensaje: `El número de operación ${usadaHistorica.referencia_pago} ya fue usado en otra operación.` };
         }
       }
-      const campoCorrelativo = tipoComprobanteFinal === 'Factura' ? 'correlativo_factura' : 'correlativo_boleta';
-      config[campoCorrelativo] = (config[campoCorrelativo] || 0) + 1;
+      const serie = esFactura ? config.serie_factura : config.serie_boleta;
+      if (!(esFactura ? /^F[A-Z0-9]{3}$/ : /^B[A-Z0-9]{3}$/).test(serie)) {
+        throw { status: 409, mensaje: 'Configura una serie válida para este tipo de comprobante.' };
+      }
+      // La fila de configuración está bloqueada hasta el commit. Incluimos
+      // anuladas para que volver a una serie no recicle sus números.
+      const ultimo = await Venta.max('numero_comprobante', { where: { serie_comprobante: serie }, transaction: t });
+      if (ultimo >= 99999999) throw { status: 409, mensaje: 'Serie agotada. Configura una nueva serie de comprobantes.' };
+      const campoCorrelativo = esFactura ? 'correlativo_factura' : 'correlativo_boleta';
+      config[campoCorrelativo] = Number(ultimo || 0) + 1;
       await config.save({ transaction: t });
 
-      // El Cliente recién se crea (o se reutiliza si el DNI ya existía) acá,
-      // atómico con la venta: si algo más adelante en esta transacción falla
-      // y se hace rollback, el Cliente tampoco queda creado. Antes se creaba
-      // apenas se validaba el DNI (buscarOCrear), dejando clientes huérfanos
-      // por cada consulta que no terminaba en una venta real.
+      // El documento y el nombre se vinculan en la misma transacción que el cobro.
+      // La clave única impide que dos cajas creen identidades contradictorias.
       let clienteFinalId = null;
-      if (numeroDocFinal) {
-        const esDni = tipoDocFinal === 'DNI';
+      if (!sinIdentificar) {
+        const tipo = esFactura ? 'RUC' : tipoDocFinal;
+        const numero = esFactura ? cliente_ruc : numeroDocFinal;
+        const nombre = esFactura ? razonSocialFinal : nombreFinal;
+        const documento = { tipo_documento: tipo, numero_documento: numero };
         const [clienteRow] = await Cliente.findOrCreate({
-          where: esDni ? { dni: numeroDocFinal } : { tipo_documento: tipoDocFinal, numero_documento: numeroDocFinal },
-          defaults: { nombre: nombreFinal, tipo_documento: tipoDocFinal, numero_documento: numeroDocFinal, dni: esDni ? numeroDocFinal : null },
+          where: tipo === 'DNI' ? { dni: numero } : documento,
+          defaults: { ...documento, nombre, dni: tipo === 'DNI' ? numero : null },
           transaction: t,
         });
+        if (normalizarNombre(clienteRow.nombre).toUpperCase() !== nombre.toUpperCase()) {
+          throw { status: 409, mensaje: 'Este documento ya figura con otro nombre o razón social. Revisa los datos del comprador.' };
+        }
         clienteFinalId = clienteRow.id;
       }
 
       // Conservar la configuración bloqueada para este cobro. El impuesto se
       // obtiene por diferencia para que las dos partidas siempre sumen el total.
       const totalCentimos = totalDecimos * 10;
-      const baseCentimos = Math.round(totalCentimos * 100 / (100 + config.igv));
+      let baseCentimos = 0;
+      for (const detalle of detallesData) {
+        const original = detalle.producto_original;
+        const { codigo } = original.tributo;
+        if (!['10', '20', '30'].includes(codigo)) {
+          throw { status: 409, mensaje: 'Revisa la afectación de IGV del producto ' + original.nombre };
+        }
+        const porcentaje = codigo === '10' ? config.igv : 0;
+        const importe = Math.round(detalle.subtotal * 100);
+        const base = Math.round(importe * 100 / (100 + porcentaje));
+        original.tributo = { codigo, porcentaje, base_centimos: base, igv_centimos: importe - base };
+        baseCentimos += base;
+      }
       const nuevaVenta = await Venta.create({
         usuario_id:    req.usuario.id,
         emision: {
@@ -461,12 +458,12 @@ const registrar = async (req, res) => {
         vuelto:        metodo_pago === 'Efectivo' ? vuelto.toFixed(2) : null,
         tipo_comprobante: tipoComprobanteFinal,
         numero_comprobante: config[campoCorrelativo],
-        serie_comprobante: tipoComprobanteFinal === 'Factura' ? config.serie_factura : config.serie_boleta,
+        serie_comprobante: serie,
         cliente_dni:   tipoDocFinal === 'DNI' ? numeroDocFinal : null,
         cliente_tipo_documento:   tipoDocFinal,
         cliente_numero_documento: numeroDocFinal,
         cliente_nombre:           nombreFinal,
-        cliente_ruc:   cliente_ruc || null,
+        cliente_ruc:   esFactura ? cliente_ruc : null,
         cliente_razon_social: razonSocialFinal,
         cliente_direccion: direccionFinal,
         yape_verificado: esDigital,

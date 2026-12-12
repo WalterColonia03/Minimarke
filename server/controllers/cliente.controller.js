@@ -37,6 +37,8 @@ const listar = async (req, res) => {
         id: c.id,
         nombre: c.nombre,
         dni: c.dni,
+        tipo_documento: c.tipo_documento || (c.dni ? 'DNI' : null),
+        numero_documento: c.numero_documento || c.dni,
         email: c.email,
         total_compras: c.ventas.length,
       }))

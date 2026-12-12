@@ -167,6 +167,7 @@ const Venta = sequelize.define('Venta', {
   },
 }, {
   tableName: 'ventas',
+  indexes: [{ name: 'ventas_serie_numero_unico', unique: true, fields: ['serie_comprobante', 'numero_comprobante'] }],
   timestamps: true,
 });
 

@@ -57,5 +57,20 @@ jobs:
       - name: Run tests
         run: node --test 'server/tests/*.test.js' 'client/tests/*.test.js'
 
+      - name: Verify PostgreSQL backup and restore with test data
+        env:
+          POSTGRES_ID: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$POSTGRES_ID" sh -ec '
+            pg_dump -U postgres -Fc -f /tmp/qa.dump minimarket_test_audit
+            createdb -U postgres minimarket_test_restore
+            pg_restore -U postgres --exit-on-error --single-transaction -d minimarket_test_restore /tmp/qa.dump
+            key=$(tr -d "-" </proc/sys/kernel/random/uuid)
+            for db in minimarket_test_audit minimarket_test_restore; do
+              pg_dump -U postgres --restrict-key="$key" --data-only --no-owner --no-privileges -f "/tmp/$db.sql" "$db"
+            done
+            test "$(sha256sum < /tmp/minimarket_test_audit.sql)" = "$(sha256sum < /tmp/minimarket_test_restore.sql)"
+          '
+
       - name: Build client
         run: npm run build

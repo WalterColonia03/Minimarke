@@ -15,7 +15,7 @@ const Configuracion = sequelize.define('Configuracion', {
   ruc: {
     type: DataTypes.STRING(11),
     allowNull: false,
-    defaultValue: '99999999999',
+    defaultValue: '20999999981',
   },
   direccion: {
     type: DataTypes.STRING,
