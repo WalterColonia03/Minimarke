@@ -196,6 +196,9 @@ const identidadProducto = (nombre, marca) => ({
 
 const responderErrorCatalogo = (operacion, err, res) => {
   if (err.status && err.mensaje) return res.status(err.status).json({ mensaje: err.mensaje });
+  if (err.name === 'SequelizeForeignKeyConstraintError') {
+    return res.status(409).json({ mensaje: 'Cambió la categoría o el proveedor. Actualiza la ficha antes de guardar.' });
+  }
   if (err.name === 'SequelizeUniqueConstraintError') {
     const mensaje = err.parent?.constraint === 'productos_identidad_activa'
       ? 'Ya existe un producto activo con ese nombre y marca'

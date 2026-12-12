@@ -383,7 +383,10 @@ const registrar = async (req, res) => {
       const tipoComprobanteFinal = tipo_comprobante || 'Boleta';
       let config = await Configuracion.findByPk(1, { transaction: t, lock: t.LOCK.UPDATE });
       if (!config) {
-        config = await Configuracion.create({ id: 1 }, { transaction: t });
+        // Dos primeras ventas pueden no encontrar todavía la fila a bloquear.
+        // El segundo INSERT espera al primero y conserva su correlativo.
+        await Configuracion.bulkCreate([{ id: 1 }], { transaction: t, ignoreDuplicates: true });
+        config = await Configuracion.findByPk(1, { transaction: t, lock: t.LOCK.UPDATE });
       }
       if (esDigital && !config.qr_pago) {
         throw { status: 400, mensaje: 'Configura el QR de cobro del negocio antes de registrar pagos digitales.' };
@@ -560,7 +563,8 @@ const listar = async (req, res) => {
     const { count, rows } = await Venta.findAndCountAll({
       where,
       include: INCLUDE_VENTA,
-      order: [['createdAt', 'DESC']],
+      distinct: true,
+      order: [['createdAt', 'DESC'], ['id', 'DESC']],
       limit,
       offset,
     });
@@ -681,6 +685,9 @@ const anular = async (req, res) => {
       }
 
       const ventaLock = await Venta.findByPk(venta.id, opciones);
+      if (req.usuario.rol === 'Vendedor' && turno.id !== ventaLock.turno_id) {
+        throw { status: 409, mensaje: 'El turno de la venta cambió. Solicita la devolución a un administrador o gerente.' };
+      }
       if (ventaLock.estado === 'Anulada') {
         throw { status: 400, mensaje: 'La venta ya fue anulada' };
       }
@@ -708,13 +715,18 @@ const anular = async (req, res) => {
 
       const detallesOrdenados = [...venta.detalles].sort((a, b) => a.producto_id - b.producto_id);
       const productoIds = [...new Set(detallesOrdenados.map((detalle) => detalle.producto_id))];
-      await Producto.findAll({
+      const productos = await Producto.findAll({
         where: { id: { [Op.in]: productoIds } }, order: [['id', 'ASC']], ...opciones,
       });
+      const porId = new Map(productos.map((p) => [p.id, p]));
 
       for (const detalle of detallesOrdenados) {
         const decision = decisionPorDetalle.get(detalle.id);
         const perdida = Number(decision.cantidad_perdida ?? 0);
+        const producto = porId.get(detalle.producto_id);
+        if (perdida < detalle.cantidad && !producto?.activo) {
+          throw { status: 409, mensaje: `El producto "${producto?.nombre ?? detalle.producto_id}" está inactivo. Reactívalo antes de devolver unidades al inventario.` };
+        }
         if (perdida > 0) {
           const bajaCreada = await BajaInventario.create({
             producto_id: detalle.producto_id,
@@ -725,11 +737,11 @@ const anular = async (req, res) => {
             venta_id: venta.id,
           }, { transaction: t });
           await revertirConsumo({
-            tipo: 'Venta', referencia_id: detalle.id, reponerStock: false, bajaId: bajaCreada.id, cantidadPerdida: perdida,
+            tipo: 'Venta', referencia_id: detalle.id, reponerStock: false, bajaId: bajaCreada.id, cantidadPerdida: perdida, productoVenta: producto,
           }, t);
         }
         if (perdida < detalle.cantidad) {
-          await revertirConsumo({ tipo: 'Venta', referencia_id: detalle.id }, t);
+          await revertirConsumo({ tipo: 'Venta', referencia_id: detalle.id, productoVenta: producto }, t);
         }
       }
 

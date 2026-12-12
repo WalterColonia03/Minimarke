@@ -22,7 +22,7 @@ test('Recepciones, saldos y mermas con PostgreSQL', { skip: !urlPruebas }, async
 
   const express = require('express');
   const jwt = require('jsonwebtoken');
-  const { sequelize, Usuario, Producto, Proveedor, SolicitudReposicion, EntradaMercaderia } = require('../models');
+  const { sequelize, Usuario, Producto, Proveedor, SolicitudReposicion, EntradaMercaderia, AjusteInventario } = require('../models');
   const { hoyPeru } = require('../utils/fechas');
   let server;
   t.after(async () => {
@@ -43,6 +43,7 @@ test('Recepciones, saldos y mermas con PostgreSQL', { skip: !urlPruebas }, async
   app.use('/inventario', require('../routes/inventario.routes'));
   app.use('/reportes', require('../routes/reporte.routes'));
   app.use('/productos', require('../routes/producto.routes'));
+  app.use('/categorias', require('../routes/categoria.routes'));
   app.use('/proveedores', require('../routes/proveedor.routes'));
   server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -173,8 +174,8 @@ test('Recepciones, saldos y mermas con PostgreSQL', { skip: !urlPruebas }, async
   });
 
   await t.test('las altas concurrentes conservan una sola identidad y los códigos vacíos se pueden editar', async () => {
-    const alta = (nombre, marca) => llamar('POST', '/productos', { nombre, marca, precio: 7 });
-    const dos = await Promise.all([alta('Catálogo simultáneo', 'QA'), alta(' CATÁLOGO SIMULTÁNEO ', 'qa')]);
+    const alta = (nombre, marca, rol) => llamar('POST', '/productos', { nombre, marca, precio: 7 }, rol);
+    const dos = await Promise.all([alta('Catálogo simultáneo', 'QA'), alta(' CATÁLOGO SIMULTÁNEO ', 'qa', 'SuperAdmin')]);
     assert.equal(dos.filter((respuesta) => respuesta.estado === 201).length, 1, JSON.stringify(dos));
     assert.ok(dos.some((respuesta) => [400, 409].includes(respuesta.estado)), JSON.stringify(dos));
     const duplicados = await Producto.findAll({ where: { marca: ['QA', 'qa'] } });
@@ -235,11 +236,119 @@ test('Recepciones, saldos y mermas con PostgreSQL', { skip: !urlPruebas }, async
     const p = await producto('Desactivación concurrente');
     const [recepcion, desactivar] = await Promise.all([
       entrada(p, { cantidad: 4, clave_recepcion: randomUUID() }),
-      llamar('PATCH', '/productos/' + p.id + '/desactivar'),
+      llamar('PATCH', '/productos/' + p.id + '/desactivar', undefined, 'SuperAdmin'),
     ]);
     await p.reload();
     assert.deepEqual([recepcion.estado, desactivar.estado, p.activo, p.stock], p.activo
       ? [201, 409, true, 4] : [404, 200, false, 0]);
+  });
+
+  await t.test('dos responsables reciben el mismo pedido una sola vez y el lote identifica al ganador', async () => {
+    const p = await producto('Pedido de dos responsables');
+    const s = await solicitud(p);
+    const roles = ['Administrador', 'SuperAdmin'];
+    const respuestas = await Promise.all(roles.map((rol) =>
+      llamar('PATCH', '/inventario/solicitudes/' + s.id + '/completar', { cantidad_recibida: 10 }, rol)));
+    assert.deepEqual(respuestas.map(r => r.estado).sort(), [200, 409]);
+    const ganador = roles[respuestas.findIndex(r => r.estado === 200)];
+    const lotes = await EntradaMercaderia.findAll({ where: { producto_id: p.id } });
+    assert.deepEqual(lotes.map(l => [l.solicitud_id, l.usuario_id, l.cantidad_restante]), [[s.id, tokens[ganador].id, 10]]);
+    assert.equal((await p.reload()).stock, 10);
+    assert.equal((await s.reload()).estado, 'Completada');
+  });
+
+  await t.test('dos conteos con el mismo saldo inicial registran un ajuste y piden recontar al otro usuario', async () => {
+    const p = await producto('Conteos simultáneos');
+    assert.equal((await entrada(p, { cantidad: 10 })).estado, 201);
+    await p.reload();
+    const roles = ['Administrador', 'SuperAdmin'];
+    const respuestas = await Promise.all(roles.map((rol, i) => llamar('POST', '/inventario/ajustes', {
+      producto_id: p.id, cantidad_contada: i ? 12 : 8, stock_esperado: 10,
+      version_esperada: p.updatedAt.getTime(), observaciones: 'Recuento de ' + rol,
+    }, rol)));
+    assert.deepEqual(respuestas.map(r => r.estado).sort(), [201, 409]);
+    const i = respuestas.findIndex(r => r.estado === 201);
+    const where = { producto_id: p.id };
+    const ajustes = await AjusteInventario.findAll({ where });
+    assert.deepEqual(ajustes.map(a => [a.cantidad_sistema, a.cantidad_contada, a.usuario_id]), [[10, i ? 12 : 8, tokens[roles[i]].id]]);
+    assert.equal((await p.reload()).stock, i ? 12 : 8);
+    assert.equal(await EntradaMercaderia.sum('cantidad_restante', { where }), p.stock);
+  });
+
+  await t.test('dos pedidos idénticos concurrentes requieren revisar el primero antes de repetir', async () => {
+    const p = await producto('Pedido repetido');
+    const nuevo = (rol, extra) => llamar('POST', '/inventario/solicitudes', { producto_id: p.id, cantidad: 9, ...extra }, rol);
+    const respuestas = await Promise.all([nuevo('Administrador'), nuevo('SuperAdmin')]);
+    assert.deepEqual(respuestas.map(r => r.estado).sort(), [201, 409]);
+    const id = respuestas.find(r => r.estado === 201).datos.id;
+    assert.equal(respuestas.find(r => r.estado === 409).datos.solicitud_abierta_id, id);
+    assert.equal(await SolicitudReposicion.count({ where: { producto_id: p.id } }), 1);
+    assert.equal((await nuevo('Administrador', { confirmado_sobre_id: id })).estado, 201);
+    assert.equal((await nuevo('SuperAdmin', { confirmado_sobre_id: id })).estado, 409);
+  });
+
+  await t.test('recepción y cancelación simultáneas dejan un único resultado de negocio', async () => {
+    const p = await producto('Recepción o cancelación');
+    const s = await solicitud(p);
+    const ruta = '/inventario/solicitudes/' + s.id;
+    const [recibir, cancelar] = await Promise.all([
+      llamar('PATCH', ruta + '/completar', { cantidad_recibida: 10 }),
+      llamar('PATCH', ruta + '/cancelar', { motivo_cancelacion: 'Proveedor canceló' }, 'SuperAdmin'),
+    ]);
+    const recibida = (await s.reload()).estado === 'Completada';
+    assert.deepEqual([recibir.estado, cancelar.estado], recibida ? [200, 409] : [400, 200]);
+    if (!recibida) assert.equal(s.usuario_cancelador_id, tokens.SuperAdmin.id);
+    assert.equal((await p.reload()).stock, recibida ? 10 : 0);
+    assert.equal(await EntradaMercaderia.count({ where: { solicitud_id: s.id } }), recibida ? 1 : 0);
+  });
+
+  await t.test('un conteo previo a la recepción no reemplaza el saldo recién recibido', async () => {
+    const p = await producto('Conteo y recepción');
+    await entrada(p, { cantidad: 10 });
+    await p.reload();
+    const s = await solicitud(p, { cantidad: 4 });
+    const [recepcion, ajuste] = await Promise.all([
+      llamar('PATCH', '/inventario/solicitudes/' + s.id + '/completar', { cantidad_recibida: 4 }, 'SuperAdmin'),
+      llamar('POST', '/inventario/ajustes', { producto_id: p.id, stock_esperado: 10,
+        version_esperada: p.updatedAt.getTime(), cantidad_contada: 9, observaciones: 'Falta una unidad' }),
+    ]);
+    assert.equal(recepcion.estado, 200);
+    assert.ok([201, 409].includes(ajuste.estado));
+    assert.equal((await p.reload()).stock, ajuste.estado === 201 ? 13 : 14);
+    const where = { producto_id: p.id };
+    assert.equal(await EntradaMercaderia.sum('cantidad_restante', { where }), p.stock);
+    assert.equal(await AjusteInventario.count({ where }), ajuste.estado === 201 ? 1 : 0);
+  });
+
+  await t.test('pedido aprobado y carga directa concurrentes conservan solo el lote del pedido', async () => {
+    const p = await producto('Dos vías de recepción');
+    const s = await solicitud(p);
+    const [directa, reposicion] = await Promise.all([
+      entrada(p, { cantidad: 10, clave_recepcion: randomUUID() }, 'SuperAdmin'),
+      llamar('PATCH', '/inventario/solicitudes/' + s.id + '/completar', { cantidad_recibida: 10 }),
+    ]);
+    assert.deepEqual([directa.estado, reposicion.estado], [409, 200]);
+    assert.equal((await p.reload()).stock, 10);
+    const lotes = await EntradaMercaderia.findAll({ where: { producto_id: p.id } });
+    assert.deepEqual(lotes.map(l => [l.solicitud_id, l.usuario_id]), [[s.id, tokens.Administrador.id]]);
+  });
+
+  await t.test('una categoría usada se conserva y dos eliminaciones de una libre solo tienen un éxito', async () => {
+    const crear = async nombre => (await llamar('POST', '/categorias', { nombre })).datos.id;
+    const eliminar = (id, rol) => llamar('DELETE', '/categorias/' + id, undefined, rol);
+    const usada = await crear('Abarrotes');
+    const p = await producto('Con categoría', { categoria_id: usada });
+    assert.equal((await eliminar(usada)).estado, 400);
+    assert.equal((await p.reload()).categoria_id, usada);
+    const libre = await crear('Libre');
+    const respuestas = await Promise.all([eliminar(libre), eliminar(libre, 'SuperAdmin')]);
+    assert.deepEqual(respuestas.map(r => r.estado).sort(), [200, 404]);
+  });
+
+  await t.test('dos altas de categoría con el mismo nombre guardan una sola categoría', async () => {
+    const altas = await Promise.all(['Café molido', 'CAFÉ MOLIDO'].map((nombre, i) =>
+      llamar('POST', '/categorias', { nombre }, i ? 'SuperAdmin' : 'Administrador')));
+    assert.deepEqual(altas.map(r => r.estado).sort(), [201, 400]);
   });
 
   await t.test('el lote que vence hoy aparece como vencido en catálogo', async () => {
@@ -270,4 +379,16 @@ test('Recepciones, saldos y mermas con PostgreSQL', { skip: !urlPruebas }, async
     assert.equal((await completar(await solicitud(p, { cantidad: 5 }), { fecha_vencimiento: fechaFutura(8), costo_unitario: '9.6' })).estado, 200);
     assert.deepEqual(await reporte(), esperado);
   });
+  await t.test('dos bajas sobre el mismo conteo deben pedir revisar la segunda', async () => {
+    const p = await producto('Merma simultánea');
+    await entrada(p, { cantidad: 10 });
+    await p.reload();
+    const respuestas = await Promise.all(['Administrador', 'SuperAdmin'].map(rol => llamar('POST', '/inventario/bajas', {
+      producto_id: p.id, cantidad: 3, motivo: 'Robo o faltante', stock_esperado: 10, version_esperada: p.updatedAt.getTime(),
+    }, rol)));
+    assert.deepEqual(respuestas.map(r => r.estado).sort(), [201, 409]);
+    assert.equal((await p.reload()).stock, 7);
+    assert.equal(await EntradaMercaderia.sum('cantidad_restante', { where: { producto_id: p.id } }), 7);
+  });
+
 });

@@ -232,7 +232,7 @@ const INCLUDE_BAJA = [
 
 const registrarBaja = async (req, res) => {
   try {
-    const { producto_id, cantidad, motivo, motivo_detalle, entrada_id } = req.body;
+    const { producto_id, cantidad, motivo, motivo_detalle, entrada_id, stock_esperado, version_esperada } = req.body;
 
     if (!Number.isInteger(Number(cantidad)) || Number(cantidad) < 1) {
       return res.status(400).json({ mensaje: 'La cantidad debe ser un número entero mayor a 0' });
@@ -255,6 +255,10 @@ const registrarBaja = async (req, res) => {
         throw { status: 404, mensaje: 'Producto no encontrado o inactivo' };
       }
 
+      if ((stock_esperado != null && producto.stock !== leerEnteroNoNegativo(stock_esperado)) ||
+          (version_esperada != null && producto.updatedAt.getTime() !== version_esperada)) {
+        throw { status: 409, mensaje: 'El inventario cambió. Revisa las bajas y el saldo del lote antes de volver a registrar.' };
+      }
       if (producto.stock < cantidad) {
         throw { status: 400, mensaje: 'Stock insuficiente para realizar la baja' };
       }
@@ -518,6 +522,25 @@ const crearSolicitud = async (req, res) => {
       const producto = await Producto.findByPk(productoId, { transaction, lock: transaction.LOCK.NO_KEY_UPDATE });
       if (!producto?.activo) throw { status: 404, mensaje: 'Producto no encontrado o inactivo' };
       await obtenerProveedorActivo(proveedorId, transaction);
+      // Serializar por producto también cuando dos empleados abren el mismo pedido.
+      // La confirmación solo vale para la última coincidencia que vio el operador.
+      const anterior = await SolicitudReposicion.findOne({
+        attributes: ['id', 'estado'],
+        where: {
+          producto_id: productoId, cantidad, proveedor_id: proveedorId,
+          estado: ['Pendiente', 'Aprobada'],
+        },
+        order: [['id', 'DESC']], transaction,
+      });
+      if (anterior && req.body.confirmado_sobre_id !== anterior.id) {
+        throw {
+          status: 409, solicitud_abierta_id: anterior.id,
+          mensaje: `Ya existe la solicitud #${anterior.id} (${anterior.estado}) con el mismo producto, cantidad y proveedor. Revisa si necesitas otras ${cantidad} unidades.`,
+        };
+      }
+      if (!anterior && req.body.confirmado_sobre_id != null) {
+        throw { status: 409, mensaje: 'El pedido anterior cambió. Actualiza la lista y revisa el stock antes de continuar.' };
+      }
       return SolicitudReposicion.create({
         producto_id: productoId, cantidad, proveedor_id: proveedorId,
         estado: 'Pendiente', usuario_solicitante_id: req.usuario.id,
@@ -526,6 +549,9 @@ const crearSolicitud = async (req, res) => {
 
     return res.status(201).json(presentarSolicitud(await cargarSolicitud(solicitud.id)));
   } catch (err) {
+    if (err.solicitud_abierta_id) {
+      return res.status(409).json({ mensaje: err.mensaje, solicitud_abierta_id: err.solicitud_abierta_id });
+    }
     return responderErrorSolicitud('Error al crear solicitud:', err, res);
   }
 };

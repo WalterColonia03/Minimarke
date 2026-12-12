@@ -55,7 +55,7 @@ jobs:
         run: createdb -h 127.0.0.1 -U postgres minimarket_test_audit
 
       - name: Run tests
-        run: node --test 'server/tests/*.test.js'
+        run: node --test 'server/tests/*.test.js' 'client/tests/*.test.js'
 
       - name: Build client
         run: npm run build

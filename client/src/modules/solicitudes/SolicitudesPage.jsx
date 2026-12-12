@@ -21,7 +21,9 @@ const BADGE_COLORS = {
   Cancelada: 'bg-slate-100 text-slate-700',
 };
 
-function ModalCrearSolicitud({ abierto, onCerrar, productos, proveedores, onCreada }) {
+function ModalCrearSolicitud({ abierto, onCerrar, productos, proveedores, onCreada, onConflicto }) {
+  const [coincidencia, setCoincidencia] = useState(null);
+  const [confirmado, setConfirmado] = useState(false);
   const [productoId, setProductoId] = useState('');
   const [cantidad, setCantidad] = useState('');
   const [proveedorId, setProveedorId] = useState('');
@@ -39,6 +41,12 @@ function ModalCrearSolicitud({ abierto, onCerrar, productos, proveedores, onCrea
   // proveedor alterno. Solo se avisa.
   const proveedorNoHabitual =
     productoSeleccionado?.proveedor && proveedorId && Number(proveedorId) !== productoSeleccionado.proveedor.id;
+
+  useEffect(() => {
+    setCoincidencia(null);
+    setConfirmado(false);
+    setError('');
+  }, [abierto, productoId, cantidad, proveedorId]);
 
   useEffect(() => {
     if (abierto) {
@@ -59,18 +67,22 @@ function ModalCrearSolicitud({ abierto, onCerrar, productos, proveedores, onCrea
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (enviandoRef.current) return;
+    if (enviandoRef.current || (coincidencia && !confirmado)) return;
     enviandoRef.current = true;
     setEnviando(true);
     setError('');
     try {
       await api.post('/inventario/solicitudes', {
         producto_id: productoId,
-        cantidad: parseInt(cantidad, 10),
+        cantidad: Number(cantidad),
         proveedor_id: proveedorId || undefined,
+        confirmado_sobre_id: confirmado ? coincidencia : undefined,
       });
       onCreada();
     } catch (err) {
+      setCoincidencia(err.response?.data?.solicitud_abierta_id ?? null);
+      if ([404, 409].includes(err.response?.status)) onConflicto();
+      setConfirmado(false);
       setError(err.response?.data?.mensaje || err.response?.data?.message || 'Error al crear solicitud');
     } finally {
       enviandoRef.current = false;
@@ -81,17 +93,18 @@ function ModalCrearSolicitud({ abierto, onCerrar, productos, proveedores, onCrea
   if (!abierto) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={onCerrar}>
-      <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={enviando ? undefined : onCerrar}>
+      <div className="max-h-[95dvh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-lg font-bold text-gray-800">Nueva Solicitud de Reposición</h2>
-          <button onClick={onCerrar} className="text-gray-400 hover:text-gray-600"><X className="h-5 w-5" /></button>
+          <button disabled={enviando} onClick={onCerrar} aria-label="Cerrar" className="text-gray-400 hover:text-gray-600"><X className="h-5 w-5" /></button>
         </div>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="mb-1 block text-sm font-medium text-gray-700">Producto</label>
             <select
               value={productoId}
+              disabled={enviando}
               onChange={(e) => handleProductoChange(e.target.value)}
               required
               className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
@@ -105,7 +118,7 @@ function ModalCrearSolicitud({ abierto, onCerrar, productos, proveedores, onCrea
           <div>
             <label className="mb-1 block text-sm font-medium text-gray-700">Cantidad solicitada</label>
             <input
-              type="number" min="1" value={cantidad}
+              type="number" min="1" max="2147483647" disabled={enviando} value={cantidad}
               onChange={(e) => setCantidad(e.target.value)}
               required
               className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
@@ -115,6 +128,7 @@ function ModalCrearSolicitud({ abierto, onCerrar, productos, proveedores, onCrea
             <label className="mb-1 block text-sm font-medium text-gray-700">Proveedor sugerido (opcional)</label>
             <select
               value={proveedorId}
+              disabled={enviando}
               onChange={(e) => setProveedorId(e.target.value)}
               className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
             >
@@ -129,14 +143,21 @@ function ModalCrearSolicitud({ abierto, onCerrar, productos, proveedores, onCrea
               </p>
             )}
           </div>
-          {error && <div className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-600">{error}</div>}
+          {error && <div role="alert" className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-700">{error}</div>}
+          {coincidencia && (
+            <label className="flex items-start gap-2 text-sm text-gray-800">
+              <input type="checkbox" className="mt-1" checked={confirmado} disabled={enviando}
+                onChange={(e) => setConfirmado(e.target.checked)} />
+              Necesito otro pedido además de la solicitud #{coincidencia}.
+            </label>
+          )}
           <div className="flex justify-end">
             <button
-              type="submit" disabled={enviando}
+              type="submit" disabled={enviando || (coincidencia && !confirmado)}
               className="flex items-center gap-2 rounded-lg bg-[#6366f1] px-4 py-2 text-sm text-white transition-colors hover:bg-indigo-600 disabled:opacity-70"
             >
               {enviando && <Loader2 className="h-4 w-4 animate-spin" />}
-              Crear Solicitud
+              {coincidencia ? 'Crear pedido adicional' : 'Crear Solicitud'}
             </button>
           </div>
         </form>
@@ -638,7 +659,7 @@ export default function SolicitudesPage() {
                       <>
                         <div>{s.lotes?.length ? `${s.cantidad_recibida} und(s)` : 'Sin lote registrado'}</div>
                         {s.lotes?.length > 0 && (puedeRecibir ? (
-                          <Link to={`/inventario?solicitud=${s.id}`} className="text-xs text-indigo-700 hover:underline">Ver entradas</Link>
+                          <Link to={`/inventario?solicitud=${s.id}`} className="inline-block whitespace-nowrap py-1 text-xs text-indigo-700 hover:underline">Ver entradas</Link>
                         ) : (
                           <div className="text-xs text-gray-500">{s.lotes.map((l) => l.codigo_lote || '#' + l.id).join(', ')}</div>
                         ))}
@@ -739,6 +760,7 @@ export default function SolicitudesPage() {
 
       <ModalCrearSolicitud
         abierto={modalCrear}
+        onConflicto={() => cargarDatos(true)}
         onCerrar={() => setModalCrear(false)}
         productos={productos}
         proveedores={proveedores}

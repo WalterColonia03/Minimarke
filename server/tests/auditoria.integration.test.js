@@ -218,6 +218,67 @@ test('regresiones de inventario, reportes y sesiones en PostgreSQL', {
     assert.equal(reporte.data.monto_total, 7);
   });
 
+  await t.test('Gerencia concilia ventas, margen y stock tras anular una venta con merma parcial', async () => {
+    const datos = { email: 'gerencia@example.invalid', password: randomUUID() };
+    await Usuario.create({
+      nombre: 'Gerente de prueba', email: datos.email, rol: 'Gerente',
+      password_hash: await bcrypt.hash(datos.password, 4),
+    });
+    const sesion = await request('POST', '/auth/login', datos);
+    assert.equal(sesion.status, 200);
+    const reporte = async (ruta) => {
+      const respuesta = await request('GET', '/reportes/' + ruta, undefined, sesion.data.token);
+      assert.equal(respuesta.status, 200, ruta);
+      return respuesta.data;
+    };
+
+    const item = await producto('Conciliación de devoluciones');
+    const entrada = await api('POST', '/inventario/entradas', {
+      producto_id: item.id, cantidad: 6, costo_unitario: 4, clave_recepcion: randomUUID(),
+    });
+    assert.equal(entrada.status, 201);
+    const apertura = await api('POST', '/caja/abrir', { monto_apertura: 500 });
+    assert.equal(apertura.status, 201, apertura.data.mensaje);
+    const vender = async (cantidad) => {
+      const venta = await api('POST', '/ventas', {
+        operacion_id: randomUUID(), metodo_pago: 'Efectivo',
+        monto_recibido: cantidad * 10, total_esperado: cantidad * 10,
+        items: [{ producto_id: item.id, cantidad }],
+      });
+      assert.equal(venta.status, 201, venta.data.mensaje);
+      return venta.data;
+    };
+    await vender(2);
+    const resumen = await reporte('ventas/resumen');
+    const pagos = await reporte('ventas/por-metodo-pago');
+    const dias = await reporte('ventas/por-dia');
+    const devuelta = await vender(4);
+    assert.equal((await reporte('ventas/resumen')).monto_total, resumen.monto_total + 40);
+    assert.equal((await item.reload()).stock, 0);
+
+    const anulacion = await request('PATCH', '/ventas/' + devuelta.id + '/anular', {
+      motivo: 'Devolución con una unidad vencida',
+      detalles: [{ id: devuelta.detalles[0].id, cantidad_perdida: 1, motivo_perdida: 'Vencido' }],
+    }, sesion.data.token);
+    assert.equal(anulacion.status, 200, anulacion.data.mensaje);
+    assert.deepEqual(await reporte('ventas/resumen'), resumen);
+    assert.deepEqual(await reporte('ventas/por-metodo-pago'), pagos);
+    assert.deepEqual(await reporte('ventas/por-dia'), dias);
+    const delProducto = (row) => row.producto_id === item.id;
+    const top = (await reporte('ventas/productos-top')).find(delProducto);
+    assert.deepEqual([top.total_vendido, top.ingreso_total], [2, 20]);
+    const margen = (await reporte('margen/productos')).find(delProducto);
+    assert.deepEqual([margen.total_vendido, margen.ingreso_total, margen.costo_total, margen.margen], [2, 20, 8, 12]);
+
+    const mermas = await reporte('inventario/mermas-por-motivo');
+    assert.deepEqual(mermas.find((row) => row.motivo === 'Vencido'), {
+      motivo: 'Vencido', num_bajas: 1, cantidad_total: 1, costo_valorizado: 4, unidades_sin_costo: 0,
+    });
+    const stock = (await reporte('inventario/stock-critico')).find((row) => row.id === item.id);
+    const lote = await EntradaMercaderia.findByPk(entrada.data.id);
+    assert.deepEqual([stock.stock, (await item.reload()).stock, lote.cantidad_restante], [3, 3, 3]);
+  });
+
   await t.test('el token anterior queda invalidado al cerrar y volver a iniciar sesión', async () => {
     assert.equal((await api('POST', '/auth/logout')).status, 200);
     assert.equal((await api('GET', '/auth/me')).status, 401);

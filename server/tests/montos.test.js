@@ -344,6 +344,7 @@ test('Anular una venta Yape devuelve por Yape (no por caja) y separa unidades pe
     save: async () => {},
   };
   t.mock.method(modelos.Venta, 'findByPk', async () => venta);
+  t.mock.method(modelos.Producto, 'findAll', async () => [{ id: 1, nombre: 'Producto', activo: true }]);
   t.mock.method(modelos.MovimientoCaja, 'findAll', async () => [
     { turno_id: 1, tipo: 'Venta', metodo: 'Yape', monto: '50.00' },
     { turno_id: 1, tipo: 'Apertura', metodo: 'Efectivo', monto: '500.00' },

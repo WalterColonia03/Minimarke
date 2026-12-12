@@ -55,6 +55,7 @@ export default function InventarioPage() {
   const [lotesProductoSeleccionado, setLotesProductoSeleccionado] = useState([]);
   const [cantidadContada, setCantidadContada] = useState('');
   const [conteoBase, setConteoBase] = useState(null);
+  const [baseBaja, setBaseBaja] = useState(null);
   const [fechaVencimientoAjuste, setFechaVencimientoAjuste] = useState('');
   const [observaciones, setObservaciones] = useState('');
   const [enviando, setEnviando] = useState(false);
@@ -126,12 +127,16 @@ export default function InventarioPage() {
       setLotesProductoSeleccionado([]);
       return;
     }
+    let vigente = true;
+    setLotesProductoSeleccionado([]);
     api.get('/inventario/entradas', { params: { producto_id: productoId } })
       .then(({ data }) => {
+        if (!vigente) return;
         const conStock = (Array.isArray(data) ? data : []).filter((l) => l.cantidad_restante > 0);
         setLotesProductoSeleccionado(conStock);
       })
-      .catch(() => setLotesProductoSeleccionado([]));
+      .catch(() => { if (vigente) setLotesProductoSeleccionado([]); });
+    return () => { vigente = false; };
   }, [productoId]);
 
   // El lote elegido puede dejar de ser válido para el nuevo motivo (ej. era
@@ -257,7 +262,16 @@ export default function InventarioPage() {
       notificarCambioStock();
       mostrarExito('Entrada registrada correctamente');
     } catch (err) {
-      if (err.response?.status === 409) notificarCambioStock();
+      if ([404, 409].includes(err.response?.status)) {
+        setProductoId('');
+        setProveedorId('');
+        setCantidad('');
+        setFechaVencimiento('');
+        setCostoUnitario('');
+        claveRecepcion.current = null;
+        setCodigoLote(generarCodigoLote());
+        notificarCambioStock();
+      }
       mostrarError(err.response?.data?.mensaje || 'No se pudo confirmar la entrada. Reintenta para consultar el resultado.');
     } finally {
       enviandoEntrada.current = false;
@@ -270,6 +284,7 @@ export default function InventarioPage() {
   const registrarBaja = async (e) => {
     e.preventDefault();
     setError('');
+    if (!productoSeleccionado || !baseBaja || bajaDesactualizada || enviando) return;
     if (motivo === 'Dañado' && !loteId) {
       setError('Para dar de baja un producto dañado debes elegir el lote específico afectado');
       return;
@@ -284,12 +299,14 @@ export default function InventarioPage() {
       setError('Este producto no tiene stock vencido disponible para dar de baja');
       return;
     }
-    const cantidadFinal = motivo === 'Vencido' ? cantidadVencidaEfectiva : parseInt(cantidad, 10);
+    const cantidadFinal = motivo === 'Vencido' ? cantidadVencidaEfectiva : Number(cantidad);
     setEnviando(true);
     try {
       await api.post('/inventario/bajas', {
         producto_id: productoId,
         cantidad: cantidadFinal,
+        stock_esperado: baseBaja.stock,
+        version_esperada: baseBaja.version,
         motivo,
         motivo_detalle: motivoDetalle || null,
         entrada_id: loteId || null,
@@ -308,6 +325,12 @@ export default function InventarioPage() {
       setBajas(Array.isArray(rB.data) ? rB.data : []);
       notificarCambioStock();
     } catch (err) {
+      if ([404, 409].includes(err.response?.status)) {
+        setProductoId('');
+        setCantidad('');
+        setMotivoDetalle('');
+        notificarCambioStock();
+      }
       mostrarError(err.response?.data?.mensaje || err.response?.data?.message || 'Error al registrar baja');
     } finally {
       setEnviando(false);
@@ -321,6 +344,18 @@ export default function InventarioPage() {
   const entradasMostradas = solicitudFiltro ? entradas.filter((entrada) => entrada.solicitud_id === solicitudFiltro) : entradas;
 
   const productoSeleccionado = productos.find((p) => String(p.id) === String(productoId));
+  // Mantener el saldo inicial aunque el sondeo actualice la ficha durante la baja.
+  useEffect(() => {
+    if (tabActiva !== 'bajas' || !productoId) {
+      setBaseBaja(null);
+    } else if (productoSeleccionado) {
+      setBaseBaja(anterior => anterior?.id === productoSeleccionado.id ? anterior : {
+        id: productoSeleccionado.id, version: productoSeleccionado.version, stock: productoSeleccionado.stock,
+      });
+    }
+  }, [tabActiva, productoId, productoSeleccionado]);
+  const bajaDesactualizada = baseBaja && (!productoSeleccionado || baseBaja.id !== productoSeleccionado.id ||
+    baseBaja.stock !== productoSeleccionado.stock || baseBaja.version !== productoSeleccionado.version);
 
   // Lotes del producto elegido en Bajas, marcando cuáles ya están vencidos
   // (misma regla que el resto del sistema: vence HOY ya no es vigente) y
@@ -794,6 +829,14 @@ export default function InventarioPage() {
           <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
             <h2 className="mb-4 font-semibold text-gray-700">Registrar Baja</h2>
             <form onSubmit={registrarBaja} className="space-y-4">
+              {bajaDesactualizada && (
+                <div role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+                  El producto cambió. Revisa el historial antes de registrar otra baja.{' '}
+                  <button type="button" className="font-medium underline" onClick={() => {
+                    setProductoId(''); setCantidad(''); setMotivoDetalle('');
+                  }}>Reiniciar baja</button>
+                </div>
+              )}
               <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                 <div>
                   <label className="mb-1 block text-sm font-medium text-gray-700">Producto</label>
@@ -924,7 +967,7 @@ export default function InventarioPage() {
               <div className="flex justify-end">
                 <button
                   type="submit"
-                  disabled={enviando}
+                  disabled={enviando || !baseBaja || bajaDesactualizada}
                   className="flex items-center gap-2 rounded-lg bg-[#ef4444] px-4 py-2 text-sm text-white transition-colors hover:bg-red-600 disabled:opacity-70"
                 >
                   {enviando && <Loader2 className="h-4 w-4 animate-spin" />}

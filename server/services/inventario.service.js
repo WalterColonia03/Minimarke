@@ -140,7 +140,7 @@ const consumirStockFIFO = async ({ producto_id, cantidad, tipo, referencia = {},
 // ─── Revertir un consumo (anulación de venta o baja) ──────────────────────────
 // Si parte de la devolución se pierde, solo esas unidades se convierten en
 // ConsumoLote de tipo Baja; las restantes vuelven al lote del que salieron.
-const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaId = null, cantidadPerdida = 0 }, t) => {
+const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaId = null, cantidadPerdida = 0, productoVenta }, t) => {
   const where = tipo === 'Venta'
     ? { tipo: 'Venta', detalle_venta_id: referencia_id }
     : { tipo: 'Baja', baja_id: referencia_id };
@@ -162,6 +162,11 @@ const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaI
     if (devuelta > 0) {
       const lote = await EntradaMercaderia.findByPk(consumo.entrada_id, { transaction: t, lock: t.LOCK.UPDATE });
       if (!lote) throw new Error(`No se encontró el lote ${consumo.entrada_id} para revertir una venta`);
+      // La ficha puede haber cambiado después de vender la última unidad.
+      // Nunca inventar una fecha ni devolver como vigente un lote sin fecha obligatoria.
+      if (productoVenta && productoVenta.maneja_vencimiento !== Boolean(lote.fecha_vencimiento)) {
+        throw { status: 409, mensaje: `El control de vencimiento de "${productoVenta.nombre}" no coincide con el lote original. Revisa la ficha antes de reponerlo.` };
+      }
       lote.cantidad_restante += devuelta;
       await lote.save({ transaction: t });
       producto_id = lote.producto_id;
@@ -182,6 +187,9 @@ const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaI
 
   if (producto_id) {
     const producto = await Producto.findByPk(producto_id, { transaction: t, lock: t.LOCK.NO_KEY_UPDATE });
+    if (producto.stock > 2147483647 - totalDevuelto) {
+      throw { status: 409, mensaje: 'La devolución supera el stock máximo permitido.' };
+    }
     producto.stock += totalDevuelto;
     await producto.save({ transaction: t });
   }
