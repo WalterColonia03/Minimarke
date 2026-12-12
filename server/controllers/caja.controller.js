@@ -271,7 +271,7 @@ const historial = async (req, res) => {
     }
 
     if (fecha_inicio && fecha_hasta) {
-      where.fecha_apertura = { [Op.between]: [inicioDiaPeru(fecha_inicio), finDiaPeruExclusivo(fecha_hasta)] };
+      where.fecha_apertura = { [Op.gte]: inicioDiaPeru(fecha_inicio), [Op.lt]: finDiaPeruExclusivo(fecha_hasta) };
     } else if (fecha_inicio) {
       where.fecha_apertura = { [Op.gte]: inicioDiaPeru(fecha_inicio) };
     } else if (fecha_hasta) {

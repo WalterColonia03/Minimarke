@@ -346,7 +346,7 @@ const listar = async (req, res) => {
     }
 
     if (fecha_inicio && fecha_hasta) {
-      where.createdAt = { [Op.between]: [inicioDiaPeru(fecha_inicio), finDiaPeruExclusivo(fecha_hasta)] };
+      where.createdAt = { [Op.gte]: inicioDiaPeru(fecha_inicio), [Op.lt]: finDiaPeruExclusivo(fecha_hasta) };
     } else if (fecha_inicio) {
       where.createdAt = { [Op.gte]: inicioDiaPeru(fecha_inicio) };
     } else if (fecha_hasta) {

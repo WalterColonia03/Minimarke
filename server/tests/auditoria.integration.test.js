@@ -1,0 +1,188 @@
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const { setTimeout: esperar } = require('node:timers/promises');
+const { test } = require('node:test');
+
+const url = process.env.MINIMARKET_TEST_DATABASE_URL;
+
+test('regresiones de inventario, reportes y sesiones en PostgreSQL', {
+  skip: !url && 'Configura MINIMARKET_TEST_DATABASE_URL con una base local vacía minimarket_test_*',
+}, async (t) => {
+  const db = new URL(url);
+  assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(db.hostname));
+  assert.match(db.pathname, /^\/minimarket_test_[a-z0-9_]+$/);
+
+  Object.assign(process.env, {
+    DATABASE_URL: url,
+    DB_SSL: 'false',
+    VERCEL: '1',
+    JWT_SECRET: randomUUID(),
+    JWT_EXPIRES_IN: '1h',
+    BOOTSTRAP_ADMIN_NAME: '',
+    BOOTSTRAP_ADMIN_EMAIL: '',
+    BOOTSTRAP_ADMIN_PASSWORD: '',
+  });
+
+  const bcrypt = require('bcryptjs');
+  const {
+    sequelize, Usuario, Producto, SolicitudReposicion, EntradaMercaderia,
+    Venta, DetalleVenta, BajaInventario, ConsumoLote,
+  } = require('../models');
+  let server;
+  t.after(async () => {
+    if (server) await new Promise((resolve) => server.close(resolve));
+    await sequelize.close();
+  });
+
+  assert.deepEqual(await sequelize.getQueryInterface().showAllTables(), []);
+  await sequelize.sync();
+
+  const adminData = { email: 'admin@example.invalid', password: randomUUID() };
+  const admin = await Usuario.create({
+    nombre: 'Admin de prueba',
+    email: adminData.email,
+    password_hash: await bcrypt.hash(adminData.password, 4),
+    rol: 'Administrador',
+  });
+
+  const indices = () => sequelize.query(
+      "SELECT indexname FROM pg_indexes WHERE schemaname = 'public' ORDER BY indexname",
+      { type: sequelize.QueryTypes.SELECT },
+    );
+  const antes = await indices();
+  const autenticar = sequelize.authenticate.bind(sequelize);
+  let primeraConexion = true;
+  t.mock.method(sequelize, 'authenticate', async (...args) => {
+    if (primeraConexion) {
+      primeraConexion = false;
+      throw new Error('Fallo temporal de conexión simulado');
+    }
+    return autenticar(...args);
+  });
+  const app = require('../app');
+  await new Promise((resolve) => { server = app.listen(0, '127.0.0.1', resolve); });
+  const base = 'http://127.0.0.1:' + server.address().port + '/api';
+  const request = async (method, route, body, token) => {
+    const response = await fetch(base + route, {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: 'Bearer ' + token } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: response.status, data: await response.json() };
+  };
+  await t.test('el arranque se recupera después de un fallo de conexión', async () => {
+    assert.equal((await request('GET', '/auth/me')).status, 503);
+    assert.equal((await request('GET', '/auth/me')).status, 401);
+  });
+
+  const login = () => request('POST', '/auth/login', adminData);
+  const initial = await login();
+  assert.equal(initial.status, 200);
+  const token = initial.data.token;
+  const api = (method, route, body) => request(method, route, body, token);
+
+  await t.test('un arranque en producción conserva los índices existentes', async () => {
+    assert.equal((await api('GET', '/auth/me')).status, 200);
+    assert.deepEqual(await indices(), antes);
+  });
+
+  const producto = (nombre) => Producto.create({
+    nombre, precio: 10, marca: 'QA', maneja_vencimiento: false,
+  });
+  const solicitud = (productoId, estado) => SolicitudReposicion.create({
+    producto_id: productoId, cantidad: 5, estado, usuario_solicitante_id: admin.id,
+  });
+  async function solicitudesEnParalelo(id, operaciones) {
+    const transaction = await sequelize.transaction();
+    let responses;
+    try {
+      await SolicitudReposicion.findByPk(id, { transaction, lock: transaction.LOCK.UPDATE });
+      responses = Promise.all(operaciones.map(([accion, body]) =>
+        api('PATCH', '/inventario/solicitudes/' + id + '/' + accion, body)));
+      await esperar(300);
+    } finally {
+      await transaction.rollback();
+    }
+    return responses;
+  }
+
+  await t.test('dos recepciones parciales contabilizan un lote y un seguimiento', async () => {
+    const item = await producto('Reposición de prueba');
+    const orden = await solicitud(item.id, 'Aprobada');
+    const recibir = ['completar', { cantidad_recibida: 3, costo_unitario: 4 }];
+    const responses = await solicitudesEnParalelo(orden.id, [recibir, recibir]);
+    assert.deepEqual(responses.map((row) => row.status).sort(), [200, 409]);
+    assert.equal((await item.reload()).stock, 3);
+    const lotes = await EntradaMercaderia.findAll({ where: { solicitud_id: orden.id } });
+    assert.equal(lotes.length, 1);
+    assert.equal(Number(lotes[0].costo_unitario), 4);
+    const faltantes = await SolicitudReposicion.findAll({ where: { solicitud_origen_id: orden.id } });
+    assert.deepEqual(faltantes.map((row) => row.cantidad), [2]);
+  });
+
+  await t.test('una aprobación y un rechazo simultáneos solo deciden una vez', async () => {
+    const item = await producto('Decisión de prueba');
+    const orden = await solicitud(item.id, 'Pendiente');
+    const responses = await solicitudesEnParalelo(orden.id, [
+      ['aprobar', {}], ['rechazar', { motivo_rechazo: 'Prueba de concurrencia' }],
+    ]);
+    assert.deepEqual(responses.map((row) => row.status).sort(), [200, 409]);
+  });
+
+  await t.test('margen y merma se cuentan una sola vez al usar varios lotes', async () => {
+    const item = await producto('Reporte de prueba');
+    const venta = await Venta.create({ usuario_id: admin.id, metodo_pago: 'Efectivo', monto_total: 20 });
+    const detalle = await DetalleVenta.create({
+      venta_id: venta.id, producto_id: item.id, cantidad: 2, precio_unitario: 10, subtotal: 20,
+    });
+    const baja = await BajaInventario.create({
+      producto_id: item.id, cantidad: 2, motivo: 'Dañado', usuario_id: admin.id,
+    });
+    for (let lote = 0; lote < 2; lote++) {
+      const entrada = await EntradaMercaderia.create({
+        producto_id: item.id, cantidad: 2, cantidad_restante: 0,
+        costo_unitario: 4, usuario_id: admin.id,
+      });
+      await ConsumoLote.bulkCreate([
+        { entrada_id: entrada.id, cantidad: 1, tipo: 'Venta', detalle_venta_id: detalle.id },
+        { entrada_id: entrada.id, cantidad: 1, tipo: 'Baja', baja_id: baja.id },
+      ]);
+    }
+    const margen = await api('GET', '/reportes/margen/productos');
+    assert.equal(margen.status, 200);
+    const fila = margen.data.find((row) => row.producto_id === item.id);
+    assert.deepEqual([fila.total_vendido, fila.ingreso_total, fila.costo_total, fila.margen], [2, 20, 8, 12]);
+    const merma = await api('GET', '/reportes/inventario/mermas-por-motivo');
+    assert.equal(merma.status, 200);
+    assert.deepEqual(merma.data, [
+      { motivo: 'Dañado', num_bajas: 1, cantidad_total: 2, costo_valorizado: 8 },
+    ]);
+  });
+
+  await t.test('el reporte de Lima excluye la medianoche del día siguiente', async () => {
+    const moverVenta = async (createdAt) => {
+      const venta = await Venta.create({ usuario_id: admin.id, metodo_pago: 'Efectivo', monto_total: 7 });
+      await sequelize.query('UPDATE ventas SET "createdAt" = :fecha WHERE id = :id', {
+        replacements: { fecha: new Date(createdAt), id: venta.id },
+      });
+    };
+    await moverVenta('2026-01-16T04:59:59Z');
+    await moverVenta('2026-01-16T05:00:00Z');
+    const reporte = await api('GET', '/reportes/ventas/resumen?fecha_inicio=2026-01-15&fecha_hasta=2026-01-15');
+    assert.equal(reporte.status, 200);
+    assert.equal(reporte.data.total_ventas, 1);
+    assert.equal(reporte.data.monto_total, 7);
+  });
+
+  await t.test('el token anterior queda invalidado al cerrar y volver a iniciar sesión', async () => {
+    assert.equal((await api('POST', '/auth/logout')).status, 200);
+    assert.equal((await api('GET', '/auth/me')).status, 401);
+    const nueva = await login();
+    assert.equal(nueva.status, 200);
+    assert.equal((await api('GET', '/auth/me')).status, 401);
+    assert.equal((await request('GET', '/auth/me', undefined, nueva.data.token)).status, 200);
+  });
+});

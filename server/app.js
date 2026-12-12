@@ -41,35 +41,36 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(express.static(path.join(__dirname, 'public')));
 
-// ─── Sincronizar BD (siempre, para crear tablas/columnas nuevas en prod) ─────
-const dbReady = sequelize
-  .sync({ alter: true })
-  .then(async () => {
-    console.log('✅ Tablas sincronizadas correctamente');
-    await seedAdmin();
-  })
-  .catch((err) => {
-    console.error('❌ Unable to sync database:', err);
-  });
-
-// En serverless (Vercel) cada invocación "fría" puede recibir requests antes
-// de que termine el sync/alter de arriba: sin esperar un poco, una query podía
-// ejecutarse contra columnas que el ALTER TABLE todavía no había creado
-// (ej. "column serie_boleta does not exist") y tumbar el endpoint con 500.
-//
-// OJO: la espera tiene un tope corto. Si se esperara a dbReady sin límite,
-// una sincronización lenta o trabada (ej. contención de conexiones con la BD)
-// colgaría TODAS las rutas —incluso las que no tocan la tabla que cambió,
-// como /api/auth/login— hasta que Vercel corta la función a los 30s (504).
-// Con el tope, en el peor caso una request sigue de largo y, si la columna
-// todavía no existe, el catch del controller responde con un 500 normal y
-// rápido en vez de colgar toda la API.
-const DB_READY_TIMEOUT_MS = 4000;
-const esperarBrevePorDbReady = () => new Promise((resolve) => setTimeout(resolve, DB_READY_TIMEOUT_MS));
+// En producción, el esquema se prepara por separado. El arranque solo
+// comprueba la conexión e inicializa el administrador si se configuró.
+const esProduccion = process.env.VERCEL || process.env.NODE_ENV === 'production';
+let dbReady;
+function prepararDb() {
+  if (!dbReady) {
+    const inicio = esProduccion ? sequelize.authenticate() : sequelize.sync();
+    dbReady = inicio.then(async () => {
+      await seedAdmin();
+      return true;
+    }).catch((err) => {
+      dbReady = null;
+      console.error('No se pudo inicializar la base de datos:', err);
+      return false;
+    });
+  }
+  return dbReady;
+}
 
 app.use(async (req, res, next) => {
-  await Promise.race([dbReady, esperarBrevePorDbReady()]);
-  next();
+  let timer;
+  try {
+    const limite = new Promise((resolve) => { timer = setTimeout(resolve, 4000, false); });
+    if (!await Promise.race([prepararDb(), limite])) {
+      return res.status(503).json({ mensaje: 'Base de datos no disponible' });
+    }
+    return next();
+  } finally {
+    clearTimeout(timer);
+  }
 });
 
 // ─── Rutas ────────────────────────────────────────────────────────────────────
@@ -95,7 +96,11 @@ app.get('/', (req, res) => {
 // ─── Arrancar servidor HTTP solo fuera de Vercel ─────────────────────────────
 if (!process.env.VERCEL) {
   const PORT = process.env.PORT || 3000;
-  dbReady.then(() => {
+  prepararDb().then((lista) => {
+    if (!lista) {
+      process.exitCode = 1;
+      return sequelize.close();
+    }
     app.listen(PORT, () => {
       console.log(`🚀 Server listening on port ${PORT}`);
     });

@@ -326,6 +326,8 @@ function ModalRechazar({ abierto, onCerrar, solicitud, onRechazada }) {
 const DIAS_ALERTA_VENCIMIENTO_CERCANO = 7;
 
 function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada }) {
+  const [cantidadRecibida, setCantidadRecibida] = useState('');
+  const [costoUnitario, setCostoUnitario] = useState('');
   const [fechaVencimiento, setFechaVencimiento] = useState('');
   const [enviando, setEnviando] = useState(false);
   const [error, setError] = useState('');
@@ -341,6 +343,8 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada }) {
 
   useEffect(() => {
     if (abierto && solicitud) {
+      setCantidadRecibida(String(solicitud.cantidad));
+      setCostoUnitario('');
       setFechaVencimiento('');
       setError('');
     }
@@ -351,7 +355,16 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada }) {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (enviandoRef.current) return;
-    const cr = solicitud.cantidad;
+    const cr = Number(cantidadRecibida);
+    if (!Number.isSafeInteger(cr) || cr <= 0) {
+      setError('Ingresa una cantidad recibida entera mayor a 0');
+      return;
+    }
+    const costo = Number(costoUnitario);
+    if (costoUnitario && (!Number.isFinite(costo) || costo <= 0)) {
+      setError('El costo unitario debe ser mayor a 0');
+      return;
+    }
     if (manejaVencimiento) {
       if (!fechaVencimiento) {
         setError('La fecha de vencimiento es obligatoria para este producto');
@@ -368,6 +381,7 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada }) {
     try {
       const { data } = await api.patch(`/inventario/solicitudes/${solicitud.id}/completar`, {
         cantidad_recibida: cr,
+        costo_unitario: costoUnitario ? costo : null,
         fecha_vencimiento: manejaVencimiento ? (fechaVencimiento || null) : null,
       });
       onCompletada(data);
@@ -399,18 +413,39 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada }) {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="mb-1 block text-sm font-medium text-gray-700">
+            <label htmlFor="recepcion-cantidad" className="mb-1 block text-sm font-medium text-gray-700">
               Cantidad recibida
             </label>
             <input
+              id="recepcion-cantidad"
               type="number"
-              value={solicitud.cantidad}
-              disabled
-              className="w-full rounded-lg border border-gray-200 bg-gray-50 px-4 py-2 text-sm text-gray-500"
+              min="1"
+              step="1"
+              required
+              value={cantidadRecibida}
+              onChange={(e) => setCantidadRecibida(e.target.value)}
+              className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm"
             />
-            <p className="mt-1 text-xs text-gray-400">
-              Siempre igual a la cantidad solicitada
-            </p>
+            {Number(cantidadRecibida) > 0 && Number(cantidadRecibida) < solicitud.cantidad && (
+              <p className="mt-1 text-xs text-gray-500">
+                Se creará una solicitud por las {solicitud.cantidad - Number(cantidadRecibida)} unidades faltantes.
+              </p>
+            )}
+          </div>
+
+          <div>
+            <label htmlFor="recepcion-costo" className="mb-1 block text-sm font-medium text-gray-700">
+              Costo unitario (S/, opcional)
+            </label>
+            <input
+              id="recepcion-costo"
+              type="number"
+              min="0.01"
+              step="0.01"
+              value={costoUnitario}
+              onChange={(e) => setCostoUnitario(e.target.value)}
+              className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm"
+            />
           </div>
 
           <div>

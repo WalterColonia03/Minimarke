@@ -138,7 +138,7 @@ const listarEntradas = async (req, res) => {
     const where = {};
 
     if (fecha_inicio && fecha_hasta) {
-      where.createdAt = { [Op.between]: [inicioDiaPeru(fecha_inicio), finDiaPeruExclusivo(fecha_hasta)] };
+      where.createdAt = { [Op.gte]: inicioDiaPeru(fecha_inicio), [Op.lt]: finDiaPeruExclusivo(fecha_hasta) };
     } else if (fecha_inicio) {
       where.createdAt = { [Op.gte]: inicioDiaPeru(fecha_inicio) };
     } else if (fecha_hasta) {
@@ -278,7 +278,7 @@ const listarBajas = async (req, res) => {
     const where = {};
 
     if (fecha_inicio && fecha_hasta) {
-      where.createdAt = { [Op.between]: [inicioDiaPeru(fecha_inicio), finDiaPeruExclusivo(fecha_hasta)] };
+      where.createdAt = { [Op.gte]: inicioDiaPeru(fecha_inicio), [Op.lt]: finDiaPeruExclusivo(fecha_hasta) };
     } else if (fecha_inicio) {
       where.createdAt = { [Op.gte]: inicioDiaPeru(fecha_inicio) };
     } else if (fecha_hasta) {
@@ -390,7 +390,7 @@ const listarAjustes = async (req, res) => {
     const where = {};
 
     if (fecha_inicio && fecha_hasta) {
-      where.createdAt = { [Op.between]: [inicioDiaPeru(fecha_inicio), finDiaPeruExclusivo(fecha_hasta)] };
+      where.createdAt = { [Op.gte]: inicioDiaPeru(fecha_inicio), [Op.lt]: finDiaPeruExclusivo(fecha_hasta) };
     } else if (fecha_inicio) {
       where.createdAt = { [Op.gte]: inicioDiaPeru(fecha_inicio) };
     } else if (fecha_hasta) {
@@ -500,11 +500,15 @@ const aprobarSolicitud = async (req, res) => {
       return res.status(400).json({ mensaje: 'La fecha estimada no puede ser anterior a hoy' });
     }
 
-    solicitud.estado = 'Aprobada';
-    solicitud.usuario_aprobador_id = req.usuario.id;
-    if (fecha_estimada) solicitud.fecha_estimada = fecha_estimada;
-    if (proveedor_id) solicitud.proveedor_id = proveedor_id;
-    await solicitud.save();
+    const [actualizadas] = await SolicitudReposicion.update({
+      estado: 'Aprobada',
+      usuario_aprobador_id: req.usuario.id,
+      ...(fecha_estimada ? { fecha_estimada } : {}),
+      ...(proveedor_id ? { proveedor_id } : {}),
+    }, { where: { id: solicitud.id, estado: 'Pendiente' } });
+    if (!actualizadas) {
+      return res.status(409).json({ mensaje: 'La solicitud ya fue procesada' });
+    }
 
     const solicitudCompleta = await SolicitudReposicion.findByPk(solicitud.id, {
       include: [
@@ -535,10 +539,14 @@ const rechazarSolicitud = async (req, res) => {
       return res.status(400).json({ mensaje: 'Solo se pueden rechazar solicitudes pendientes' });
     }
 
-    solicitud.estado = 'Rechazada';
-    solicitud.motivo_rechazo = motivo_rechazo;
-    solicitud.usuario_aprobador_id = req.usuario.id;
-    await solicitud.save();
+    const [actualizadas] = await SolicitudReposicion.update({
+      estado: 'Rechazada',
+      motivo_rechazo,
+      usuario_aprobador_id: req.usuario.id,
+    }, { where: { id: solicitud.id, estado: 'Pendiente' } });
+    if (!actualizadas) {
+      return res.status(409).json({ mensaje: 'La solicitud ya fue procesada' });
+    }
 
     const solicitudCompleta = await SolicitudReposicion.findByPk(solicitud.id, {
       include: [
@@ -569,14 +577,10 @@ const completarSolicitud = async (req, res) => {
       return res.status(400).json({ mensaje: 'Solo se pueden completar solicitudes aprobadas' });
     }
 
-    const cantidadRecibida = req.body.cantidad_recibida
-      ? parseInt(req.body.cantidad_recibida, 10)
-      : solicitud.cantidad;
-
-    if (cantidadRecibida <= 0) {
-      return res.status(400).json({ mensaje: 'La cantidad recibida debe ser mayor a 0' });
+    const cantidadRecibida = Number(req.body.cantidad_recibida ?? solicitud.cantidad);
+    if (!Number.isSafeInteger(cantidadRecibida) || cantidadRecibida <= 0) {
+      return res.status(400).json({ mensaje: 'La cantidad recibida debe ser un entero mayor a 0' });
     }
-
     const fechaVencimiento = req.body.fecha_vencimiento || null;
 
     const errorFecha = validarFechaVencimiento(fechaVencimiento, solicitud.producto.maneja_vencimiento);
@@ -594,8 +598,13 @@ const completarSolicitud = async (req, res) => {
     const cantidadRestante = solicitud.cantidad - cantidadRecibida;
 
     const seguimientoId = await sequelize.transaction(async (t) => {
-      solicitud.estado = 'Completada';
-      await solicitud.save({ transaction: t });
+      const [actualizadas] = await SolicitudReposicion.update({ estado: 'Completada' }, {
+        where: { id: solicitud.id, estado: 'Aprobada' },
+        transaction: t,
+      });
+      if (!actualizadas) {
+        throw { status: 409, mensaje: 'La solicitud ya fue procesada' };
+      }
 
       await crearLote({
         producto_id: solicitud.producto_id,

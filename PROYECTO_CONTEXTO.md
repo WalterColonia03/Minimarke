@@ -32,10 +32,10 @@ React (Vite + Tailwind), desplegado en Vercel (serverless).
   (ver [vercel.json](vercel.json)).
 - `server/app.js` detecta `process.env.VERCEL` para: confiar en el proxy (`trust proxy`)
   y no levantar `app.listen` (en serverless cada invocación es manejada por Vercel).
-- Al arrancar, siempre corre `sequelize.sync({ alter: true })` — útil en desarrollo/
-  MVP para crear columnas nuevas automáticamente, pero corre en cada cold start de
-  producción también. Hay un timeout corto (4s) para no colgar requests si el sync
-  tarda (ver comentarios en [server/app.js](server/app.js)).
+- En produccion, el arranque comprueba la conexion y no modifica el esquema.
+  Para inicializar una base nueva, ejecutar `node server/scripts/sincronizar_bd.js`
+  desde la raiz con la conexion configurada. Aplicar las migraciones de esquema
+  de forma separada cuando cambien los modelos.
 - Pool de conexiones Sequelize deliberadamente pequeño (`max: 3`) por las
   limitaciones de conexiones concurrentes en serverless (ver [server/config/db.js](server/config/db.js)).
 
@@ -57,6 +57,13 @@ Mailtrap usa `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER` y `SMTP_PASS` para
 autenticarse, y `MAILTRAP_FROM_EMAIL` y `MAILTRAP_FROM_NAME` para el remitente.
 
 No hay README en el repo — este archivo cumple ese rol.
+
+## Pruebas de regresion
+
+Ejecutar `node --test server/tests/auditoria.integration.test.js` con
+`MINIMARKET_TEST_DATABASE_URL` apuntando a una base PostgreSQL local, vacia y
+desechable cuyo nombre comience por `minimarket_test_`. La prueba crea tablas
+y datos sinteticos. Usar una base nueva para repetirla.
 
 ## Roles y control de acceso
 

@@ -12,7 +12,7 @@ const { inicioDiaPeru, finDiaPeruExclusivo } = require('../utils/fechas');
 
 // Mismo chequeo que ya hace venta.controller.js (listar) — antes acá un
 // rango invertido no explotaba pero devolvía silenciosamente un resultado
-// vacío (Op.between con extremos cruzados) en vez de avisar al usuario.
+// vacío (rango con extremos cruzados) en vez de avisar al usuario.
 const validarRangoFecha = (fecha_inicio, fecha_hasta) => {
   if (fecha_inicio && fecha_hasta && new Date(fecha_inicio) > new Date(fecha_hasta)) {
     return 'La fecha de inicio no puede ser posterior a la fecha final';
@@ -27,7 +27,7 @@ const armarWhereFecha = (req) => {
   if (!fecha_inicio && !fecha_hasta) return {};
 
   if (fecha_inicio && fecha_hasta) {
-    return { createdAt: { [Op.between]: [inicioDiaPeru(fecha_inicio), finDiaPeruExclusivo(fecha_hasta)] } };
+    return { createdAt: { [Op.gte]: inicioDiaPeru(fecha_inicio), [Op.lt]: finDiaPeruExclusivo(fecha_hasta) } };
   }
   if (fecha_inicio) {
     return { createdAt: { [Op.gte]: inicioDiaPeru(fecha_inicio) } };
@@ -244,18 +244,22 @@ const margenProductos = async (req, res) => {
         cat.nombre AS categoria,
         CAST(SUM(dv.cantidad) AS INTEGER) AS total_vendido,
         SUM(dv.subtotal) AS ingreso_total,
-        SUM(cl.cantidad * em.costo_unitario) AS costo_total
+        SUM(costo.total) AS costo_total
       FROM detalle_ventas dv
       JOIN ventas v ON v.id = dv.venta_id
         AND v.estado = 'Completada'
         ${condicionFecha}
-      JOIN consumos_lote cl ON cl.detalle_venta_id = dv.id AND cl.tipo = 'Venta'
-      JOIN entradas_mercaderia em ON em.id = cl.entrada_id
-        AND em.costo_unitario IS NOT NULL
+      JOIN LATERAL (
+        SELECT SUM(cl.cantidad * em.costo_unitario) AS total
+        FROM consumos_lote cl
+        JOIN entradas_mercaderia em ON em.id = cl.entrada_id
+        WHERE cl.detalle_venta_id = dv.id AND cl.tipo = 'Venta'
+        HAVING SUM(cl.cantidad) = dv.cantidad AND BOOL_AND(em.costo_unitario IS NOT NULL)
+      ) costo ON TRUE
       JOIN productos p ON p.id = dv.producto_id
       LEFT JOIN categorias cat ON cat.id = p.categoria_id
       GROUP BY p.id, p.nombre, p.marca, cat.nombre
-      ORDER BY (SUM(dv.subtotal) - SUM(cl.cantidad * em.costo_unitario)) DESC
+      ORDER BY (SUM(dv.subtotal) - SUM(costo.total)) DESC
     `;
 
     const rows = await sequelize.query(sql, {
@@ -296,11 +300,15 @@ const mermasPorMotivo = async (req, res) => {
         b.motivo,
         CAST(COUNT(*) AS INTEGER) AS num_bajas,
         CAST(SUM(b.cantidad) AS INTEGER) AS cantidad_total,
-        SUM(cl.cantidad * COALESCE(em.costo_unitario, p.costo_promedio, 0)) AS costo_valorizado
+        SUM(COALESCE(costo.total, 0)) AS costo_valorizado
       FROM bajas_inventario b
-      JOIN consumos_lote cl        ON cl.baja_id = b.id AND cl.tipo = 'Baja'
-      JOIN entradas_mercaderia em  ON em.id = cl.entrada_id
-      JOIN productos p             ON p.id = b.producto_id
+      JOIN productos p ON p.id = b.producto_id
+      LEFT JOIN LATERAL (
+        SELECT SUM(cl.cantidad * COALESCE(em.costo_unitario, p.costo_promedio, 0)) AS total
+        FROM consumos_lote cl
+        JOIN entradas_mercaderia em ON em.id = cl.entrada_id
+        WHERE cl.baja_id = b.id AND cl.tipo = 'Baja'
+      ) costo ON TRUE
       WHERE 1=1
         ${condicionFecha}
       GROUP BY b.motivo

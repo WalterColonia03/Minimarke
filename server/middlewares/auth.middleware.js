@@ -40,7 +40,7 @@ const verificarToken = async (req, res, next) => {
     const payload = jwt.verify(token, JWT_SECRET);
 
     const usuario = await Usuario.findByPk(payload.id, {
-      attributes: ['id', 'rol', 'activo', 'session_version', 'motivo_sesion_cerrada'],
+      attributes: ['id', 'rol', 'activo', 'sesion_activa', 'session_version', 'motivo_sesion_cerrada'],
     });
 
     if (!usuario) {
@@ -51,12 +51,12 @@ const verificarToken = async (req, res, next) => {
       return res.status(401).json({ mensaje: 'Tu cuenta ha sido desactivada.', motivo: 'cuenta_desactivada' });
     }
 
-    if (usuario.session_version !== payload.sv) {
+    if (!usuario.sesion_activa || usuario.session_version !== payload.sv) {
       const mensaje = MENSAJES_MOTIVO[usuario.motivo_sesion_cerrada] || 'Tu sesión ha expirado. Vuelve a iniciar sesión.';
       return res.status(401).json({ mensaje, motivo: 'sesion_cerrada' });
     }
 
-    req.usuario = { id: usuario.id, rol: usuario.rol };
+    req.usuario = { id: usuario.id, rol: usuario.rol, sessionVersion: payload.sv };
     next();
   } catch (err) {
     return res.status(401).json({ mensaje: 'Token inválido o expirado' });

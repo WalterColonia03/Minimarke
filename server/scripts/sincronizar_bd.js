@@ -1,4 +1,4 @@
-require('dotenv').config({ path: require('path').join(__dirname, '../.env') });
+require('dotenv').config({ path: require('path').join(__dirname, '../../.env') });
 const { sequelize } = require('../models');
 const seedAdmin = require('../seeders/adminSeed');
 
@@ -9,7 +9,7 @@ const seedAdmin = require('../seeders/adminSeed');
     console.log('✅ Conexión exitosa');
 
     console.log('🔄 Sincronizando tablas...');
-    await sequelize.sync({ alter: true });
+    await sequelize.sync();
     console.log('✅ Tablas sincronizadas');
 
     console.log('🌱 Insertando seed de administrador...');

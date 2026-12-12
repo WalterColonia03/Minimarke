@@ -101,17 +101,13 @@ const login = async (req, res) => {
 
 const logout = async (req, res) => {
   try {
-    // Bajo lock + idempotente: si el cajero le da varios clics seguidos a
-    // "Cerrar sesión" (o el request se reintenta por red lenta), cada clic
-    // dispara su propio POST /auth/logout con el mismo token todavía válido
-    // — sin esto, cada uno creaba su propio LogAcceso "Logout" aunque la
-    // sesión ya estuviera cerrada por el primero. Ahora solo el que
-    // encuentra sesion_activa=true (el primero en tomar el lock) registra
-    // el cierre; los demás no hacen nada.
+    // Solo la sesión que inició la petición puede cerrar la sesión activa.
     await sequelize.transaction(async (t) => {
       const usuario = await Usuario.findByPk(req.usuario.id, { transaction: t, lock: t.LOCK.UPDATE });
-      if (usuario && usuario.sesion_activa) {
+      if (usuario?.sesion_activa && usuario.session_version === req.usuario.sessionVersion) {
         usuario.sesion_activa = false;
+        usuario.session_version += 1;
+        usuario.motivo_sesion_cerrada = null;
         await usuario.save({ transaction: t });
 
         await LogAcceso.create({
