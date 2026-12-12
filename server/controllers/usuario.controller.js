@@ -207,9 +207,10 @@ const desactivar = async (req, res) => {
     }
 
     const teniaSesionActiva = usuario.sesion_activa;
-    usuario.activo = false;
-    usuario.sesion_activa = false;
-    await usuario.save();
+    await Usuario.update({
+      activo: false, sesion_activa: false,
+      session_version: Usuario.sequelize.literal('session_version + 1'),
+    }, { where: { id: usuario.id } });
 
     if (teniaSesionActiva) {
       await LogAcceso.create({

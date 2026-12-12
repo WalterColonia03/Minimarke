@@ -33,11 +33,11 @@ test('Arqueo concurrente y trazabilidad de caja', { skip: !origen }, async (t) =
   await sequelize.sync();
   const caja = require('../controllers/caja.controller');
   const [uno, dos, gerente, supervisor] = await Promise.all(['Vendedor', 'Vendedor', 'Gerente', 'SuperAdmin'].map(
-    (rol, i) => Usuario.create({ rol, nombre: rol + i, password_hash: 'prueba', email: i + '@example.test' })
+    (rol, i) => Usuario.create({ rol, sesion_activa: true, nombre: rol + i, password_hash: 'prueba', email: i + '@example.test' })
   ));
   async function llamar(usuario, accion, body = {}, id) {
     const res = { codigo: 200, status(n) { this.codigo = n; return this; }, json(datos) { this.datos = datos; } };
-    await caja[accion]({ usuario, body, params: { id }, query: {} }, res);
+    await caja[accion]({ usuario: { id: usuario.id, rol: usuario.rol, sessionVersion: usuario.session_version }, body, params: { id }, query: {} }, res);
     return res;
   }
   async function abrir(usuario) {

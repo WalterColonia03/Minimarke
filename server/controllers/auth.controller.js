@@ -54,6 +54,8 @@ const login = async (req, res) => {
     await sequelize.transaction(async (t) => {
       const usuarioLock = await Usuario.findByPk(usuario.id, { transaction: t, lock: t.LOCK.UPDATE });
 
+      if (!usuarioLock?.activo) throw { status: 403, mensaje: 'La cuenta está desactivada.' };
+
       // Solo una sesión activa a la vez: si ya hay una, se cierra
       // automáticamente (sube session_version, invalidando el token
       // anterior) y se permite el nuevo login, en vez de rechazarlo.
@@ -94,6 +96,7 @@ const login = async (req, res) => {
 
     return res.status(200).json(presentarLogin(token, usuario));
   } catch (err) {
+    if (err.status === 403) return res.status(403).json({ mensaje: err.mensaje });
     console.error('Error en login:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
   }

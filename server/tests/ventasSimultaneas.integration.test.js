@@ -45,6 +45,7 @@ test('Ventas y turnos simultáneos con PostgreSQL', { skip: !urlPruebas }, async
   const app = express();
   app.use(express.json());
   app.use('/inventario', require('../routes/inventario.routes'));
+  app.use('/usuarios', require('../routes/usuario.routes'));
   app.use('/ventas', require('../routes/venta.routes'));
   app.use('/caja', require('../routes/caja.routes'));
   app.use('/productos', require('../routes/producto.routes'));
@@ -179,12 +180,81 @@ test('Ventas y turnos simultáneos con PostgreSQL', { skip: !urlPruebas }, async
     }
   });
 
+  await t.test('desactivar al vendedor tras validar la sesión impide cobrar y permite el arqueo por gerencia', async () => {
+    const cajero = await vendedor('desactivación');
+    const admin = await crearUsuario('SuperAdmin', 'Responsable de usuarios');
+    const gerente = await crearUsuario('Gerente', 'Gerencia de caja');
+    const articulo = await producto('Pan de desactivación');
+    const ruta = '/usuarios/' + cajero.id;
+    let respuesta;
+    Usuario.addHook('beforeFind', 'desactivarAntesDeCobrar', async opciones => {
+      if (opciones.lock && opciones.where.id === cajero.id) {
+        Usuario.removeHook('beforeFind', 'desactivarAntesDeCobrar');
+        respuesta = await admin.llamar('PATCH', ruta + '/desactivar', {});
+      }
+    });
+    try {
+      const intento = await cajero.vender(articulo);
+      assert.equal(respuesta?.estado, 200, JSON.stringify(respuesta));
+      assert.equal(intento.estado, 401, JSON.stringify(intento));
+    } finally {
+      Usuario.removeHook('beforeFind', 'desactivarAntesDeCobrar');
+    }
+    assert.equal(await Venta.count({ where: { turno_id: cajero.turno } }), 0);
+    await articulo.verificarStock(1);
+    const cierre = await gerente.llamar('PATCH', '/caja/' + cajero.turno + '/cerrar-forzado', {
+      motivo: 'Cuenta desactivada durante el turno', monto_contado_efectivo: 500,
+      monto_contado_yape: 0, monto_contado_plin: 0,
+      ultimo_movimiento_id: await MovimientoCaja.max('id', { where: { turno_id: cajero.turno } }),
+    });
+    assert.equal(cierre.estado, 200, JSON.stringify(cierre));
+    assert.equal((await admin.llamar('PATCH', ruta + '/reactivar', {})).estado, 200);
+    const cuenta = await Usuario.findByPk(cajero.id);
+    assert.equal(cuenta.session_version, 1);
+    await cuenta.update({ sesion_activa: true });
+    assert.equal((await cajero.historial()).estado, 401);
+  });
+
+  await t.test('una devolución exige decidir cada línea y descarta productos vencidos', async () => {
+    const vendedorPrueba = await vendedor('caducidad');
+    const articulo = await producto('Queso de caducidad');
+    await Producto.update({ maneja_vencimiento: true }, { where: { id: articulo.id } });
+    const lotes = { where: { producto_id: articulo.id } };
+    await EntradaMercaderia.update({ fecha_vencimiento: '2099-01-01' }, lotes);
+    const venta = (await vendedorPrueba.vender(articulo)).datos;
+    const linea = { id: venta.detalles[0].id, cantidad_perdida: 1 };
+    const devolver = detalles => vendedorPrueba.llamar('PATCH', '/ventas/' + venta.id + '/anular', {
+      motivo: 'Producto vencido', detalles,
+    });
+    for (const detalles of [[linea, linea], [{ ...linea, cantidad_perdida: null }],
+      [{ ...linea, motivo_perdida: 'Otro' }], [{ ...linea, motivo_perdida: 'Dañado', motivo_perdida_detalle: 'x'.repeat(256) }]]) {
+      assert.equal((await devolver(detalles)).estado, 400);
+    }
+    await EntradaMercaderia.update({ fecha_vencimiento: '2020-01-01' }, lotes);
+    assert.equal((await vendedorPrueba.devolver(venta)).estado, 409);
+    assert.equal((await Venta.findByPk(venta.id)).estado, 'Completada');
+    assert.equal(await MovimientoCaja.count({ where: { venta_id: venta.id } }), 1);
+    assert.equal((await devolver([{ ...linea, motivo_perdida: 'Vencido' }])).estado, 200);
+    await articulo.verificarStock(0);
+    assert.equal((await vendedorPrueba.cerrar(500)).estado, 200);
+  });
+
   await t.test('dos devoluciones de la misma boleta reponen y reembolsan una sola vez', async () => {
     const uno = await vendedor(1);
     const aceite = await producto('Aceite');
     const venta = await uno.vender(aceite);
     assert.equal(venta.estado, 201, JSON.stringify(venta));
+    const previa = await uno.llamar('GET', '/ventas/' + venta.datos.id + '/reembolso');
+    assert.equal(previa.estado, 200);
+    assert.equal(previa.datos.turno_id, uno.turno);
+    assert.equal(previa.datos.devoluciones.Efectivo, 10);
+    const otroTurno = await uno.llamar('PATCH', '/ventas/' + venta.datos.id + '/anular', {
+      turno_id: uno.turno + 1, motivo: 'Cambio de turno',
+      detalles: [{ id: venta.datos.detalles[0].id, cantidad_perdida: 0 }],
+    });
+    assert.equal(otroTurno.estado, 409);
     const resultados = await Promise.all([uno.devolver(venta.datos), uno.devolver(venta.datos)]);
+    assert.equal((await uno.llamar('GET', '/ventas/' + venta.datos.id + '/reembolso')).estado, 409);
     assert.deepEqual(resultados.map((r) => r.estado).sort(), [200, 400], JSON.stringify(resultados));
     assert.match(resultados.find((r) => r.estado === 400).datos.mensaje, /ya fue anulada/i);
     assert.equal((await Venta.findByPk(venta.datos.id)).estado, 'Anulada');
@@ -459,4 +529,35 @@ test('Ventas y turnos simultáneos con PostgreSQL', { skip: !urlPruebas }, async
       assert.equal(aprobado.aprobador.id, gerente.id);
     }
   });
+  await t.test('el arqueo conserva el saldo al devolver Plin mixto y Yape con excedente', async () => {
+    const caja = await vendedor('reembolsos digitales');
+    const articulo = await producto('Cacao de devolución digital', 2);
+    await Configuracion.update({ qr_pago: 'QR de prueba' }, { where: { id: 1 } });
+    for (const [metodo, digital, efectivo, excedente] of [['Plin', 6, 4, 0], ['Yape', 12, 0, 2]]) {
+      const pago = await caja.llamar('POST', '/ventas', {
+        turno_id: caja.turno, operacion_id: randomUUID(), metodo_pago: metodo,
+        total_esperado: 10, monto_digital: digital, monto_efectivo: efectivo,
+        devolucion_transferencia: excedente, referencia_digital: 'COBRO' + metodo,
+        pago_digital_verificado: true, items: [{ producto_id: articulo.id, cantidad: 1,
+          ficha_venta: fichaVenta(await Producto.findByPk(articulo.id)) }],
+      });
+      assert.equal(pago.estado, 201, JSON.stringify(pago));
+      const ruta = '/ventas/' + pago.datos.id;
+      const previa = await caja.llamar('GET', ruta + '/reembolso');
+      assert.equal(previa.estado, 200);
+      assert.equal(previa.datos.devoluciones[metodo], digital);
+      assert.equal(previa.datos.devoluciones.Efectivo, efectivo);
+      assert.equal(previa.datos.reintegroEfectivo, excedente);
+      const respuesta = await caja.llamar('PATCH', ruta + '/anular', {
+        turno_id: caja.turno, motivo: 'Pedido duplicado', referencia_reembolso: 'DEVUELTO' + metodo,
+        detalles: [{ id: pago.datos.detalles[0].id, cantidad_perdida: 0 }],
+      });
+      assert.equal(respuesta.estado, 200, JSON.stringify(respuesta));
+    }
+    await articulo.verificarStock(2);
+    const cierre = await caja.cerrar(500);
+    assert.equal(cierre.estado, 200);
+    assert.deepEqual(['efectivo', 'yape', 'plin'].map(m => cierre.datos['diferencia_' + m]), [0, 0, 0]);
+  });
+
 });

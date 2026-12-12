@@ -408,7 +408,7 @@ export default function UsuariosPage() {
       <ConfirmDialog
         abierto={!!confirmarEstado}
         titulo={confirmarEstado ? `${esActivo(confirmarEstado) ? 'Desactivar' : 'Reactivar'} usuario` : ''}
-        mensaje={confirmarEstado ? `¿Deseas ${esActivo(confirmarEstado) ? 'desactivar' : 'reactivar'} a ${confirmarEstado.nombre}?` : ''}
+        mensaje={confirmarEstado ? `¿Deseas ${esActivo(confirmarEstado) ? 'desactivar' : 'reactivar'} a ${confirmarEstado.nombre}?${esActivo(confirmarEstado) ? " Se cerrará su sesión. Si tiene caja abierta, revisa las ventas y realiza el arqueo." : ""}` : ''}
         onConfirmar={toggleEstado}
         onCancelar={() => setConfirmarEstado(null)}
         colorConfirmar={confirmarEstado && esActivo(confirmarEstado) ? '#ef4444' : '#10b981'}

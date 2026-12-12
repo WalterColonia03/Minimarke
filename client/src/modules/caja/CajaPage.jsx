@@ -369,7 +369,7 @@ export default function CajaPage() {
             </div>
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">Observaciones (obligatorias si el conteo no coincide)</label>
-              <textarea rows={2} value={observaciones} onChange={(e) => setObservaciones(e.target.value)}
+              <textarea rows={2} maxLength={1000} value={observaciones} onChange={(e) => setObservaciones(e.target.value)}
                 className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
                 placeholder="Ej: faltaron 5 soles, billetes mojados, etc."
               />
@@ -445,7 +445,7 @@ function DevolucionTransferencia({ turnoId, onClose, onGuardado, onTurnoCambiado
   return (
     <Modal titulo="Devolver transferencia por error" onClose={enviando ? undefined : onClose}>
       <p className="mb-3 text-sm text-gray-600">
-        Registra el depósito recibido sin venta y la devolución del mismo importe en efectivo.
+        Solo para depósitos sin venta. Para anular una compra, usa Historial de ventas.
       </p>
       <form onSubmit={registrar} className="space-y-3 text-sm">
         <label className="block">
@@ -466,7 +466,7 @@ function DevolucionTransferencia({ turnoId, onClose, onGuardado, onTurnoCambiado
         </label>
         <label className="block">
           Número de operación del depósito
-          <input required minLength={6} maxLength={30} pattern="[A-Za-z0-9]{6,30}" value={referencia}
+          <input required minLength={6} pattern="[A-Za-z0-9]{6,30}" value={referencia}
             onChange={(e) => { setReferencia(e.target.value.toUpperCase().replace(/[\s-]/g, '')); setVerificado(false); }} disabled={enviando}
             className="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2" />
         </label>
@@ -489,7 +489,7 @@ function DevolucionTransferencia({ turnoId, onClose, onGuardado, onTurnoCambiado
               }
               setError('Se generará otro identificador. Confirma en los movimientos que el depósito y la devolución anteriores no se registraron antes de continuar.');
             }} className="mt-2 font-semibold underline">
-              Revisé los movimientos y quiero iniciar otra devolución
+              Movimientos revisados. Iniciar otra devolución
             </button>
           )}
         </div>}
