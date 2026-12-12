@@ -35,6 +35,13 @@ const armarWhereFecha = (req) => {
   return { createdAt: { [Op.lt]: finDiaPeruExclusivo(fecha_hasta) } };
 };
 
+// Los reportes comerciales usan la fecha de venta y descuentan las
+// devoluciones acumuladas. Caja conserva la fecha de cada movimiento.
+const neto = sequelize.literal("monto_total - COALESCE((emision->'devolucion'->>'total')::numeric, 0) / 100");
+const devueltas = `COALESCE(("venta"."emision"->'devolucion'->'unidades'->>("DetalleVenta"."id"::text))::integer, 0)`;
+const unidadesNetas = sequelize.literal(`"DetalleVenta"."cantidad" - ${devueltas}`);
+const ingresoNeto = sequelize.literal(`"DetalleVenta"."subtotal" - "DetalleVenta"."precio_unitario" * ${devueltas}`);
+
 const resumenVentas = async (req, res) => {
   try {
     const whereVenta = { ...armarWhereFecha(req), estado: 'Completada' };
@@ -43,8 +50,8 @@ const resumenVentas = async (req, res) => {
       where: whereVenta,
       attributes: [
         [sequelize.fn('COUNT', sequelize.col('id')), 'total_ventas'],
-        [sequelize.fn('SUM', sequelize.col('monto_total')), 'monto_total'],
-        [sequelize.fn('AVG', sequelize.col('monto_total')), 'promedio_venta'],
+        [sequelize.fn('SUM', neto), 'monto_total'],
+        [sequelize.fn('AVG', neto), 'promedio_venta'],
       ],
       raw: true,
     });
@@ -73,14 +80,15 @@ const productosTop = async (req, res) => {
     const data = await DetalleVenta.findAll({
       attributes: [
         'producto_id',
-        [sequelize.fn('COALESCE', sequelize.fn('SUM', sequelize.col('cantidad')), 0), 'total_vendido'],
-        [sequelize.fn('COALESCE', sequelize.fn('SUM', sequelize.col('subtotal')), 0), 'ingreso_total'],
+        [sequelize.fn('COALESCE', sequelize.fn('SUM', unidadesNetas), 0), 'total_vendido'],
+        [sequelize.fn('COALESCE', sequelize.fn('SUM', ingresoNeto), 0), 'ingreso_total'],
       ],
       include: [
         { model: Producto, as: 'producto', attributes: ['nombre', 'marca'], required: true },
         ventaInclude,
       ],
       group: ['DetalleVenta.producto_id', 'producto.id', 'producto.nombre', 'producto.marca'],
+      having: sequelize.where(sequelize.fn('SUM', unidadesNetas), { [Op.gt]: 0 }),
       order: [[sequelize.literal('total_vendido'), 'DESC']],
       limit: parseInt(limite) || 10,
     });
@@ -110,7 +118,7 @@ const ventasPorDia = async (req, res) => {
       attributes: [
         [FECHA_PERU, 'fecha'],
         [sequelize.fn('COUNT', sequelize.col('id')), 'total_ventas'],
-        [sequelize.fn('SUM', sequelize.col('monto_total')), 'monto_total'],
+        [sequelize.fn('SUM', neto), 'monto_total'],
       ],
       group: [FECHA_PERU],
       order: [[FECHA_PERU, 'ASC']],
@@ -149,25 +157,24 @@ const ventasPorMetodoPago = async (req, res) => {
     // cuando una parte se pagó en efectivo, y conserva fallback histórico.
     const data = await sequelize.query(`
       WITH ventas_filtradas AS (
-        SELECT v.* FROM ventas v WHERE v.estado = 'Completada' ${condicionFecha}
-      ), pagos AS (
-        SELECT 'Efectivo' AS metodo_pago,
-          COUNT(*) FILTER (WHERE COALESCE(monto_efectivo, CASE WHEN metodo_pago = 'Efectivo' THEN monto_total ELSE 0 END) > 0) AS total_ventas,
-          COALESCE(SUM(COALESCE(monto_efectivo, CASE WHEN metodo_pago = 'Efectivo' THEN monto_total ELSE 0 END)), 0) AS monto_total
-        FROM ventas_filtradas
-        UNION ALL
-        SELECT 'Yape',
-          COUNT(*) FILTER (WHERE COALESCE(monto_yape, CASE WHEN metodo_pago = 'Yape' THEN monto_total ELSE 0 END) > 0),
-          COALESCE(SUM(COALESCE(monto_yape, CASE WHEN metodo_pago = 'Yape' THEN monto_total ELSE 0 END)), 0)
-        FROM ventas_filtradas
-        UNION ALL
-        SELECT 'Plin',
-          COUNT(*) FILTER (WHERE COALESCE(monto_plin, CASE WHEN metodo_pago = 'Plin' THEN monto_total ELSE 0 END) > 0),
-          COALESCE(SUM(COALESCE(monto_plin, CASE WHEN metodo_pago = 'Plin' THEN monto_total ELSE 0 END)), 0)
-        FROM ventas_filtradas
+        SELECT v.*,
+          COALESCE((emision->'devolucion'->>'efectivo')::numeric, 0) / 100 AS retiro_efectivo,
+          COALESCE((emision->'devolucion'->>'digital')::numeric, 0) / 100 AS retiro_digital
+        FROM ventas v WHERE v.estado = 'Completada' ${condicionFecha}
       )
-      SELECT metodo_pago, total_ventas, monto_total FROM pagos WHERE total_ventas > 0
-      ORDER BY metodo_pago
+      SELECT pago.medio AS metodo_pago, COUNT(*) AS total_ventas, SUM(pago.importe) AS monto_total
+      FROM ventas_filtradas
+      CROSS JOIN LATERAL (VALUES
+        ('Efectivo', COALESCE(monto_efectivo, CASE WHEN metodo_pago = 'Efectivo' THEN monto_total ELSE 0 END)
+          - retiro_efectivo),
+        ('Yape', COALESCE(monto_yape, CASE WHEN metodo_pago = 'Yape' THEN monto_total ELSE 0 END)
+          - CASE WHEN metodo_pago = 'Yape' THEN retiro_digital ELSE 0 END),
+        ('Plin', COALESCE(monto_plin, CASE WHEN metodo_pago = 'Plin' THEN monto_total ELSE 0 END)
+          - CASE WHEN metodo_pago = 'Plin' THEN retiro_digital ELSE 0 END)
+      ) pago(medio, importe)
+      WHERE pago.importe > 0
+      GROUP BY pago.medio
+      ORDER BY pago.medio
     `, { replacements: reemplazos, type: QueryTypes.SELECT });
 
     return res.status(200).json(data.map(presentarMetodoPago));
@@ -286,22 +293,26 @@ const margenProductos = async (req, res) => {
         p.nombre,
         p.marca,
         cat.nombre AS categoria,
-        CAST(SUM(dv.cantidad) AS INTEGER) AS total_vendido,
-        SUM(dv.subtotal) AS ingreso_total,
+        CAST(SUM(dv.cantidad - dev.unidades) AS INTEGER) AS total_vendido,
+        SUM(dv.subtotal - dv.precio_unitario * dev.unidades) AS ingreso_total,
         SUM(COALESCE(cpd.costo_total, 0)) AS costo_total,
         CAST(SUM(GREATEST(
-          dv.cantidad - COALESCE(cpd.unidades_con_costo, 0),
+          dv.cantidad - dev.unidades - COALESCE(cpd.unidades_con_costo, 0),
           0
         )) AS INTEGER) AS unidades_sin_costo
       FROM detalle_ventas dv
       JOIN ventas v ON v.id = dv.venta_id
         AND v.estado = 'Completada'
         ${condicionFecha}
+      CROSS JOIN LATERAL (
+        SELECT COALESCE((v.emision->'devolucion'->'unidades'->>(dv.id::text))::integer, 0) AS unidades
+      ) dev
       LEFT JOIN costo_por_detalle cpd ON cpd.detalle_venta_id = dv.id
       JOIN productos p ON p.id = dv.producto_id
       LEFT JOIN categorias cat ON cat.id = p.categoria_id
+      WHERE dv.cantidad > dev.unidades
       GROUP BY p.id, p.nombre, p.marca, cat.nombre
-      ORDER BY (SUM(dv.subtotal) - SUM(COALESCE(cpd.costo_total, 0))) DESC
+      ORDER BY (SUM(dv.subtotal - dv.precio_unitario * dev.unidades) - SUM(COALESCE(cpd.costo_total, 0))) DESC
     `;
 
     const rows = await sequelize.query(sql, {

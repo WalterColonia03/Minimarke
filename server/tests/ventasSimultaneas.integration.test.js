@@ -560,4 +560,64 @@ test('Ventas y turnos simultáneos con PostgreSQL', { skip: !urlPruebas }, async
     assert.deepEqual(['efectivo', 'yape', 'plin'].map(m => cierre.datos['diferencia_' + m]), [0, 0, 0]);
   });
 
+  await t.test('dos intentos de devolver un producto dejan el otro vigente al precio original', async () => {
+    const caja = await vendedor('dos productos');
+    const a = await producto('Arroz integral de devolución');
+    const b = await producto('Lentejas de devolución');
+    const venta = (await caja.vender(a, b)).datos;
+    const ruta = '/ventas/' + venta.id;
+    const devolver = (version, elegido) => caja.llamar('PATCH', ruta + '/anular', {
+      turno_id: caja.turno, version, motivo: 'Envase dañado',
+      detalles: venta.detalles.map(d => ({
+        id: d.id, cantidad_devuelta: Number(d.producto.id === elegido), cantidad_perdida: 0,
+      })),
+    });
+    await Producto.update({ precio: 18 }, { where: { id: a.id } });
+    const intentos = await Promise.all([devolver(0, a.id), devolver(0, a.id)]);
+    assert.deepEqual(intentos.map(r => r.estado).sort(), [200, 409]);
+    const vigente = (await caja.consultar(venta.id)).datos;
+    assert.equal(vigente.monto_neto, 10);
+    assert.equal(vigente.estado, 'Completada');
+    assert.equal(vigente.reembolsos.length, 1);
+    assert.equal((await devolver(1, a.id)).estado, 400);
+    await a.verificarStock(1);
+    await b.verificarStock(0);
+    const fin = await devolver(1, b.id);
+    assert.equal(fin.datos.estado, 'Anulada');
+    assert.equal(fin.datos.reembolsos.length, 2);
+    await b.verificarStock(1);
+    assert.equal((await caja.cerrar(500)).datos.diferencia_efectivo, 0);
+  });
+
+  await t.test('reembolsos sucesivos con Plin mixto y Yape con excedente cuadran por medio', async () => {
+    const caja = await vendedor('digital parcial');
+    const articulo = await producto('Leche devolución parcial', 3);
+    await Configuracion.update({ qr_pago: 'QR de prueba' }, { where: { id: 1 } });
+    for (const [metodo, digital, efectivo, excedente] of [['Plin', 16, 14, 0], ['Yape', 32, 0, 2]]) {
+      const pago = await caja.llamar('POST', '/ventas', {
+        turno_id: caja.turno, operacion_id: randomUUID(), metodo_pago: metodo,
+        total_esperado: 30, monto_digital: digital, monto_efectivo: efectivo,
+        devolucion_transferencia: excedente, referencia_digital: 'PARCIAL' + metodo,
+        pago_digital_verificado: true, items: [{ producto_id: articulo.id, cantidad: 3,
+          ficha_venta: fichaVenta(await Producto.findByPk(articulo.id)) }],
+      });
+      assert.equal(pago.estado, 201, JSON.stringify(pago));
+      for (let version = 0; version < 3; version++) {
+        const respuesta = await caja.llamar('PATCH', '/ventas/' + pago.datos.id + '/anular', {
+          version, turno_id: caja.turno, motivo: 'Cambio de pedido',
+          referencia_reembolso: metodo === 'Plin' && version === 0 ? undefined : 'PARDEV' + metodo + version,
+          detalles: [{ id: pago.datos.detalles[0].id, cantidad_devuelta: 1, cantidad_perdida: 0 }],
+        });
+        assert.equal(respuesta.estado, 200, JSON.stringify(respuesta));
+        assert.equal(respuesta.datos.monto_neto, 20 - version * 10);
+        const op = respuesta.datos.reembolsos.at(-1);
+        assert.equal(op.reintegro, version === 2 ? excedente : 0);
+        assert.equal(op.pagos[metodo], (metodo === 'Plin' ? [0, 6, 10] : [10, 10, 12])[version]);
+      }
+    }
+    await articulo.verificarStock(3);
+    const cierre = await caja.cerrar(500);
+    assert.deepEqual(['efectivo', 'yape', 'plin'].map(m => cierre.datos['diferencia_' + m]), [0, 0, 0]);
+  });
+
 });

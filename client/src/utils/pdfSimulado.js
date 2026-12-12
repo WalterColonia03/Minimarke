@@ -182,6 +182,10 @@ export function crearPDF(venta) {
   texto(qr ? 'QR de simulación sin firma digital ni valor resumen.' : 'Registro histórico con información parcial.', x, y + 15, 8.5, false, gris);
   texto('Este PDF no acredita una operación tributaria ni se comunica a SUNAT.', x, y + 20, 8.5, false, gris);
   texto('NIU = unidad. El precio unitario incluye el IGV cuando corresponde.', x, y + 25, 8.5, false, gris);
+  if (venta.reembolsos?.length) {
+    texto('Importe original · Reembolsado S/ ' + dos(total - venta.monto_neto) +
+      ' · Venta neta S/ ' + dos(venta.monto_neto), x, y + 31, 9, true, verde);
+  }
   const paginas = pdf.getNumberOfPages();
   for (let i = 1; i <= paginas; i++) {
     pdf.setPage(i);
