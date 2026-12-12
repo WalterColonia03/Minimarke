@@ -36,7 +36,7 @@ const Venta = sequelize.define('Venta', {
     },
   },
   metodo_pago: {
-    type: DataTypes.ENUM('Efectivo', 'Yape'),
+    type: DataTypes.ENUM('Efectivo', 'Yape', 'Plin'),
     allowNull: false,
   },
   monto_total: {
@@ -49,6 +49,22 @@ const Venta = sequelize.define('Venta', {
   },
   monto_yape: {
     type: DataTypes.DECIMAL(10, 2),
+    allowNull: true,
+  },
+  monto_plin: {
+    type: DataTypes.DECIMAL(10, 2),
+    allowNull: true,
+  },
+  devolucion_transferencia: {
+    type: DataTypes.DECIMAL(10, 2),
+    allowNull: true,
+  },
+  operacion_id: {
+    type: DataTypes.UUID,
+    unique: true,
+  },
+  solicitud_hash: {
+    type: DataTypes.STRING(64),
     allowNull: true,
   },
   monto_efectivo: {
@@ -81,6 +97,18 @@ const Venta = sequelize.define('Venta', {
     type: DataTypes.STRING(8),
     allowNull: true,
   },
+  cliente_tipo_documento: {
+    type: DataTypes.STRING(12),
+    allowNull: true,
+  },
+  cliente_numero_documento: {
+    type: DataTypes.STRING(15),
+    allowNull: true,
+  },
+  cliente_nombre: {
+    type: DataTypes.STRING,
+    allowNull: true,
+  },
   cliente_ruc: {
     type: DataTypes.STRING(11),
     allowNull: true,
@@ -105,11 +133,7 @@ const Venta = sequelize.define('Venta', {
     type: DataTypes.DATE,
     allowNull: true,
   },
-  // N° de autorización del pago Yape/Plin en IziPay: siempre 6 dígitos
-  // numéricos (validado en el controller), null para ventas en Efectivo.
-  // unique: cada pago real de IziPay solo puede respaldar una venta —
-  // Postgres permite múltiples NULL bajo un unique index, así que esto no
-  // afecta a las ventas en Efectivo.
+  // Referencia conservada para las ventas históricas.
   referencia_pago: {
     type: DataTypes.STRING(6),
     allowNull: true,

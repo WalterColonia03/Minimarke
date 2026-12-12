@@ -1,3 +1,4 @@
+const { leerMonto, REGLA_MONTO, esEnteroNoNegativo } = require('../utils/numeros');
 /**
  * producto.controller.js
  * Controlador CRUD para la gestión de productos.
@@ -196,11 +197,12 @@ const crear = async (req, res) => {
     if (!marca || !marca.trim()) {
       return res.status(400).json({ mensaje: 'La marca es requerida' });
     }
-    if (precio === undefined || precio === null || parseFloat(precio) <= 0) {
-      return res.status(400).json({ mensaje: 'El precio debe ser mayor a 0' });
+    const precioNum = leerMonto(precio);
+    if (Number.isNaN(precioNum) || precioNum <= 0) {
+      return res.status(400).json({ mensaje: `El precio debe ser mayor a 0. ${REGLA_MONTO}` });
     }
-    if (stock_minimo !== undefined && stock_minimo !== null && stock_minimo !== '' && (isNaN(parseInt(stock_minimo, 10)) || parseInt(stock_minimo, 10) < 0)) {
-      return res.status(400).json({ mensaje: 'El stock mínimo no puede ser negativo' });
+    if (stock_minimo !== undefined && stock_minimo !== null && stock_minimo !== '' && !esEnteroNoNegativo(stock_minimo)) {
+      return res.status(400).json({ mensaje: 'El stock mínimo debe ser un número entero mayor o igual a 0' });
     }
     // iLike + trim: mismo criterio ya aplicado en Categoria/Proveedor — antes
     // "Coca Cola" y "COCA COLA" (o con espacios de más) quedaban como
@@ -237,11 +239,11 @@ const crear = async (req, res) => {
       nombre: nombre.trim(),
       marca: marca.trim(),
       categoria_id,
-      precio,
+      precio: precioNum,
       stock: 0,
       codigo_barras: codigo_barras || null,
       activo: true,
-      stock_minimo: stock_minimo !== undefined && stock_minimo !== null && stock_minimo !== '' ? parseInt(stock_minimo, 10) : null,
+      stock_minimo: stock_minimo !== undefined && stock_minimo !== null && stock_minimo !== '' ? Number(stock_minimo) : null,
       maneja_vencimiento: maneja_vencimiento === undefined || maneja_vencimiento === null ? true : !!maneja_vencimiento,
     });
 
@@ -289,8 +291,12 @@ const actualizar = async (req, res) => {
       }
     }
 
-    if (stock_minimo !== undefined && stock_minimo !== null && stock_minimo !== '' && (isNaN(parseInt(stock_minimo, 10)) || parseInt(stock_minimo, 10) < 0)) {
-      return res.status(400).json({ mensaje: 'El stock mínimo no puede ser negativo' });
+    const precioNum = leerMonto(precio);
+    if (precio !== undefined && (Number.isNaN(precioNum) || precioNum <= 0)) {
+      return res.status(400).json({ mensaje: `El precio debe ser mayor a 0. ${REGLA_MONTO}` });
+    }
+    if (stock_minimo !== undefined && stock_minimo !== null && stock_minimo !== '' && !esEnteroNoNegativo(stock_minimo)) {
+      return res.status(400).json({ mensaje: 'El stock mínimo debe ser un número entero mayor o igual a 0' });
     }
 
     // Verificar que la categoría exista (si se proporciona)
@@ -316,10 +322,10 @@ const actualizar = async (req, res) => {
     if (nombre !== undefined) producto.nombre = nombreFinal;
     if (marca !== undefined) producto.marca = marcaFinal;
     if (categoria_id !== undefined) producto.categoria_id = categoria_id;
-    if (precio !== undefined) producto.precio = precio;
+    if (precio !== undefined) producto.precio = precioNum;
     if (codigo_barras !== undefined) producto.codigo_barras = codigo_barras || null;
     if (stock_minimo !== undefined) {
-      producto.stock_minimo = stock_minimo === null || stock_minimo === '' ? null : parseInt(stock_minimo, 10);
+      producto.stock_minimo = stock_minimo === null || stock_minimo === '' ? null : Number(stock_minimo);
     }
     if (maneja_vencimiento !== undefined) producto.maneja_vencimiento = !!maneja_vencimiento;
 

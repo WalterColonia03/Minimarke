@@ -10,16 +10,14 @@ import { useStockSync } from '../../context/StockSyncContext';
 import { useConfiguracion } from '../../hooks/useConfiguracion';
 import { generarComprobantePDF, construirNumeroComprobante } from '../../utils/comprobante';
 
-// Mismo catálogo que MOTIVOS_PERDIDA_DEVOLUCION en venta.controller.js (y
-// MOTIVOS_BAJA en inventario.controller.js) — sin config compartida
-// cliente/servidor en este proyecto.
-const MOTIVOS_PERDIDA = ['Vencido', 'Dañado', 'Robo o faltante', 'Consumo interno', 'Error de registro', 'Otro'];
+// Mismo catálogo que MOTIVOS_PERDIDA_DEVOLUCION en venta.controller.js.
+const MOTIVOS_PERDIDA = ['Vencido', 'Dañado', 'Otro'];
 
 export default function HistorialVentasPage() {
   const { usuario } = useAuth();
   const { notificarCambioStock } = useStockSync();
   const { empresa, igv } = useConfiguracion();
-  const puedeAnular = rolSatisface(usuario?.rol, ['Administrador', 'Gerente']);
+  const puedeAnular = rolSatisface(usuario?.rol, ['Administrador', 'Gerente', 'Vendedor']);
   const { toast, mostrarExito, mostrarError, cerrar } = useToast();
 
   const [ventas, setVentas] = useState([]);
@@ -35,15 +33,16 @@ export default function HistorialVentasPage() {
   const [ventaAAnular, setVentaAAnular] = useState(null);
   const [motivoAnular, setMotivoAnular] = useState('');
   const [anulando, setAnulando] = useState(false);
-  // Por cada línea de la venta: si vuelve a stock vendible o no (y, si no,
-  // con qué motivo) — clave = id de la línea (DetalleVenta).
+  // Por cada línea de la venta: cuántas unidades no vuelven a stock vendible
+  // (y con qué motivo) — clave = id de la línea (DetalleVenta).
   const [decisionesRepo, setDecisionesRepo] = useState({});
+  const [referenciaReembolso, setReferenciaReembolso] = useState('');
 
   const abrirModalAnular = (venta) => {
     setVentaAAnular(venta);
     const iniciales = {};
     for (const detalle of venta.detalles || []) {
-      iniciales[detalle.id] = { reponer: true, motivo: '', detalle: '' };
+      iniciales[detalle.id] = { perdida: 0, motivo: '', detalle: '' };
     }
     setDecisionesRepo(iniciales);
   };
@@ -51,6 +50,7 @@ export default function HistorialVentasPage() {
   const cerrarModalAnular = () => {
     setVentaAAnular(null);
     setMotivoAnular('');
+    setReferenciaReembolso('');
     setDecisionesRepo({});
   };
 
@@ -117,9 +117,14 @@ export default function HistorialVentasPage() {
       mostrarError('Debes indicar un motivo de anulación');
       return;
     }
+    const pagoDigital = ventaAAnular.metodo_pago !== 'Efectivo';
+    if (pagoDigital && !/^[A-Za-z0-9]{6,30}$/.test(referenciaReembolso.trim())) {
+      mostrarError('Ingresa el número de operación de la devolución por transferencia');
+      return;
+    }
     for (const detalle of ventaAAnular.detalles || []) {
       const decision = decisionesRepo[detalle.id];
-      if (!decision.reponer && !decision.motivo) {
+      if (decision.perdida > 0 && !decision.motivo) {
         mostrarError(`Indica el motivo por el que "${detalle.producto?.nombre}" no vuelve a stock`);
         return;
       }
@@ -130,16 +135,17 @@ export default function HistorialVentasPage() {
         const decision = decisionesRepo[detalle.id];
         return {
           id: detalle.id,
-          reponer_stock: decision.reponer,
-          motivo_perdida: decision.reponer ? undefined : decision.motivo,
-          motivo_perdida_detalle: decision.reponer ? undefined : (decision.detalle.trim() || undefined),
+          cantidad_perdida: decision.perdida,
+          motivo_perdida: decision.perdida > 0 ? decision.motivo : undefined,
+          motivo_perdida_detalle: decision.perdida > 0 ? (decision.detalle.trim() || undefined) : undefined,
         };
       });
       await api.patch(`/ventas/${ventaAAnular.id}/anular`, {
         motivo: motivoAnular.trim(),
         detalles: detallesPayload,
+        referencia_reembolso: pagoDigital ? referenciaReembolso.trim() : undefined,
       });
-      mostrarExito(`Venta #${String(ventaAAnular.id).padStart(6, '0')} anulada`);
+      mostrarExito(`Venta #${String(ventaAAnular.id).padStart(6, '0')} anulada. Reembolso registrado en caja.`);
       cerrarModalAnular();
       cargarVentas();
       notificarCambioStock();
@@ -188,6 +194,7 @@ export default function HistorialVentasPage() {
             <option value="">Todos</option>
             <option value="Efectivo">Efectivo</option>
             <option value="Yape">Yape</option>
+            <option value="Plin">Plin</option>
           </select>
         </div>
         <button
@@ -233,7 +240,7 @@ export default function HistorialVentasPage() {
                     <th className="px-4 py-3 text-left font-semibold text-gray-600">Cajero</th>
                     <th className="px-4 py-3 text-left font-semibold text-gray-600">Método</th>
                     <th className="px-4 py-3 text-right font-semibold text-gray-600">Monto</th>
-                    <th className="px-4 py-3 text-center font-semibold text-gray-600">Yape Verif.</th>
+                    <th className="px-4 py-3 text-center font-semibold text-gray-600">Depósito verif.</th>
                     <th className="px-4 py-3 text-center font-semibold text-gray-600">Estado</th>
                     <th className="px-4 py-3 text-center font-semibold text-gray-600">Acción</th>
                   </tr>
@@ -249,18 +256,18 @@ export default function HistorialVentasPage() {
                       <td className="px-4 py-3 text-gray-600">{v.usuario?.nombre || '-'}</td>
                       <td className="px-4 py-3">
                         <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                          v.metodo_pago === 'Yape'
+                          v.metodo_pago !== 'Efectivo'
                             ? 'bg-purple-100 text-purple-700'
                             : 'bg-green-100 text-green-700'
                         }`}>
-                          {v.metodo_pago === 'Yape' ? <Smartphone className="h-3 w-3" /> : <Banknote className="h-3 w-3" />}
-                          {v.metodo_pago}
+                          {v.metodo_pago !== 'Efectivo' ? <Smartphone className="h-3 w-3" /> : <Banknote className="h-3 w-3" />}
+                          {v.metodo_pago}{v.metodo_pago !== 'Efectivo' && Number(v.monto_efectivo) > 0 ? ' + efectivo' : ''}
                         </span>
                       </td>
                       <td className={`px-4 py-3 text-right font-medium ${v.estado === 'Anulada' ? 'text-gray-400 line-through' : 'text-gray-800'}`}>S/. {Number(v.monto_total).toFixed(2)}</td>
                       <td className="px-4 py-3 text-center">
-                        {v.metodo_pago === 'Yape' ? (
-                          v.yape_verificado ? (
+                        {v.metodo_pago !== 'Efectivo' ? (
+                          v.pago_digital_verificado ? (
                             <span className="inline-flex items-center gap-1 text-xs text-emerald-600" title={v.yape_verificado_en ? `Verificado: ${new Date(v.yape_verificado_en).toLocaleString('es-PE')}` : ''}>
                               <CheckCircle className="h-3.5 w-3.5" />
                               Sí
@@ -305,7 +312,7 @@ export default function HistorialVentasPage() {
                               className="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium text-red-600 transition-colors hover:bg-red-50"
                             >
                               <Ban className="h-3.5 w-3.5" />
-                              Anular
+                              Reembolsar
                             </button>
                           )}
                         </div>
@@ -354,6 +361,9 @@ export default function HistorialVentasPage() {
                 <h2 className="text-lg font-bold text-gray-800">Venta #{String(detalleVenta.id).padStart(6, '0')}</h2>
                 <p className="text-xs text-gray-400">
                   {detalleVenta.tipo_comprobante === 'Factura' ? 'Factura' : 'Boleta'} {construirNumeroComprobante(detalleVenta, empresa)}
+                  {detalleVenta.tipo_comprobante !== 'Factura' && detalleVenta.cliente_numero_documento
+                    ? ` · ${detalleVenta.cliente_tipo_documento} ${detalleVenta.cliente_numero_documento} · ${detalleVenta.cliente_nombre || ''}`
+                    : ''}
                 </p>
               </div>
               <button onClick={() => setDetalleVenta(null)} className="rounded-lg p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600">
@@ -389,32 +399,44 @@ export default function HistorialVentasPage() {
                   <span className="text-xs text-gray-500">Monto total</span>
                   <p className="font-bold text-gray-800">S/. {Number(detalleVenta.monto_total).toFixed(2)}</p>
                 </div>
-                {detalleVenta.metodo_pago === 'Yape' && (
+                {detalleVenta.metodo_pago !== 'Efectivo' && (
                   <>
                     <div>
-                      <span className="text-xs text-gray-500">Monto Yape</span>
-                      <p className="font-medium">S/. {Number(detalleVenta.monto_yape || detalleVenta.monto_total).toFixed(2)}</p>
+                      <span className="text-xs text-gray-500">{detalleVenta.metodo_pago} aplicado</span>
+                      <p className="font-medium">S/. {Number(detalleVenta.monto_plin || detalleVenta.monto_yape || detalleVenta.monto_total).toFixed(2)}</p>
                     </div>
                     <div>
                       <span className="text-xs text-gray-500">Verificado</span>
                       <p className="flex items-center gap-1 font-medium">
-                        {detalleVenta.yape_verificado ? (
+                        {detalleVenta.pago_digital_verificado ? (
                           <><CheckCircle className="h-3.5 w-3.5 text-emerald-500" /> Sí</>
                         ) : (
                           <><XCircle className="h-3.5 w-3.5 text-amber-500" /> Pendiente</>
                         )}
                       </p>
                     </div>
+                    {detalleVenta.depositos_yape?.length === 2 && detalleVenta.depositos_yape.map((monto, indice) => (
+                      <div key={indice}>
+                        <span className="text-xs text-gray-500">Depósito Yape {indice + 1} recibido</span>
+                        <p className="font-medium">S/ {monto.toFixed(1)}</p>
+                      </div>
+                    ))}
                     {detalleVenta.yape_verificado_en && (
                       <div className="col-span-2">
                         <span className="text-xs text-gray-500">Verificado el</span>
                         <p className="font-medium">{new Date(detalleVenta.yape_verificado_en).toLocaleString('es-PE')}</p>
                       </div>
                     )}
-                    {detalleVenta.referencia_pago && (
-                      <div className="col-span-2">
-                        <span className="text-xs text-gray-500">N° de autorización IziPay</span>
-                        <p className="font-medium">{detalleVenta.referencia_pago}</p>
+                    {Number(detalleVenta.monto_efectivo) > 0 && (
+                      <div>
+                        <span className="text-xs text-gray-500">Efectivo aplicado</span>
+                        <p className="font-medium">S/ {Number(detalleVenta.monto_efectivo).toFixed(1)}</p>
+                      </div>
+                    )}
+                    {Number(detalleVenta.devolucion_transferencia) > 0 && (
+                      <div>
+                        <span className="text-xs text-gray-500">Excedente devuelto en efectivo</span>
+                        <p className="font-medium">S/ {Number(detalleVenta.devolucion_transferencia).toFixed(1)}</p>
                       </div>
                     )}
                   </>
@@ -469,11 +491,13 @@ export default function HistorialVentasPage() {
         >
           <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
             <h2 className="mb-2 text-lg font-bold text-gray-800">
-              Anular venta #{String(ventaAAnular.id).padStart(6, '0')}
+              Reembolsar y anular venta #{String(ventaAAnular.id).padStart(6, '0')}
             </h2>
             <p className="mb-4 text-sm text-gray-500">
-              Se ajustará el monto en la caja del turno abierto. Para cada producto, indica si vuelve a stock
-              vendible o no. Esta acción no se puede deshacer.
+              {ventaAAnular.metodo_pago === 'Efectivo'
+                ? <>Importe a devolver en efectivo: <strong>S/ {Number(ventaAAnular.monto_total).toFixed(2)}</strong>.</>
+                : <>Total a devolver: <strong>S/ {Number(ventaAAnular.monto_total).toFixed(2)}</strong>, por {ventaAAnular.metodo_pago} lo recibido por la app y en efectivo lo recibido en efectivo.</>}
+              {' '}Se registrará en el turno abierto. Indica cuántas unidades de cada producto NO vuelven al inventario vendible.
             </p>
 
             <label className="mb-1 block text-xs font-medium text-gray-500">Motivo de anulación</label>
@@ -481,15 +505,28 @@ export default function HistorialVentasPage() {
               value={motivoAnular}
               onChange={(e) => setMotivoAnular(e.target.value)}
               rows={2}
+              maxLength={255}
               autoFocus
               className="mb-4 w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-red-400"
               placeholder="Ej: producto incorrecto, cliente se arrepintió, error de cobro..."
             />
 
+            {ventaAAnular.metodo_pago !== 'Efectivo' && (
+              <>
+                <label className="mb-1 block text-xs font-medium text-gray-500">Número de operación de la devolución por {ventaAAnular.metodo_pago}</label>
+                <input
+                  type="text"
+                  value={referenciaReembolso}
+                  onChange={(e) => setReferenciaReembolso(e.target.value.replace(/[^A-Za-z0-9]/g, '').slice(0, 30))}
+                  className="mb-4 w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-red-400"
+                />
+              </>
+            )}
+
             <p className="mb-2 text-xs font-medium text-gray-500">Productos de la venta</p>
             <div className="mb-4 space-y-2">
               {(ventaAAnular.detalles || []).map((detalle) => {
-                const decision = decisionesRepo[detalle.id] || { reponer: true, motivo: '', detalle: '' };
+                const decision = decisionesRepo[detalle.id] || { perdida: 0, motivo: '', detalle: '' };
                 return (
                   <div key={detalle.id} className="rounded-lg border border-gray-200 p-3">
                     <div className="flex items-center justify-between gap-2">
@@ -497,16 +534,22 @@ export default function HistorialVentasPage() {
                         {detalle.producto?.nombre} <span className="text-gray-400">x{detalle.cantidad}</span>
                       </span>
                       <label className="flex shrink-0 items-center gap-1.5 text-xs text-gray-600">
+                        No vuelven
                         <input
-                          type="checkbox"
-                          checked={decision.reponer}
-                          onChange={(e) => actualizarDecision(detalle.id, { reponer: e.target.checked, motivo: '' })}
-                          className="h-4 w-4 rounded border-gray-300 text-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                          type="number"
+                          min={0}
+                          max={detalle.cantidad}
+                          step={1}
+                          value={decision.perdida}
+                          onChange={(e) => {
+                            const valor = Math.min(detalle.cantidad, Math.max(0, Math.trunc(Number(e.target.value) || 0)));
+                            actualizarDecision(detalle.id, { perdida: valor, ...(valor === 0 && { motivo: '' }) });
+                          }}
+                          className="w-16 rounded-md border border-gray-200 px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-400"
                         />
-                        Repone stock
                       </label>
                     </div>
-                    {!decision.reponer && (
+                    {decision.perdida > 0 && (
                       <div className="mt-2 grid grid-cols-2 gap-2">
                         <select
                           value={decision.motivo}
@@ -546,7 +589,7 @@ export default function HistorialVentasPage() {
                 className="flex items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-red-700 disabled:opacity-50"
               >
                 {anulando && <Loader2 className="h-4 w-4 animate-spin" />}
-                Confirmar anulación
+                Registrar reembolso
               </button>
             </div>
           </div>

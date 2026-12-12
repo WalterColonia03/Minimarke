@@ -12,6 +12,7 @@ const {
 const { presentarEntrada, presentarBaja, presentarSolicitud, presentarAjuste } = require('../presenters/inventario.presenter');
 const { crearLote, consumirStockFIFO } = require('../services/inventario.service');
 const { inicioDiaPeru, finDiaPeruExclusivo, hoyPeru } = require('../utils/fechas');
+const { leerMonto, REGLA_MONTO } = require('../utils/numeros');
 
 const AÑOS_MAXIMOS_VENCIMIENTO = 15;
 const MAX_CANTIDAD = 2147483647;
@@ -24,11 +25,11 @@ const leerEnteroPositivo = (valor) => {
 
 const leerCostoUnitario = (valor) => {
   if (valor == null || valor === '') return null;
-  if (!['number', 'string'].includes(typeof valor) || !/^\d+(?:[.,]\d)?$/.test(String(valor))) {
-    throw { status: 400, mensaje: 'Ingresa un costo unitario positivo con hasta un decimal' };
+  const costo = leerMonto(valor);
+  if (!Number.isFinite(costo)) {
+    throw { status: 400, mensaje: `Ingresa un costo unitario válido. ${REGLA_MONTO}` };
   }
-  const costo = Number(String(valor).replace(',', '.'));
-  if (costo <= 0 || costo > 99999999.9) {
+  if (costo <= 0) {
     throw { status: 400, mensaje: 'El costo unitario debe estar entre S/ 0,1 y S/ 99 999 999,9' };
   }
   return costo;
@@ -111,7 +112,7 @@ const registrarEntrada = async (req, res) => {
           const costoAnterior = anterior.costo_unitario == null ? null : Number(anterior.costo_unitario);
           if (anterior.producto_id !== productoId || anterior.proveedor_id !== proveedorId
             || anterior.cantidad !== cantidad || anterior.fecha_vencimiento !== fecha
-            || costoAnterior !== costo || (codigo && anterior.codigo_lote !== codigo)) {
+            || costoAnterior !== costo || (anterior.codigo_lote || null) !== codigo) {
             throw { status: 409, mensaje: 'Esta recepción ya se registró con otros datos. Revisa el historial de entradas.' };
           }
           return { entrada: presentarEntrada(anterior), creada: false };

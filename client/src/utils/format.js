@@ -53,6 +53,34 @@ export function fechaPeruISO(date = new Date()) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' }).format(date);
 }
 
+const PATRON_MONTO = String.raw`[0-9]{1,8}([.,][0-9])?`;
+const MONTO_VALIDO = new RegExp(`^${PATRON_MONTO}$`);
+export const REGLA_MONTO = 'Usa soles enteros o un solo decimal (ej. 10.1).';
+
+export function leerMonto(valor) {
+  const texto = typeof valor === 'number' || typeof valor === 'string' ? String(valor) : '';
+  return MONTO_VALIDO.test(texto)
+    ? Number(texto.replace(',', '.'))
+    : NaN;
+}
+
+export function propsMonto(value, setValue) {
+  return {
+    type: 'text',
+    inputMode: 'decimal',
+    pattern: PATRON_MONTO,
+    title: REGLA_MONTO,
+    value,
+    onChange: (e) => {
+      e.target.setCustomValidity('');
+      setValue(e.target.value);
+    },
+    onInvalid: (e) => {
+      if (e.target.validity.patternMismatch) e.target.setCustomValidity(REGLA_MONTO);
+    },
+  };
+}
+
 // Deja solo dígitos y un único punto decimal (bloquea "e", "+", "-", letras,
 // etc. — con type="number" el navegador los deja escribir igual, ya que
 // "1e5" es notación científica válida para HTML). Limita a 6 dígitos enteros

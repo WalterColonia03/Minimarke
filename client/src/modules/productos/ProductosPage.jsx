@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Plus, Search, Pencil, EyeOff, Eye, X, Trash2, AlertTriangle, Loader2, Package, ScanLine, Layers } from 'lucide-react';
 import api from '../../utils/axios';
-import { formatMoneda, formatStock, formatFecha, fechaLocalISO } from '../../utils/format';
+import { formatMoneda, formatStock, formatFecha, fechaLocalISO, propsMonto, leerMonto, REGLA_MONTO } from '../../utils/format';
 import { useAuth } from '../../context/AuthContext';
 import { rolSatisface } from '../../utils/roles';
 import { useStockSync } from '../../context/StockSyncContext';
@@ -22,29 +22,6 @@ const ALERTA_POR_QUERY = {
   vencido: 'Vencido',
   porVencer: 'Por vencer',
 };
-const PRECIO_MAX = 999999.99;
-
-// Deja solo dígitos y un único punto decimal (bloquea "e", "+", "-", letras, etc.)
-// y limita a 6 dígitos enteros + 2 decimales, igual que el monto recibido en Ventas.
-function sanitizarPrecio(valor) {
-  let limpio = String(valor).replace(/[^0-9.]/g, '');
-
-  const primerPunto = limpio.indexOf('.');
-  if (primerPunto !== -1) {
-    limpio = limpio.slice(0, primerPunto + 1) + limpio.slice(primerPunto + 1).replace(/\./g, '');
-  }
-
-  let [entero, decimal] = limpio.split('.');
-  entero = (entero || '').slice(0, 6);
-  if (decimal !== undefined) {
-    decimal = decimal.slice(0, 2);
-    limpio = `${entero}.${decimal}`;
-  } else {
-    limpio = entero;
-  }
-
-  return limpio;
-}
 
 function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categorias, productos, onProductoExistente }) {
   const [nombre, setNombre] = useState('');
@@ -71,7 +48,7 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
         setNombre(productoEditando.nombre || '');
         setMarca(productoEditando.marca || '');
         setCategoriaId(productoEditando.categoria?.id ?? productoEditando.categoria_id ?? productoEditando.categoriaId ?? '');
-        setPrecio(productoEditando.precio ?? '');
+        setPrecio(productoEditando.precio == null ? '' : String(Number(productoEditando.precio)));
         setStockMinimo(productoEditando.stock_minimo ?? '');
         setManejaVencimiento(productoEditando.maneja_vencimiento !== false);
         setCodigoBarras(productoEditando.codigo_barras ?? '');
@@ -130,6 +107,11 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
     e.preventDefault();
     setError('');
 
+    const precioNum = leerMonto(precio);
+    if (Number.isNaN(precioNum) || precioNum <= 0) {
+      setError(`El precio debe ser mayor a 0. ${REGLA_MONTO}`);
+      return;
+    }
     const nombreLimpio = nombre.trim();
     const marcaLimpia = marca.trim();
     // Chequeo local antes de golpear al backend (mismo criterio: sin
@@ -150,8 +132,8 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
 
     try {
       const payload = {
-        nombre: nombreLimpio, marca: marcaLimpia, categoria_id: categoriaId, precio: parseFloat(precio), codigo_barras: codigoBarras || null,
-        stock_minimo: stockMinimo !== '' ? parseInt(stockMinimo, 10) : null,
+        nombre: nombreLimpio, marca: marcaLimpia, categoria_id: categoriaId, precio: precioNum, codigo_barras: codigoBarras || null,
+        stock_minimo: stockMinimo !== '' ? stockMinimo : null,
         maneja_vencimiento: manejaVencimiento,
       };
 
@@ -307,18 +289,8 @@ function ModalProducto({ abierto, onCerrar, onGuardar, productoEditando, categor
             <div className="relative">
               <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-gray-400">S./</span>
               <input
-                type="text"
-                inputMode="decimal"
-                value={precio}
-                onChange={(e) => setPrecio(sanitizarPrecio(e.target.value))}
-                onKeyDown={(e) => {
-                  if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
-                }}
-                onPaste={(e) => {
-                  e.preventDefault();
-                  const texto = e.clipboardData.getData('text');
-                  setPrecio((prev) => sanitizarPrecio(prev + texto));
-                }}
+                {...propsMonto(precio, setPrecio)}
+                placeholder="Ej. 10.1"
                 required
                 className="w-full rounded-lg border border-gray-200 px-4 py-2 pl-10 focus:outline-none focus:ring-2 focus:ring-indigo-400"
               />
@@ -546,7 +518,7 @@ function ModalSolicitud({ abierto, onCerrar, producto, proveedores, onCreada }) 
     try {
       await api.post('/inventario/solicitudes', {
         producto_id: producto.id,
-        cantidad: parseInt(cantidad, 10),
+        cantidad,
         proveedor_id: proveedorId || undefined,
       });
       onCreada();
@@ -630,8 +602,8 @@ function ModalBaja({ abierto, onCerrar, producto, onRegistrada }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    const c = parseInt(cantidad, 10);
-    if (!c || c <= 0) { setError('La cantidad debe ser mayor a 0'); return; }
+    const c = Number(cantidad);
+    if (!/^\d+$/.test(cantidad) || c <= 0) { setError('La cantidad debe ser un número entero mayor a 0'); return; }
     if (c > (producto.stock || 0)) { setError(`Stock insuficiente (disponible: ${producto.stock})`); return; }
     setEnviando(true);
     setError('');

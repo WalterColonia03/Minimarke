@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { Settings, Search, Loader2 } from 'lucide-react';
 import api from '../../utils/axios';
 import { notificarConfiguracionActualizada } from '../../hooks/useConfiguracion';
+import { leerMonto, propsMonto, REGLA_MONTO } from '../../utils/format';
 
 export default function ConfiguracionPage() {
   const [form, setForm] = useState({
@@ -10,10 +11,16 @@ export default function ConfiguracionPage() {
     direccion: '',
     telefono: '',
     igv: '',
+    monto_minimo_apertura: '',
     serie_boleta: '',
     serie_factura: '',
   });
   const [cargando, setCargando] = useState(true);
+  const [qrGuardado, setQrGuardado] = useState(null);
+  const [qrArchivo, setQrArchivo] = useState(null);
+  const [guardandoQr, setGuardandoQr] = useState(false);
+  const [mensajeQr, setMensajeQr] = useState('');
+  const [errorQr, setErrorQr] = useState('');
   const [guardando, setGuardando] = useState(false);
   const [buscandoRuc, setBuscandoRuc] = useState(false);
   const [exito, setExito] = useState('');
@@ -34,12 +41,14 @@ export default function ConfiguracionPage() {
   useEffect(() => {
     api.get('/configuracion')
       .then(({ data }) => {
+        setQrGuardado(data.qr_pago || null);
         setForm({
           nombre_empresa: data.nombre_empresa,
           ruc: data.ruc,
           direccion: data.direccion,
           telefono: data.telefono,
           igv: String(data.igv),
+          monto_minimo_apertura: String(Number(data.monto_minimo_apertura ?? 500)),
           serie_boleta: data.serie_boleta || 'B001',
           serie_factura: data.serie_factura || 'F001',
         });
@@ -56,7 +65,7 @@ export default function ConfiguracionPage() {
   };
 
   const buscarRuc = async () => {
-    if (!/^20\d{9}$/.test(form.ruc)) return;
+    if (!/^(10|20)\d{9}$/.test(form.ruc)) return;
     setBuscandoRuc(true);
     setError('');
     setExito('');
@@ -82,8 +91,8 @@ export default function ConfiguracionPage() {
     setError('');
     setExito('');
 
-    if (!/^20\d{9}$/.test(form.ruc)) {
-      return setError('El RUC debe tener 11 dígitos y empezar con 20 (persona jurídica)');
+    if (!/^(10|20)\d{9}$/.test(form.ruc)) {
+      return setError('El RUC debe tener 11 dígitos y empezar con 10 o 20');
     }
 
     if (!TELEFONO_REGEX.test(form.telefono.trim())) {
@@ -91,8 +100,12 @@ export default function ConfiguracionPage() {
     }
 
     const igvNum = Number(form.igv);
-    if (!Number.isFinite(igvNum) || igvNum < 0 || igvNum > 100) {
-      return setError('El IGV debe ser un número entre 0 y 100');
+    if (!/^\d+$/.test(form.igv) || igvNum < 0 || igvNum > 100) {
+      return setError('El IGV debe ser un número entero entre 0 y 100');
+    }
+    const minimoApertura = leerMonto(form.monto_minimo_apertura);
+    if (!Number.isFinite(minimoApertura) || minimoApertura < 0 || minimoApertura > 5000) {
+      return setError(`El monto mínimo de apertura debe estar entre S/ 0 y S/ 5000. ${REGLA_MONTO}`);
     }
 
     const serieRegex = /^[A-Z]\d{3}$/;
@@ -114,7 +127,7 @@ export default function ConfiguracionPage() {
 
     setGuardando(true);
     try {
-      await api.put('/configuracion', { ...form, igv: igvNum });
+      await api.put('/configuracion', { ...form, igv: igvNum, monto_minimo_apertura: minimoApertura });
       setExito('Configuración guardada correctamente');
       setRucOriginal(form.ruc);
       setConfirmarCambioRuc(false);
@@ -125,6 +138,44 @@ export default function ConfiguracionPage() {
       setError(err.response?.data?.mensaje || 'Error al guardar configuración');
     } finally {
       setGuardando(false);
+    }
+  };
+
+  const guardarQr = async (e) => {
+    e.preventDefault();
+    if (!qrArchivo || guardandoQr) return;
+    setGuardandoQr(true);
+    setMensajeQr('');
+    setErrorQr('');
+    try {
+      const imagen = await createImageBitmap(qrArchivo);
+      const escala = Math.min(1, 512 / Math.max(imagen.width, imagen.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(imagen.width * escala));
+      canvas.height = Math.max(1, Math.round(imagen.height * escala));
+      const contexto = canvas.getContext('2d', { alpha: false });
+      contexto.fillStyle = '#fff';
+      contexto.fillRect(0, 0, canvas.width, canvas.height);
+      contexto.drawImage(imagen, 0, 0, canvas.width, canvas.height);
+      imagen.close();
+      const { BrowserQRCodeReader } = await import('@zxing/browser');
+      try {
+        new BrowserQRCodeReader().decodeFromCanvas(canvas);
+      } catch {
+        setErrorQr('No se pudo leer el QR. Elige una imagen nítida donde se vea el código completo.');
+        return;
+      }
+
+      const png = canvas.toDataURL('image/png');
+      const qrPago = png.length <= 90000 ? png : canvas.toDataURL('image/jpeg', 0.85);
+      const { data } = await api.put('/configuracion/qr-pago', { qr_pago: qrPago });
+      setQrGuardado(data.qr_pago);
+      setMensajeQr('QR guardado.');
+      notificarConfiguracionActualizada();
+    } catch (err) {
+      setErrorQr(err.response?.data?.mensaje || 'No se pudo leer o guardar la imagen del QR.');
+    } finally {
+      setGuardandoQr(false);
     }
   };
 
@@ -148,9 +199,27 @@ export default function ConfiguracionPage() {
         <h1 className="text-xl font-bold text-gray-800">Datos del Negocio</h1>
       </div>
 
+      <form onSubmit={guardarQr} className="mb-5 space-y-3 rounded-2xl border border-gray-100 bg-white p-6 shadow-sm">
+        <h2 className="font-semibold text-gray-800">QR de cobro del negocio</h2>
+        <p className="text-sm text-gray-600">Carga la imagen del QR de la cuenta del dueño que escanearán los clientes.</p>
+        {qrGuardado && <img src={qrGuardado} alt="QR de cobro guardado" className="mx-auto h-44 w-44 object-contain" />}
+        <label className="block text-sm font-medium text-gray-700">
+          Imagen del QR
+          <input type="file" accept="image/png,image/jpeg" disabled={guardandoQr}
+            onChange={(e) => { setQrArchivo(e.target.files?.[0] || null); setMensajeQr(''); setErrorQr(''); }}
+            className="mt-1 block w-full text-sm" />
+        </label>
+        {mensajeQr && <p role="status" className="text-sm text-emerald-700">{mensajeQr}</p>}
+        {errorQr && <p role="alert" className="text-sm text-red-700">{errorQr}</p>}
+        <button type="submit" disabled={!qrArchivo || guardandoQr}
+          className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">
+          {guardandoQr ? 'Guardando…' : 'Guardar QR'}
+        </button>
+      </form>
+
       <div className="rounded-2xl border border-gray-100 bg-white p-6 shadow-sm">
         <p className="mb-5 text-sm text-gray-500">
-          Estos datos aparecen en las boletas y facturas generadas por el sistema.
+          Estos datos aparecen en los registros internos de venta. Este sistema no emite ni envía comprobantes electrónicos a SUNAT.
           Actualízalos con la información real del negocio antes de salir a producción.
         </p>
 
@@ -207,7 +276,7 @@ export default function ConfiguracionPage() {
               <button
                 type="button"
                 onClick={buscarRuc}
-                disabled={!/^20\d{9}$/.test(form.ruc) || buscandoRuc}
+                disabled={!/^(10|20)\d{9}$/.test(form.ruc) || buscandoRuc}
                 title="Consultar SUNAT"
                 className="rounded-lg bg-indigo-500 px-3 py-2 text-white transition-colors hover:bg-indigo-600 disabled:opacity-50"
               >
@@ -217,8 +286,8 @@ export default function ConfiguracionPage() {
             {form.ruc.length > 0 && form.ruc.length < 11 && (
               <p className="mt-1 text-xs text-red-500">El RUC debe tener 11 dígitos</p>
             )}
-            {form.ruc.length === 11 && !form.ruc.startsWith('20') && (
-              <p className="mt-1 text-xs text-red-500">El RUC debe empezar con 20 (persona jurídica): estos son datos de una empresa, no de una persona natural</p>
+            {form.ruc.length === 11 && !/^(10|20)/.test(form.ruc) && (
+              <p className="mt-1 text-xs text-red-500">El RUC debe empezar con 10 (persona natural) o 20 (persona jurídica)</p>
             )}
           </div>
 
@@ -268,6 +337,22 @@ export default function ConfiguracionPage() {
             <p className="mt-1 text-xs text-gray-400">Actualmente en Perú: 18%</p>
           </div>
 
+          <div>
+            <label className="mb-1 block text-sm font-medium text-gray-700">
+              Monto mínimo de apertura de caja (S/) <span className="text-red-500">*</span>
+            </label>
+            <input
+              {...propsMonto(form.monto_minimo_apertura, (valor) => {
+                setForm((f) => ({ ...f, monto_minimo_apertura: valor }));
+                setExito('');
+                setError('');
+              })}
+              name="monto_minimo_apertura"
+              required
+              className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+            />
+            <p className="mt-1 text-xs text-gray-400">Efectivo mínimo con el que un vendedor puede abrir turno, para tener sencillo desde la primera venta.</p>
+          </div>
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="mb-1 block text-sm font-medium text-gray-700">

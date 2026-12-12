@@ -30,6 +30,7 @@ export function useConfiguracion() {
     api.get('/configuracion')
       .then(({ data }) => {
         setEmpresa({
+          qrPago: data.qr_pago || null,
           nombre: data.nombre_empresa,
           ruc: data.ruc,
           direccion: data.direccion,

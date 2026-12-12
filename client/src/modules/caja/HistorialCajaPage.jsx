@@ -1,10 +1,11 @@
+import { esSalidaCaja, nombreMovimientoCaja } from '../../utils/caja';
 import { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { CheckCircle, ChevronDown, ChevronUp, AlertCircle, AlertTriangle, Loader, X } from 'lucide-react';
 import api from '../../utils/axios';
 import { useAuth } from '../../context/AuthContext';
 import { rolSatisface } from '../../utils/roles';
-import { sanitizarMonto } from '../../utils/format';
+import { propsMonto, leerMonto, REGLA_MONTO } from '../../utils/format';
 
 const fmt = (n) => (n == null ? '—' : `S/ ${parseFloat(n).toFixed(2)}`);
 const fmtFecha = (d) => d ? new Date(d).toLocaleString('es-PE', { dateStyle: 'short', timeStyle: 'short' }) : '—';
@@ -16,28 +17,10 @@ const HORAS_ALERTA_TURNO_ABIERTO = 16;
 
 const horasAbierto = (turno) => (Date.now() - new Date(turno.fecha_apertura).getTime()) / 3_600_000;
 
-// Props comunes para los inputs de dinero del modal de cierre forzado,
-// mismo criterio que propsMonto() en CajaPage.jsx.
-function propsMonto(value, setValue) {
-  return {
-    type: 'text',
-    inputMode: 'decimal',
-    value,
-    onChange: (e) => setValue(sanitizarMonto(e.target.value)),
-    onKeyDown: (e) => {
-      if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
-    },
-    onPaste: (e) => {
-      e.preventDefault();
-      const texto = e.clipboardData.getData('text');
-      setValue(sanitizarMonto(value + texto));
-    },
-  };
-}
-
 // ── Modal: cierre forzado de un turno ajeno (Administrador/Gerente) ────────────
 function ModalCerrarForzado({ turno, onClose, onCerrado }) {
   const [contadoEfectivo, setContadoEfectivo] = useState('');
+  const [contadoPlin, setContadoPlin] = useState('');
   const [contadoYape, setContadoYape]         = useState('');
   const [motivo, setMotivo]                   = useState('');
   const [observaciones, setObservaciones]     = useState('');
@@ -52,13 +35,21 @@ function ModalCerrarForzado({ turno, onClose, onCerrado }) {
       setError('El motivo del cierre forzado es obligatorio');
       return;
     }
+    const efectivo = leerMonto(contadoEfectivo);
+    const yape = leerMonto(contadoYape || '0');
+    const plin = leerMonto(contadoPlin || '0');
+    if ([efectivo, yape, plin].some(Number.isNaN)) {
+      setError(REGLA_MONTO);
+      return;
+    }
     enviandoRef.current = true;
     setEnviando(true);
     setError('');
     try {
       const { data } = await api.patch(`/caja/${turno.id}/cerrar-forzado`, {
-        monto_contado_efectivo: parseFloat(contadoEfectivo || 0),
-        monto_contado_yape:     parseFloat(contadoYape || 0),
+        monto_contado_efectivo: efectivo,
+        monto_contado_yape:     yape,
+        monto_contado_plin:     plin,
         motivo,
         observaciones,
       });
@@ -85,7 +76,7 @@ function ModalCerrarForzado({ turno, onClose, onCerrado }) {
           <div className="mb-4 flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>
-              El cajero no cerró este turno. Cuenta el efectivo y Yape físicos de esa caja antes de continuar —
+              El cajero no cerró este turno. Cuenta el efectivo y verifica Yape y Plin de ese turno.
               este cierre queda registrado con tu usuario y el motivo.
             </span>
           </div>
@@ -98,15 +89,23 @@ function ModalCerrarForzado({ turno, onClose, onCerrado }) {
                   required
                   autoFocus
                   className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                  placeholder="0.00"
+                  placeholder="0.0"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-sm font-medium text-gray-700">Yape contado (S/)</label>
+                <label className="mb-1 block text-sm font-medium text-gray-700">Yape verificado (S/)</label>
                 <input
                   {...propsMonto(contadoYape, setContadoYape)}
                   className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                  placeholder="0.00"
+                  placeholder="0.0"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">Plin verificado (S/)</label>
+                <input
+                  {...propsMonto(contadoPlin, setContadoPlin)}
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  placeholder="0.0"
                 />
               </div>
             </div>
@@ -209,6 +208,8 @@ function FilaTurno({ turno, puedeAprobar, onActualizado, onAbrirCierreForzado })
         <td className="px-4 py-3 text-sm text-right"><BadgeDiff valor={turno.diferencia_efectivo} /></td>
         <td className="px-4 py-3 text-sm text-right">{fmt(turno.monto_esperado_yape)}</td>
         <td className="px-4 py-3 text-sm text-right"><BadgeDiff valor={turno.diferencia_yape} /></td>
+        <td className="px-4 py-3 text-sm text-right">{fmt(turno.monto_esperado_plin)}</td>
+        <td className="px-4 py-3 text-sm text-right"><BadgeDiff valor={turno.diferencia_plin} /></td>
         <td className="px-4 py-3 text-sm">
           {turno.estado === 'Abierto'
             ? <div className="flex flex-col items-start gap-1">
@@ -254,7 +255,7 @@ function FilaTurno({ turno, puedeAprobar, onActualizado, onAbrirCierreForzado })
 
       {expandido && detalle && (
         <tr>
-          <td colSpan={10} className="bg-gray-50 px-8 py-4">
+          <td colSpan={12} className="bg-gray-50 px-8 py-4">
             <p className="text-xs font-semibold text-gray-500 uppercase mb-2">Movimientos del turno</p>
             {!detalle.movimientos?.length
               ? <p className="text-sm text-gray-400">Sin movimientos.</p>
@@ -274,16 +275,16 @@ function FilaTurno({ turno, puedeAprobar, onActualizado, onAbrirCierreForzado })
                       <tr key={m.id}>
                         <td className="py-1.5">
                           <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${
-                            m.tipo === 'Egreso' || m.tipo === 'Anulacion' ? 'bg-red-100 text-red-700' :
+                            esSalidaCaja(m.tipo) ? 'bg-red-100 text-red-700' :
                             m.tipo === 'Venta'  ? 'bg-green-100 text-green-700' :
                             m.tipo === 'Ingreso'? 'bg-emerald-100 text-emerald-700' :
                                                   'bg-blue-100 text-blue-700'
-                          }`}>{m.tipo}</span>
+                          }`}>{nombreMovimientoCaja(m.tipo)}</span>
                         </td>
                         <td className="py-1.5 text-gray-700">{m.descripcion}</td>
                         <td className="py-1.5 text-gray-500">{m.metodo}</td>
-                        <td className={`py-1.5 text-right font-medium ${m.tipo === 'Egreso' || m.tipo === 'Anulacion' ? 'text-red-600' : 'text-gray-800'}`}>
-                          {m.tipo === 'Egreso' || m.tipo === 'Anulacion' ? '-' : '+'}{fmt(m.monto)}
+                        <td className={`py-1.5 text-right font-medium ${esSalidaCaja(m.tipo) ? 'text-red-600' : 'text-gray-800'}`}>
+                          {esSalidaCaja(m.tipo) ? '-' : '+'}{fmt(m.monto)}
                         </td>
                         <td className="py-1.5 text-right text-gray-400">
                           {new Date(m.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}
@@ -448,6 +449,8 @@ export default function HistorialCajaPage() {
                   <th className="px-4 py-3 text-right">Dif. efec.</th>
                   <th className="px-4 py-3 text-right">Yape esperado</th>
                   <th className="px-4 py-3 text-right">Dif. Yape</th>
+                  <th className="px-4 py-3 text-right">Plin esperado</th>
+                  <th className="px-4 py-3 text-right">Dif. Plin</th>
                   <th className="px-4 py-3">Estado</th>
                   <th className="px-4 py-3">Acción</th>
                   <th className="px-4 py-3"></th>
@@ -456,7 +459,7 @@ export default function HistorialCajaPage() {
               <tbody className="divide-y divide-gray-50">
                 {!turnos.length ? (
                   <tr>
-                    <td colSpan={10} className="px-4 py-10 text-center text-sm text-gray-400">
+                    <td colSpan={12} className="px-4 py-10 text-center text-sm text-gray-400">
                       No hay turnos para mostrar.
                     </td>
                   </tr>

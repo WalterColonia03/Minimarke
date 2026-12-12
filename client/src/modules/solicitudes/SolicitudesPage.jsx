@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { Loader2, CheckCircle, XCircle, PackageCheck, Plus, X, Check } from 'lucide-react';
 import api from '../../utils/axios';
-import { formatFecha, fechaLocalISO, fechaPeruISO } from '../../utils/format';
+import { formatFecha, fechaLocalISO, fechaPeruISO, propsMonto } from '../../utils/format';
 import { useAuth } from '../../context/AuthContext';
 import { useStockSync } from '../../context/StockSyncContext';
 import { rolSatisface } from '../../utils/roles';
@@ -438,12 +438,8 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada, onYaRecibi
               Costo unitario (S/) <span className="text-xs font-normal text-gray-400">(opcional)</span>
             </label>
             <input
-              type="text"
-              inputMode="decimal"
-              pattern="[0-9]+([.,][0-9]{1,2})?"
-              value={costoUnitario}
-              onChange={(e) => setCostoUnitario(e.target.value)}
-              placeholder="0,00"
+              {...propsMonto(costoUnitario, setCostoUnitario)}
+              placeholder="0,0"
               className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
             />
           </div>

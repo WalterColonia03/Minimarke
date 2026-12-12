@@ -166,7 +166,7 @@ Turno.hasMany(MovimientoCaja,   { foreignKey: 'turno_id', as: 'movimientos' });
 
 // MovimientoCaja → Venta
 MovimientoCaja.belongsTo(Venta, { foreignKey: 'venta_id', as: 'venta' });
-Venta.hasOne(MovimientoCaja,    { foreignKey: 'venta_id', as: 'movimiento_caja' });
+Venta.hasMany(MovimientoCaja,   { foreignKey: 'venta_id', as: 'movimientos_caja' });
 
 // MovimientoCaja → Usuario
 MovimientoCaja.belongsTo(Usuario, { foreignKey: 'usuario_id', as: 'usuario' });

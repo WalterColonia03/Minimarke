@@ -1,5 +1,5 @@
 import html2pdf from 'html2pdf.js';
-import QRCode from 'qrcode';
+import { TIPOS_DOCUMENTO, documentoValido, exigeIdentificacion } from './documentos';
 
 // ─── Utilidades de escape / formato ────────────────────────────────────────
 
@@ -90,7 +90,7 @@ export function calcularDesglose(venta, igvRate) {
 // ─── Validación previa a la generación del comprobante ─────────────────────
 
 export function validarComprobante(venta, empresa) {
-  if (!empresa?.nombre?.trim()) return 'Configura el nombre de la empresa en "Datos del Negocio" antes de generar comprobantes.';
+  if (!empresa?.nombre?.trim()) return 'Configura el nombre de la empresa en "Datos del Negocio" antes de generar el registro interno.';
   if (!/^\d{11}$/.test(empresa?.ruc || '')) return 'Configura un RUC de empresa válido (11 dígitos) antes de generar comprobantes.';
   if (!empresa?.direccion?.trim()) return 'Configura la dirección de la empresa antes de generar comprobantes.';
   if (!venta?.id) return 'La venta no tiene un identificador válido.';
@@ -102,59 +102,15 @@ export function validarComprobante(venta, empresa) {
   if (esFacturaVenta(venta)) {
     if (!/^\d{11}$/.test(venta.cliente_ruc || '')) return 'La factura requiere un RUC de cliente válido (11 dígitos).';
     if (!venta.cliente_razon_social?.trim()) return 'La factura requiere la razón social del cliente.';
-  } else if (venta.cliente_dni && !/^\d{8}$/.test(venta.cliente_dni)) {
-    return 'El DNI del cliente no es válido.';
+  } else if (venta.cliente_numero_documento || venta.cliente_dni) {
+    const tipo = venta.cliente_tipo_documento || 'DNI';
+    if (!documentoValido(tipo, venta.cliente_numero_documento || venta.cliente_dni)) {
+      return 'El documento del cliente no es válido.';
+    }
+  } else if (exigeIdentificacion(venta.monto_total ?? venta.total)) {
+    return 'Una boleta de más de S/ 700 debe identificar al cliente.';
   }
   return null;
-}
-
-// ─── QR + resumen (hash representativo del documento) ─────────────────────
-
-function tipoDocSunat(venta) {
-  return esFacturaVenta(venta) ? '01' : '03';
-}
-
-function tipoDocCliente(venta) {
-  if (venta.cliente_ruc) return '6';
-  if (venta.cliente_dni) return '1';
-  return '0';
-}
-
-function nroDocCliente(venta) {
-  return venta.cliente_ruc || venta.cliente_dni || '-';
-}
-
-function construirContenidoQR({ venta, empresa, numero, desglose, fecha }) {
-  const [serie, correlativo] = numero.split('-');
-  return [
-    empresa.ruc,
-    tipoDocSunat(venta),
-    serie,
-    correlativo,
-    desglose.igv.toFixed(2),
-    desglose.total.toFixed(2),
-    fecha.toISOString().slice(0, 10),
-    tipoDocCliente(venta),
-    nroDocCliente(venta),
-  ].join('|');
-}
-
-// Hash determinístico (no criptográfico) usado solo como "resumen" visual del
-// documento — evita depender de crypto.subtle, que requiere contexto seguro
-// (HTTPS) y no está disponible en despliegues por LAN sobre HTTP simple.
-function generarResumen(contenido) {
-  let h1 = 0xdeadbeef ^ contenido.length;
-  let h2 = 0x41c6ce57 ^ contenido.length;
-  for (let i = 0; i < contenido.length; i++) {
-    const ch = contenido.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  const combinado = 4294967296 * (2097151 & h2) + (h1 >>> 0);
-  const hex = combinado.toString(16).toUpperCase().padStart(14, '0');
-  return hex.match(/.{1,4}/g).join('-');
 }
 
 // ─── Generación del PDF ─────────────────────────────────────────────────────
@@ -167,21 +123,12 @@ export async function generarComprobantePDF(venta, empresa, igvRate) {
   const numero = construirNumeroComprobante(venta, empresa);
   const desglose = calcularDesglose(venta, igvRate);
   const fecha = new Date(venta.createdAt || Date.now());
-  const contenidoQR = construirContenidoQR({ venta, empresa, numero, desglose, fecha });
-  const resumen = generarResumen(contenidoQR);
-
-  const qrDataUrl = await QRCode.toDataURL(contenidoQR, {
-    errorCorrectionLevel: 'M',
-    margin: 1,
-    width: 200,
-    color: { dark: '#111827', light: '#ffffff' },
-  });
-
-  const tipoDocLabel = esFactura ? 'RUC' : (venta.cliente_dni ? 'DNI' : 'Documento');
-  const nroDoc = esFactura ? venta.cliente_ruc : (venta.cliente_dni || '—');
+  const numeroDocCliente = venta.cliente_numero_documento || venta.cliente_dni;
+  const tipoDocLabel = esFactura ? 'RUC' : (numeroDocCliente ? (TIPOS_DOCUMENTO[venta.cliente_tipo_documento || 'DNI']?.etiqueta || 'Documento') : 'Documento');
+  const nroDoc = esFactura ? venta.cliente_ruc : (numeroDocCliente || '—');
   const nombreCliente = esFactura
     ? venta.cliente_razon_social
-    : (venta.cliente?.nombre || venta.cliente_razon_social || 'Cliente varios');
+    : (venta.cliente_nombre || venta.cliente?.nombre || venta.cliente_razon_social || 'Cliente varios');
   const direccionCliente = esFactura ? venta.cliente_direccion : '';
 
   const filasHTML = desglose.filas.map((f, i) => `
@@ -211,9 +158,10 @@ export async function generarComprobantePDF(venta, empresa, igvRate) {
           <td style="width:42%;vertical-align:top;">
             <div style="float:right;width:220px;border:1.5px solid #6366f1;border-radius:10px;padding:10px 14px;text-align:center;background:#eef2ff;">
               <div style="font-size:10px;font-weight:700;color:#4338ca;letter-spacing:.5px;">
-                ${esFactura ? 'FACTURA ELECTRÓNICA' : 'BOLETA DE VENTA ELECTRÓNICA'}
+                REGISTRO INTERNO DE VENTA
               </div>
-              <div style="margin-top:6px;font-size:15px;font-weight:700;color:#4338ca;">${numero}</div>
+              <div style="margin-top:6px;font-size:11px;color:#4338ca;">Tipo: ${esFactura ? 'Factura' : 'Boleta'}</div>
+              <div style="margin-top:3px;font-size:15px;font-weight:700;color:#4338ca;">N° interno ${numero}</div>
             </div>
           </td>
         </tr>
@@ -293,13 +241,9 @@ export async function generarComprobantePDF(venta, empresa, igvRate) {
       <div style="margin-top:16px;border-top:1px solid #e5e7eb;padding-top:10px;">
         <table style="width:100%;border-collapse:collapse;">
           <tr>
-            <td style="width:70px;vertical-align:top;">
-              <img src="${qrDataUrl}" style="width:64px;height:64px;" />
-            </td>
-            <td style="vertical-align:top;padding-left:10px;font-size:8px;color:#6b7280;line-height:1.6;">
-              Representación impresa del comprobante de pago electrónico. Consérvela para efectos tributarios.<br>
-              Resumen: <span style="font-family:'Courier New',monospace;color:#374151;">${resumen}</span><br>
-              Emisor: ${esc(empresa.nombre)} — RUC ${esc(empresa.ruc)}
+            <td style="vertical-align:top;font-size:8px;color:#6b7280;line-height:1.6;">
+              Este documento es un registro interno de la venta. No es un comprobante de pago electrónico (CPE) y el sistema no lo envía ni valida ante SUNAT. Gestiona la emisión del CPE con tu proveedor de facturación electrónica.<br>
+              Emisor registrado: ${esc(empresa.nombre)} — RUC ${esc(empresa.ruc)}
             </td>
           </tr>
         </table>
@@ -309,7 +253,7 @@ export async function generarComprobantePDF(venta, empresa, igvRate) {
 
   const opt = {
     margin: 8,
-    filename: `${esFactura ? 'factura' : 'boleta'}_${numero}.pdf`,
+    filename: `registro_venta_${numero}.pdf`,
     image: { type: 'jpeg', quality: 0.98 },
     html2canvas: { scale: 2 },
     jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },

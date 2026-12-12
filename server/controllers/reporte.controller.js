@@ -127,18 +127,48 @@ const ventasPorDia = async (req, res) => {
 
 const ventasPorMetodoPago = async (req, res) => {
   try {
-    const whereVenta = { ...armarWhereFecha(req), estado: 'Completada' };
+    const { fecha_inicio, fecha_hasta } = req.query;
+    const errorRango = validarRangoFecha(fecha_inicio, fecha_hasta);
+    if (errorRango) return res.status(400).json({ mensaje: errorRango });
+    let condicionFecha = '';
+    const reemplazos = {};
+    if (fecha_inicio && fecha_hasta) {
+      condicionFecha = 'AND v."createdAt" >= :desde AND v."createdAt" < :hasta';
+      reemplazos.desde = inicioDiaPeru(fecha_inicio);
+      reemplazos.hasta = finDiaPeruExclusivo(fecha_hasta);
+    } else if (fecha_inicio) {
+      condicionFecha = 'AND v."createdAt" >= :desde';
+      reemplazos.desde = inicioDiaPeru(fecha_inicio);
+    } else if (fecha_hasta) {
+      condicionFecha = 'AND v."createdAt" < :hasta';
+      reemplazos.hasta = finDiaPeruExclusivo(fecha_hasta);
+    }
 
-    const data = await Venta.findAll({
-      where: whereVenta,
-      attributes: [
-        'metodo_pago',
-        [sequelize.fn('COUNT', sequelize.col('id')), 'total_ventas'],
-        [sequelize.fn('SUM', sequelize.col('monto_total')), 'monto_total'],
-      ],
-      group: ['metodo_pago'],
-      raw: true,
-    });
+    // El método principal de una venta no describe cobros mixtos. Agrupar por
+    // los importes efectivamente aplicados evita atribuir todo el total a Yape
+    // cuando una parte se pagó en efectivo, y conserva fallback histórico.
+    const data = await sequelize.query(`
+      WITH ventas_filtradas AS (
+        SELECT v.* FROM ventas v WHERE v.estado = 'Completada' ${condicionFecha}
+      ), pagos AS (
+        SELECT 'Efectivo' AS metodo_pago,
+          COUNT(*) FILTER (WHERE COALESCE(monto_efectivo, CASE WHEN metodo_pago = 'Efectivo' THEN monto_total ELSE 0 END) > 0) AS total_ventas,
+          COALESCE(SUM(COALESCE(monto_efectivo, CASE WHEN metodo_pago = 'Efectivo' THEN monto_total ELSE 0 END)), 0) AS monto_total
+        FROM ventas_filtradas
+        UNION ALL
+        SELECT 'Yape',
+          COUNT(*) FILTER (WHERE COALESCE(monto_yape, CASE WHEN metodo_pago = 'Yape' THEN monto_total ELSE 0 END) > 0),
+          COALESCE(SUM(COALESCE(monto_yape, CASE WHEN metodo_pago = 'Yape' THEN monto_total ELSE 0 END)), 0)
+        FROM ventas_filtradas
+        UNION ALL
+        SELECT 'Plin',
+          COUNT(*) FILTER (WHERE COALESCE(monto_plin, CASE WHEN metodo_pago = 'Plin' THEN monto_total ELSE 0 END) > 0),
+          COALESCE(SUM(COALESCE(monto_plin, CASE WHEN metodo_pago = 'Plin' THEN monto_total ELSE 0 END)), 0)
+        FROM ventas_filtradas
+      )
+      SELECT metodo_pago, total_ventas, monto_total FROM pagos WHERE total_ventas > 0
+      ORDER BY metodo_pago
+    `, { replacements: reemplazos, type: QueryTypes.SELECT });
 
     return res.status(200).json(data.map(presentarMetodoPago));
   } catch (err) {

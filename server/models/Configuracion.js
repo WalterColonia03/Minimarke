@@ -32,6 +32,15 @@ const Configuracion = sequelize.define('Configuracion', {
     allowNull: false,
     defaultValue: 18,
   },
+  qr_pago: {
+    type: DataTypes.TEXT,
+    allowNull: true,
+  },
+  monto_minimo_apertura: {
+    type: DataTypes.DECIMAL(10, 2),
+    allowNull: false,
+    defaultValue: 500,
+  },
   serie_boleta: {
     type: DataTypes.STRING(4),
     allowNull: false,

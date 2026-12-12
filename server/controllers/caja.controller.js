@@ -1,18 +1,28 @@
+const crypto = require('node:crypto');
+const { leerMonto, REGLA_MONTO, esUuid } = require('../utils/numeros');
 const { Op } = require('sequelize');
-const { sequelize, Turno, MovimientoCaja, Usuario } = require('../models');
+const { sequelize, Turno, MovimientoCaja, Usuario, Configuracion, Venta } = require('../models');
 const { presentarTurno, presentarMovimiento } = require('../presenters/caja.presenter');
 const { inicioDiaPeru, finDiaPeruExclusivo } = require('../utils/fechas');
-const { calcularEsperados } = require('../services/caja.service');
+const { calcularEsperados, METODOS_DIGITALES } = require('../services/caja.service');
 
-// Mínimo exigido para abrir un turno de caja: debe alcanzar para dar vueltos
-// desde la primera venta del día. Mismo valor duplicado (a propósito, no hay
-// mecanismo de config compartida cliente/servidor en este proyecto) en
-// client/src/modules/caja/CajaPage.jsx — si se cambia acá, cambiar también ahí.
-const MONTO_MINIMO_APERTURA_CAJA = 500;
+// Mínimo para abrir un turno: debe alcanzar para dar vueltos desde la primera
+// venta. Es configurable (Configuración > monto mínimo de apertura); este valor
+// solo se usa si la configuración aún no existe.
+const MONTO_MINIMO_APERTURA_DEFECTO = 500;
+
+const obtenerMontoMinimoApertura = async () => {
+  const config = await Configuracion.findByPk(1);
+  const valor = Number(config?.monto_minimo_apertura);
+  return Number.isFinite(valor) && valor >= 0 ? valor : MONTO_MINIMO_APERTURA_DEFECTO;
+};
 
 // Techo para movimientos manuales de caja chica (refuerzos/correcciones de un
 // turno) — duplicado a propósito en client/src/modules/caja/CajaPage.jsx.
 const MONTO_MAXIMO_MOVIMIENTO = 5000;
+const REFERENCIA_PAGO = /^[A-Z0-9]{6,30}$/;
+const normalizarReferencia = (valor) => typeof valor === 'string' ? valor.trim().toUpperCase().replace(/[\s-]/g, '') : '';
+const MSG_REINTENTO_DISTINTO = 'Este identificador ya corresponde a otra devolución. Verifica los movimientos antes de iniciar un reintento nuevo.';
 
 const INCLUDE_TURNO = [
   { association: 'cajero',    attributes: ['id', 'nombre'] },
@@ -29,11 +39,13 @@ const INCLUDE_TURNO = [
 const abrir = async (req, res) => {
   try {
     const { monto_apertura } = req.body;
-    const montoAperturaNum = parseFloat(monto_apertura);
+    const montoAperturaNum = leerMonto(monto_apertura);
 
-    if (!monto_apertura || isNaN(montoAperturaNum) || montoAperturaNum < MONTO_MINIMO_APERTURA_CAJA) {
+    if (Number.isNaN(montoAperturaNum)) return res.status(400).json({ mensaje: REGLA_MONTO });
+    const minimoApertura = await obtenerMontoMinimoApertura();
+    if (montoAperturaNum < minimoApertura) {
       return res.status(400).json({
-        mensaje: `El monto mínimo de apertura es S/ ${MONTO_MINIMO_APERTURA_CAJA.toFixed(2)}, para poder dar vueltos durante el turno.`,
+        mensaje: `El monto mínimo de apertura es S/ ${minimoApertura.toFixed(2)}, para poder dar vueltos durante el turno.`,
       });
     }
 
@@ -84,14 +96,16 @@ const abrir = async (req, res) => {
 // contado, diferencia) sobre una instancia de Turno ya cargada con sus
 // movimientos — no guarda ni valida nada más allá de eso, lo comparten
 // `cerrar` (el propio cajero) y `cerrarForzado` (Administrador/Gerente).
-const aplicarCierre = (turno, { monto_contado_efectivo, monto_contado_yape, observaciones }) => {
-  const efectivoNum = parseFloat(monto_contado_efectivo);
-  const yapeNum = parseFloat(monto_contado_yape);
-  if (!Number.isFinite(efectivoNum) || efectivoNum < 0 || !Number.isFinite(yapeNum) || yapeNum < 0) {
-    return 'Los montos contados deben ser números válidos mayores o iguales a 0';
+const aplicarCierre = (turno, { monto_contado_efectivo, monto_contado_yape, monto_contado_plin, observaciones }) => {
+  const efectivoNum = leerMonto(monto_contado_efectivo);
+  const yapeNum = leerMonto(monto_contado_yape);
+  const plinNum = leerMonto(monto_contado_plin ?? 0);
+  if (!Number.isFinite(plinNum) || !Number.isFinite(efectivoNum) || efectivoNum < 0 || !Number.isFinite(yapeNum) || yapeNum < 0) {
+    return REGLA_MONTO;
   }
 
-  const { monto_esperado_efectivo, monto_esperado_yape } = calcularEsperados(turno.movimientos);
+  const { monto_esperado_efectivo, monto_esperado_yape, monto_esperado_plin } = calcularEsperados(turno.movimientos);
+  if (monto_contado_plin == null && monto_esperado_plin !== 0) return 'Ingresa el monto de Plin verificado en el turno.';
 
   turno.estado                  = 'Cerrado';
   turno.fecha_cierre            = new Date();
@@ -101,7 +115,15 @@ const aplicarCierre = (turno, { monto_contado_efectivo, monto_contado_yape, obse
   turno.monto_contado_yape      = yapeNum;
   turno.diferencia_efectivo     = parseFloat((efectivoNum - monto_esperado_efectivo).toFixed(2));
   turno.diferencia_yape         = parseFloat((yapeNum     - monto_esperado_yape).toFixed(2));
+  turno.monto_esperado_plin = monto_esperado_plin;
+  turno.monto_contado_plin = plinNum;
+  turno.diferencia_plin = Number((plinNum - monto_esperado_plin).toFixed(2));
   turno.observaciones           = observaciones || null;
+
+  const hayDiferencia = [turno.diferencia_efectivo, turno.diferencia_yape, turno.diferencia_plin].some((d) => d !== 0);
+  if (hayDiferencia && (typeof observaciones !== 'string' || observaciones.trim().length < 5)) {
+    return 'El conteo no coincide con lo esperado. Explica la diferencia en observaciones para poder cerrar.';
+  }
 
   return null;
 };
@@ -109,29 +131,28 @@ const aplicarCierre = (turno, { monto_contado_efectivo, monto_contado_yape, obse
 // ─── Cerrar turno ──────────────────────────────────────────────────────────────
 const cerrar = async (req, res) => {
   try {
-    const { monto_contado_efectivo, monto_contado_yape, observaciones } = req.body;
+    const { monto_contado_efectivo, monto_contado_yape, monto_contado_plin, observaciones } = req.body;
 
     if (monto_contado_efectivo === undefined || monto_contado_yape === undefined) {
       return res.status(400).json({ mensaje: 'Debes ingresar el monto contado de efectivo y Yape' });
     }
 
-    const turno = await Turno.findOne({
-      where: { usuario_id: req.usuario.id, estado: 'Abierto' },
-      include: [{ association: 'movimientos' }],
+    const turnoCompleto = await sequelize.transaction(async (t) => {
+      const turno = await Turno.findOne({
+        where: { usuario_id: req.usuario.id, estado: 'Abierto' },
+        transaction: t, lock: t.LOCK.UPDATE,
+      });
+      if (!turno) throw { status: 404, mensaje: 'No tienes un turno abierto' };
+
+      turno.movimientos = await MovimientoCaja.findAll({ where: { turno_id: turno.id }, transaction: t });
+      const errorMontos = aplicarCierre(turno, { monto_contado_efectivo, monto_contado_yape, monto_contado_plin, observaciones });
+      if (errorMontos) throw { status: 400, mensaje: errorMontos };
+      await turno.save({ transaction: t });
+      return Turno.findByPk(turno.id, { include: INCLUDE_TURNO, transaction: t });
     });
-    if (!turno) {
-      return res.status(404).json({ mensaje: 'No tienes un turno abierto' });
-    }
-
-    const errorMontos = aplicarCierre(turno, { monto_contado_efectivo, monto_contado_yape, observaciones });
-    if (errorMontos) {
-      return res.status(400).json({ mensaje: errorMontos });
-    }
-    await turno.save();
-
-    const turnoCompleto = await Turno.findByPk(turno.id, { include: INCLUDE_TURNO });
     return res.status(200).json(presentarTurno(turnoCompleto));
   } catch (err) {
+    if (err.status && err.mensaje) return res.status(err.status).json({ mensaje: err.mensaje });
     console.error('Error al cerrar turno:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
   }
@@ -145,7 +166,7 @@ const cerrar = async (req, res) => {
 // obligatorio que deja rastro de quién y por qué lo forzó.
 const cerrarForzado = async (req, res) => {
   try {
-    const { monto_contado_efectivo, monto_contado_yape, motivo, observaciones } = req.body;
+    const { monto_contado_efectivo, monto_contado_yape, monto_contado_plin, motivo, observaciones } = req.body;
 
     if (!motivo || !motivo.trim()) {
       return res.status(400).json({ mensaje: 'El motivo del cierre forzado es obligatorio' });
@@ -161,7 +182,6 @@ const cerrarForzado = async (req, res) => {
     // sale con el mismo error que un intento normal fuera de tiempo.
     const turnoCompleto = await sequelize.transaction(async (t) => {
       const turno = await Turno.findByPk(req.params.id, {
-        include: [{ association: 'movimientos' }],
         transaction: t,
         lock: t.LOCK.UPDATE,
       });
@@ -172,7 +192,8 @@ const cerrarForzado = async (req, res) => {
         throw { status: 400, mensaje: 'Solo se pueden forzar cierres de turnos abiertos' };
       }
 
-      const errorMontos = aplicarCierre(turno, { monto_contado_efectivo, monto_contado_yape, observaciones });
+      turno.movimientos = await MovimientoCaja.findAll({ where: { turno_id: turno.id }, transaction: t });
+      const errorMontos = aplicarCierre(turno, { monto_contado_efectivo, monto_contado_yape, monto_contado_plin, observaciones });
       if (errorMontos) {
         throw { status: 400, mensaje: errorMontos };
       }
@@ -215,46 +236,95 @@ const obtenerActivo = async (req, res) => {
 // ─── Registrar movimiento manual (Ingreso / Egreso) ───────────────────────────
 const registrarMovimiento = async (req, res) => {
   try {
-    const { tipo, descripcion, monto } = req.body;
+    const { tipo, descripcion, monto, metodo, verificado, operacion_id, referencia_pago } = req.body;
 
-    if (!['Ingreso', 'Egreso'].includes(tipo)) {
-      return res.status(400).json({ mensaje: 'Tipo de movimiento inválido. Use Ingreso o Egreso' });
+    const esDevolucion = tipo === 'DevolucionTransferencia';
+    if (!['Ingreso', 'Egreso', 'DevolucionTransferencia'].includes(tipo)) {
+      return res.status(400).json({ mensaje: 'Tipo de movimiento inválido' });
     }
-    if (!monto || isNaN(monto) || parseFloat(monto) <= 0) {
+    if (esDevolucion && (!METODOS_DIGITALES.includes(metodo) || verificado !== true || !esUuid(operacion_id))) {
+      return res.status(400).json({ mensaje: 'Indica Yape o Plin y confirma el depósito recibido.' });
+    }
+    const referencia = esDevolucion ? normalizarReferencia(referencia_pago) : '';
+    if (esDevolucion && !REFERENCIA_PAGO.test(referencia)) {
+      return res.status(400).json({ mensaje: 'Ingresa el número de operación del depósito (6 a 30 letras o dígitos).' });
+    }
+    const montoNum = leerMonto(monto);
+    if (Number.isNaN(montoNum)) return res.status(400).json({ mensaje: REGLA_MONTO });
+    if (montoNum <= 0) {
       return res.status(400).json({ mensaje: 'El monto debe ser mayor a 0' });
     }
-    if (parseFloat(monto) > MONTO_MAXIMO_MOVIMIENTO) {
+    if (!esDevolucion && montoNum > MONTO_MAXIMO_MOVIMIENTO) {
       return res.status(400).json({ mensaje: `El monto de un movimiento no puede superar S/ ${MONTO_MAXIMO_MOVIMIENTO.toFixed(2)}` });
     }
-    if (!descripcion || !descripcion.trim()) {
+    if (typeof descripcion !== 'string' || !descripcion.trim() || descripcion.trim().length > 255) {
       return res.status(400).json({ mensaje: 'La descripción es obligatoria' });
     }
 
-    const turno = await Turno.findOne({
-      where: { usuario_id: req.usuario.id, estado: 'Abierto' },
-    });
-    if (!turno) {
-      return res.status(404).json({ mensaje: 'No tienes un turno abierto' });
-    }
+    const solicitudHash = esDevolucion ? crypto.createHash('sha256').update(JSON.stringify({
+      metodo, monto: montoNum, descripcion: descripcion.trim(), referencia,
+    })).digest('hex') : null;
+    const validarReintento = (movimiento) => {
+      if (movimiento && movimiento.solicitud_hash !== solicitudHash) {
+        throw { status: 409, mensaje: MSG_REINTENTO_DISTINTO };
+      }
+      return movimiento;
+    };
 
-    const movimiento = await MovimientoCaja.create({
-      turno_id:    turno.id,
-      tipo,
-      descripcion: descripcion.trim(),
-      // Un movimiento manual siempre es efectivo físico (reforzar/retirar de
-      // la caja chica) — Yape solo se registra automáticamente desde las
-      // ventas (venta.controller.js), nunca por esta vía manual.
-      metodo:      'Efectivo',
-      monto:       parseFloat(monto),
-      usuario_id:  req.usuario.id,
+    const buscarDevolucion = (transaction) => esDevolucion
+      ? MovimientoCaja.findOne({ where: { usuario_id: req.usuario.id, operacion_id }, transaction })
+      : null;
+    const procesada = validarReintento(await buscarDevolucion());
+    if (procesada) return res.status(201).json(presentarMovimiento(procesada));
+
+    const movimiento = await sequelize.transaction(async (t) => {
+      const turno = await Turno.findOne({
+        where: { usuario_id: req.usuario.id, estado: 'Abierto' },
+        transaction: t, lock: t.LOCK.UPDATE,
+      });
+      if (!turno) throw { status: 404, mensaje: 'No tienes un turno abierto' };
+
+      const repetida = await buscarDevolucion(t);
+      if (repetida) return validarReintento(repetida);
+
+      if (esDevolucion) {
+        const usada = await MovimientoCaja.findOne({
+          where: { tipo: { [Op.in]: ['Venta', 'Ingreso'] }, metodo: { [Op.in]: METODOS_DIGITALES }, referencia_pago: referencia },
+          transaction: t,
+        });
+        const usadaHistorica = usada || await Venta.findOne({ where: { referencia_pago: referencia }, transaction: t });
+        if (usadaHistorica) throw { status: 409, mensaje: 'Ese número de operación ya fue registrado.' };
+      }
+
+      if (tipo !== 'Ingreso') {
+        const previos = await MovimientoCaja.findAll({ where: { turno_id: turno.id }, transaction: t });
+        if (calcularEsperados(previos).monto_esperado_efectivo < montoNum) {
+          throw { status: 400, mensaje: 'Efectivo insuficiente en caja para registrar la salida.' };
+        }
+      }
+
+      const datos = {
+        turno_id: turno.id, usuario_id: req.usuario.id,
+        descripcion: descripcion.trim(), monto: montoNum,
+      };
+      if (esDevolucion) {
+        await MovimientoCaja.create({
+          ...datos, tipo: 'Ingreso', metodo, referencia_pago: referencia,
+        }, { transaction: t });
+      }
+      return MovimientoCaja.create({
+        ...datos, tipo, metodo: 'Efectivo', referencia_pago: referencia || null,
+        operacion_id: esDevolucion ? operacion_id : null,
+        solicitud_hash: esDevolucion ? solicitudHash : null,
+      }, { transaction: t });
     });
 
-    const movConUsuario = await MovimientoCaja.findByPk(movimiento.id, {
-      include: [{ association: 'usuario', attributes: ['id', 'nombre'] }],
-    });
-
-    return res.status(201).json(presentarMovimiento(movConUsuario));
+    return res.status(201).json(presentarMovimiento(movimiento));
   } catch (err) {
+    if (err.status && err.mensaje) return res.status(err.status).json({ mensaje: err.mensaje });
+    if (err.name === 'SequelizeUniqueConstraintError') {
+      return res.status(409).json({ mensaje: 'Ese identificador o número de operación ya fue registrado.' });
+    }
     console.error('Error al registrar movimiento:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
   }
@@ -321,6 +391,9 @@ const aprobar = async (req, res) => {
     if (turno.aprobado_por) {
       return res.status(400).json({ mensaje: 'Este turno ya fue aprobado' });
     }
+    if (turno.usuario_id === req.usuario.id || turno.cerrado_por === req.usuario.id) {
+      return res.status(403).json({ mensaje: 'No puedes aprobar un turno que tú manejaste o cerraste' });
+    }
 
     turno.aprobado_por = req.usuario.id;
     await turno.save();
@@ -333,4 +406,4 @@ const aprobar = async (req, res) => {
   }
 };
 
-module.exports = { abrir, cerrar, cerrarForzado, obtenerActivo, registrarMovimiento, historial, obtenerTurno, aprobar };
+module.exports = { obtenerMontoMinimoApertura, abrir, cerrar, cerrarForzado, obtenerActivo, registrarMovimiento, historial, obtenerTurno, aprobar };

@@ -8,6 +8,7 @@
     "build": "cd client && npm run build",
     "db:limpiar": "npm run db:limpiar --prefix server",
     "db:sembrar": "npm run db:sembrar --prefix server",
+    "db:migrate:integracion": "node server/scripts/migrar_integracion_segura.js",
     "db:reset": "npm run db:limpiar --prefix server && npm run db:sembrar --prefix server"
   },
   "dependencies": {

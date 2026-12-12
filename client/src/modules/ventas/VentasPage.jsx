@@ -3,48 +3,22 @@ import { Link } from 'react-router-dom';
 import {
   Search, User, X, Trash2, Minus, Plus, Banknote,
   CheckCircle, Loader2, ShoppingCart, ChevronLeft, ChevronRight,
-  ScanLine, ChevronDown, ChevronUp, FileText, QrCode, AlertTriangle,
+  ScanLine, ChevronDown, ChevronUp, FileText, AlertTriangle,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useStockSync } from '../../context/StockSyncContext';
 import { useConfiguracion } from '../../hooks/useConfiguracion';
 import api from '../../utils/axios';
 import { generarComprobantePDF, construirNumeroComprobante } from '../../utils/comprobante';
-import { calcularMontosCaja } from '../../utils/caja';
+import { calcularMontosCaja, crearIdOperacionCaja } from '../../utils/caja';
+import { propsMonto, leerMonto, REGLA_MONTO } from '../../utils/format';
+import {
+  UMBRAL_IDENTIFICACION, TIPOS_DOCUMENTO, normalizarDocumento, documentoValido, nombreValido, referenciaValida, exigeIdentificacion,
+} from '../../utils/documentos';
 
 const ITEMS_PER_PAGE = 25;
-const MONTO_RECIBIDO_MAX = 999999.99;
-
-// Deja solo dígitos y un único punto decimal (bloquea "e", "+", "-", letras, etc.)
-// y limita a 6 dígitos enteros + 2 decimales, para blindar el input desde el origen.
-function sanitizarMontoRecibido(valor) {
-  let limpio = String(valor).replace(/[^0-9.]/g, '');
-
-  const primerPunto = limpio.indexOf('.');
-  if (primerPunto !== -1) {
-    limpio = limpio.slice(0, primerPunto + 1) + limpio.slice(primerPunto + 1).replace(/\./g, '');
-  }
-
-  let [entero, decimal] = limpio.split('.');
-  entero = (entero || '').slice(0, 6);
-  if (decimal !== undefined) {
-    decimal = decimal.slice(0, 2);
-    limpio = `${entero}.${decimal}`;
-  } else {
-    limpio = entero;
-  }
-
-  return limpio;
-}
-
-// Convierte el string del input a un número acotado a [0, MONTO_RECIBIDO_MAX],
-// para que ningún cálculo (vuelto, envío al backend) pueda arrastrar un valor
-// absurdo o en notación científica.
-function parsearMontoRecibido(valor) {
-  const num = parseFloat(valor);
-  if (!Number.isFinite(num) || num < 0) return 0;
-  return Math.min(num, MONTO_RECIBIDO_MAX);
-}
+const MONTO_RECIBIDO_MAX = 999999.9;
+const TOTAL_VENTA_MAX = 99999999.9;
 
 function ModalComprobante({ venta, empresa, pdfError, onCerrar, onDescargarPDF }) {
   const esFactura = venta?.tipo_comprobante === 'Factura';
@@ -62,7 +36,7 @@ function ModalComprobante({ venta, empresa, pdfError, onCerrar, onDescargarPDF }
         <div className="mb-4 text-center">
           <CheckCircle className="mx-auto h-12 w-12 text-green-500" />
           <h2 className="mt-3 text-lg font-bold text-gray-800">¡Venta realizada!</h2>
-          <p className="mt-1 text-sm text-gray-400">{esFactura ? 'Factura' : 'Boleta'} {numero}</p>
+          <p className="mt-1 text-sm text-gray-400">Registro interno · {esFactura ? 'Factura' : 'Boleta'} {numero}</p>
         </div>
 
         <div className="space-y-2">
@@ -93,16 +67,16 @@ function ModalComprobante({ venta, empresa, pdfError, onCerrar, onDescargarPDF }
               ? 'bg-amber-100 text-amber-700'
               : 'bg-indigo-100 text-indigo-700'
           }`}>
-            {esFactura ? 'Factura' : venta.cliente_dni ? 'Boleta con DNI' : 'Boleta Simple'}
+            {esFactura ? 'Factura' : venta.cliente_numero_documento ? 'Boleta con documento' : 'Boleta Simple'}
           </span>
-          {venta.cliente_dni && (
-            <span className="rounded-full bg-gray-100 px-3 py-1 text-xs font-semibold text-gray-600">DNI: {venta.cliente_dni}</span>
+          {venta.cliente_numero_documento && !esFactura && (
+            <span className="rounded-full bg-gray-100 px-3 py-1 text-xs font-semibold text-gray-600">{venta.cliente_tipo_documento}: {venta.cliente_numero_documento}</span>
           )}
           {venta.cliente_ruc && (
             <span className="rounded-full bg-gray-100 px-3 py-1 text-xs font-semibold text-gray-600">RUC: {venta.cliente_ruc}</span>
           )}
           <span className={`rounded-full px-3 py-1 text-xs font-semibold ${
-            venta.metodo_pago === 'Yape'
+            venta.metodo_pago !== 'Efectivo'
               ? 'bg-purple-100 text-purple-700'
               : 'bg-green-100 text-green-700'
           }`}>
@@ -123,12 +97,17 @@ function ModalComprobante({ venta, empresa, pdfError, onCerrar, onDescargarPDF }
           </p>
         )}
 
-        {venta?.yape_verificado && (
-          <p className="text-center text-xs text-emerald-600">
-            <CheckCircle className="mr-1 inline h-3 w-3" />
-            Yape verificado — S/. {Number(venta?.monto_total || 0).toFixed(2)}
-            {venta?.referencia_pago && ` — N° de autorización: ${venta.referencia_pago}`}
-          </p>
+        {venta?.pago_digital_verificado && (
+          <div className="space-y-1 text-center text-sm text-emerald-700">
+            <p>{venta.metodo_pago} verificado · S/ {Number(venta.monto_plin || venta.monto_yape).toFixed(1)}</p>
+            {venta.depositos_yape?.length === 2 && (
+              <p>Depósitos recibidos · S/ {venta.depositos_yape[0].toFixed(1)} + S/ {venta.depositos_yape[1].toFixed(1)}</p>
+            )}
+            {Number(venta.monto_efectivo) > 0 && <p>Efectivo · S/ {Number(venta.monto_efectivo).toFixed(1)}</p>}
+            {Number(venta.devolucion_transferencia) > 0 && (
+              <p>Excedente registrado para devolver en efectivo · S/ {Number(venta.devolucion_transferencia).toFixed(1)}</p>
+            )}
+          </div>
         )}
 
         {pdfError && (
@@ -142,7 +121,7 @@ function ModalComprobante({ venta, empresa, pdfError, onCerrar, onDescargarPDF }
           className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-600"
         >
           <FileText className="h-4 w-4" />
-          {esFactura ? 'Descargar Factura PDF' : 'Descargar Boleta PDF'}
+          Descargar registro interno PDF
         </button>
 
         <button
@@ -168,14 +147,22 @@ export default function VentasPage() {
   const [paginaActual, setPaginaActual] = useState(1);
   const [metodoPago, setMetodoPago] = useState('Efectivo');
   const [montoRecibido, setMontoRecibido] = useState('');
-  const [yapeVerificado, setYapeVerificado] = useState(false);
+  const [metodoDigital, setMetodoDigital] = useState('');
+  const [montoDigital, setMontoDigital] = useState('');
+  const [dosDispositivos, setDosDispositivos] = useState(false);
+  const [segundoMonto, setSegundoMonto] = useState('');
+  const [segundoConfirmado, setSegundoConfirmado] = useState(null);
+  const [efectivoMixto, setEfectivoMixto] = useState('');
+  const [depositoConfirmado, setDepositoConfirmado] = useState(null);
+  const [confirmarExcedente, setConfirmarExcedente] = useState(false);
+  const operacionVenta = useRef(null);
 
-  // Cobro Yape/Plin vía IziPay (POS físico, manual)
-  const [pasoYape, setPasoYape] = useState('inicio'); // inicio|mostrando
-  const [nroAutorizacion, setNroAutorizacion] = useState('');
-
-  // Tipo de comprobante
   const [tipoComprobante, setTipoComprobante] = useState('BoletaSimple');
+  const [tipoDocumento, setTipoDocumento] = useState('DNI');
+  const [numeroDocumento, setNumeroDocumento] = useState('');
+  const [nombreDocumento, setNombreDocumento] = useState('');
+  const [referenciaPrimer, setReferenciaPrimer] = useState('');
+  const [referenciaSegundo, setReferenciaSegundo] = useState('');
   const [clienteDni, setClienteDni] = useState('');
   const [clienteRuc, setClienteRuc] = useState('');
   const [clienteRazonSocial, setClienteRazonSocial] = useState('');
@@ -332,6 +319,7 @@ export default function VentasPage() {
   // reconcilia contra el stock real apenas cargan los productos, por si algo
   // cambió mientras la pestaña estuvo cerrada.
   const carritoStorageKey = usuario ? `pos_carrito_${usuario.id}` : null;
+  const ventaOperacionStorageKey = usuario ? `pos_operacion_venta_${usuario.id}` : null;
   const carritoRestaurado = useRef(false);
   const carritoReconciliado = useRef(false);
 
@@ -345,6 +333,16 @@ export default function VentasPage() {
       // localStorage corrupto o inaccesible: se ignora, el carrito arranca vacío
     }
   }, [carritoStorageKey, esSoloLectura]);
+
+  useEffect(() => {
+    if (!ventaOperacionStorageKey) return;
+    try {
+      operacionVenta.current = sessionStorage.getItem(ventaOperacionStorageKey);
+    } catch {
+      // Si el navegador bloquea sessionStorage se conserva el reintento mientras
+      // viva esta pestaña mediante el ref local.
+    }
+  }, [ventaOperacionStorageKey]);
 
   useEffect(() => {
     if (carritoReconciliado.current || productos.length === 0 || carrito.length === 0) return;
@@ -401,8 +399,46 @@ export default function VentasPage() {
     setCarrito((prev) => prev.filter((item) => item.id !== id));
   };
 
-  const total = carrito.reduce((sum, item) => sum + item.precio * item.cantidad, 0);
-  const vuelto = montoRecibido ? parsearMontoRecibido(montoRecibido) - total : 0;
+  const precioInvalido = carrito.find((item) => {
+    const precio = leerMonto(String(Number(item.precio)));
+    return !Number.isFinite(precio) || precio <= 0;
+  });
+  const totalDecimos = precioInvalido ? null : carrito.reduce(
+    (sum, item) => sum + Math.round(Number(item.precio) * 10) * item.cantidad, 0
+  );
+  const total = totalDecimos === null ? null : totalDecimos / 10;
+  const totalExcedeMaximo = total > TOTAL_VENTA_MAX;
+  const esDigital = metodoPago !== 'Efectivo';
+  const yapeDividido = metodoDigital === 'Yape' && dosDispositivos;
+  const primerImporte = leerMonto(montoDigital);
+  const segundoImporte = yapeDividido ? leerMonto(segundoMonto) : 0;
+  const primerDepositoDecimos = Math.round(primerImporte * 10);
+  const digitalDecimos = primerDepositoDecimos + Math.round(segundoImporte * 10);
+  const efectivoAplicado = metodoPago === 'Mixto' ? leerMonto(efectivoMixto) : 0;
+  const saldoDigital = totalDecimos - Math.round(efectivoAplicado * 10);
+  const diferenciaDigital = digitalDecimos - saldoDigital;
+  const excedente = saldoDigital > 0 && diferenciaDigital > 0 ? diferenciaDigital / 10 : 0;
+  const ambosImportesValidos = primerImporte > 0 && (!yapeDividido || segundoImporte > 0);
+  const digitalExcedeMaximo = digitalDecimos > Math.round(TOTAL_VENTA_MAX * 10);
+  const montosDigitalesValidos = totalDecimos !== null && saldoDigital > 0 &&
+    ambosImportesValidos && !digitalExcedeMaximo &&
+    (metodoPago !== 'Mixto' || efectivoAplicado > 0) &&
+    (diferenciaDigital === 0 || (excedente > 0 && confirmarExcedente));
+  const contextoDepositos = [metodoPago, metodoDigital, efectivoMixto, total, yapeDividido].join('|');
+  const datosPrimerDeposito = `${contextoDepositos}|${montoDigital}`;
+  const datosSegundoDeposito = `${contextoDepositos}|${segundoMonto}`;
+  const primeroConfirmado = depositoConfirmado === datosPrimerDeposito;
+  const segundoVerificado = segundoConfirmado === datosSegundoDeposito;
+  const referenciasValidas = referenciaValida(referenciaPrimer) &&
+    (!yapeDividido || (referenciaValida(referenciaSegundo) &&
+      normalizarDocumento(referenciaPrimer) !== normalizarDocumento(referenciaSegundo)));
+  const pagoDigitalValido = Boolean(empresa.qrPago && metodoDigital && montosDigitalesValidos &&
+    primeroConfirmado && (!yapeDividido || segundoVerificado) && referenciasValidas);
+  const recibido = leerMonto(montoRecibido);
+  const montoValido = Number.isFinite(recibido) && recibido <= MONTO_RECIBIDO_MAX;
+  const vuelto = montoValido && totalDecimos !== null
+    ? (Math.round(recibido * 10) - totalDecimos) / 10
+    : null;
 
   // Efectivo disponible ahora mismo en el turno (apertura + movimientos en
   // efectivo) — solo una guía de UX, igual que turnoActivo: el backend
@@ -412,13 +448,20 @@ export default function VentasPage() {
     return calcularMontosCaja(turnoActivo.movimientos).efectivo;
   };
 
-  const efectivoDisponible = metodoPago === 'Efectivo' ? efectivoDisponibleTurno() : null;
-  const vueltoInsuficiente =
-    metodoPago === 'Efectivo' && vuelto > 0 && efectivoDisponible != null && efectivoDisponible < vuelto;
+  const efectivoDisponible = efectivoDisponibleTurno();
+  const salidaEfectivo = esDigital ? Number((excedente - efectivoAplicado).toFixed(1)) : vuelto;
+  const vueltoInsuficiente = salidaEfectivo > 0 && efectivoDisponible != null && efectivoDisponible < salidaEfectivo;
+
+  // SUNAT: una boleta de más de S/ 700 debe identificar al comprador.
+  const requiereIdentificacion = total !== null && exigeIdentificacion(total);
+  const identificacionPendiente = requiereIdentificacion && tipoComprobante === 'BoletaSimple';
 
   const datosClienteValidos = () => {
-    if (tipoComprobante === 'BoletaSimple') return true;
-    if (tipoComprobante === 'BoletaDNI') return /^\d{8}$/.test(clienteDni) && dniValidado;
+    if (tipoComprobante === 'BoletaSimple') return !requiereIdentificacion;
+    if (tipoComprobante === 'BoletaDocumento') {
+      if (tipoDocumento === 'DNI') return /^\d{8}$/.test(clienteDni) && dniValidado;
+      return documentoValido(tipoDocumento, numeroDocumento) && nombreValido(nombreDocumento);
+    }
     if (tipoComprobante === 'Factura') {
       return /^\d{11}$/.test(clienteRuc) && rucValidado;
     }
@@ -431,22 +474,41 @@ export default function VentasPage() {
   const puedeVender =
     !sinTurno &&
     carrito.length > 0 &&
-    (metodoPago !== 'Efectivo' || (montoRecibido && parsearMontoRecibido(montoRecibido) >= total)) &&
+    !precioInvalido &&
+    !totalExcedeMaximo &&
+    (metodoPago !== 'Efectivo' || (vuelto !== null && vuelto >= 0)) &&
     !vueltoInsuficiente &&
-    (metodoPago !== 'Yape' || yapeVerificado) &&
+    (!esDigital || pagoDigitalValido) &&
     datosClienteValidos();
 
   const resetear = () => {
     setCarrito([]);
     if (carritoStorageKey) localStorage.removeItem(carritoStorageKey);
     setMontoRecibido('');
-    setYapeVerificado(false);
+    setMetodoDigital('');
+    setMontoDigital('');
+    setDosDispositivos(false);
+    setSegundoMonto('');
+    setSegundoConfirmado(null);
+    setEfectivoMixto('');
+    setDepositoConfirmado(null);
+    setConfirmarExcedente(false);
+    setMetodoPago('Efectivo');
+    operacionVenta.current = null;
+    if (ventaOperacionStorageKey) {
+      try { sessionStorage.removeItem(ventaOperacionStorageKey); } catch { /* storage no disponible */ }
+    }
     setVentaExitosa(null);
     setBusqueda('');
     setCategoriaFiltro('');
     setPaginaActual(1);
     setCodigoBarras('');
     setTipoComprobante('BoletaSimple');
+    setTipoDocumento('DNI');
+    setNumeroDocumento('');
+    setNombreDocumento('');
+    setReferenciaPrimer('');
+    setReferenciaSegundo('');
     setClienteDni('');
     setClienteRuc('');
     setClienteRazonSocial('');
@@ -460,8 +522,6 @@ export default function VentasPage() {
     setRucNoEncontrado('');
     setError('');
     setPdfError('');
-    setPasoYape('inicio');
-    setNroAutorizacion('');
     inputCodigoRef.current?.focus();
   };
 
@@ -579,13 +639,29 @@ export default function VentasPage() {
         return;
       }
 
+      if (precioInvalido) {
+        setError(`Corrige el precio de "${precioInvalido.nombre}" antes de cobrar. ${REGLA_MONTO}`);
+        return;
+      }
+
+      if (totalExcedeMaximo || (esDigital && !pagoDigitalValido)) return;
+
+      if (metodoPago === 'Efectivo' && (vuelto === null || vuelto < 0)) {
+        setError(montoValido ? 'Monto recibido insuficiente.' : REGLA_MONTO);
+        return;
+      }
+
       if (vueltoInsuficiente) {
         setError(`Monto en caja insuficiente para dar el vuelto. Efectivo disponible: S/. ${efectivoDisponible.toFixed(2)}. Registra un ingreso en Caja antes de continuar.`);
         return;
       }
 
       if (!datosClienteValidos()) {
-        if (tipoComprobante === 'BoletaDNI') {
+        if (identificacionPendiente) {
+          setError(`Las compras mayores a S/ ${UMBRAL_IDENTIFICACION} requieren identificar al cliente o emitir factura con RUC.`);
+        } else if (tipoComprobante === 'BoletaDocumento' && tipoDocumento !== 'DNI') {
+          setError(`Revisa el número de ${TIPOS_DOCUMENTO[tipoDocumento].etiqueta} y los apellidos y nombres del cliente`);
+        } else if (tipoComprobante === 'BoletaDocumento') {
           if (!/^\d{8}$/.test(clienteDni)) {
             setError('El DNI debe tener exactamente 8 dígitos');
           } else if (!dniValidado) {
@@ -613,18 +689,38 @@ export default function VentasPage() {
       setLoading(true);
 
       try {
+        if (!operacionVenta.current && ventaOperacionStorageKey) {
+          try { operacionVenta.current = sessionStorage.getItem(ventaOperacionStorageKey); } catch { /* storage no disponible */ }
+        }
+        operacionVenta.current ??= crearIdOperacionCaja();
+        if (ventaOperacionStorageKey) {
+          try { sessionStorage.setItem(ventaOperacionStorageKey, operacionVenta.current); } catch { /* storage no disponible */ }
+        }
         const body = {
-          metodo_pago: metodoPago,
-          monto_recibido: metodoPago === 'Efectivo' ? parsearMontoRecibido(montoRecibido) : null,
-          yape_verificado: metodoPago === 'Yape' ? yapeVerificado : false,
-          referencia_pago: metodoPago === 'Yape' ? (nroAutorizacion || null) : null,
+          operacion_id: operacionVenta.current,
+          metodo_pago: esDigital ? metodoDigital : 'Efectivo',
+          total_esperado: total,
+          monto_recibido: metodoPago === 'Efectivo' ? recibido : null,
+          ...(esDigital && {
+            ...(yapeDividido ? {
+              depositos_yape: [
+                { monto: primerImporte, verificado: primeroConfirmado, referencia: normalizarDocumento(referenciaPrimer) },
+                { monto: segundoImporte, verificado: segundoVerificado, referencia: normalizarDocumento(referenciaSegundo) },
+              ],
+            } : { monto_digital: primerImporte, pago_digital_verificado: primeroConfirmado, referencia_digital: normalizarDocumento(referenciaPrimer) }),
+            monto_efectivo: efectivoAplicado,
+            devolucion_transferencia: excedente,
+          }),
           items: carrito.map((item) => ({
             producto_id: item.id,
             cantidad: item.cantidad,
           })),
           tipo_comprobante: tipoComprobante === 'Factura' ? 'Factura' : 'Boleta',
-          cliente_dni: tipoComprobante === 'BoletaDNI' ? clienteDni : null,
-          cliente_nombre: tipoComprobante === 'BoletaDNI' ? nombreDni : null,
+          ...(tipoComprobante === 'BoletaDocumento' && {
+            cliente_tipo_documento: tipoDocumento,
+            cliente_numero_documento: tipoDocumento === 'DNI' ? clienteDni : normalizarDocumento(numeroDocumento),
+            cliente_nombre: tipoDocumento === 'DNI' ? nombreDni : nombreDocumento.trim(),
+          }),
           // razón social y dirección ya no se envían: el servidor las toma
           // directo de su propia consulta a SUNAT (venta.controller.js), no
           // de estos campos (que en el frontend son de solo lectura).
@@ -632,6 +728,7 @@ export default function VentasPage() {
         };
 
         const { data } = await api.post('/ventas', body);
+        cargarTurno();
         setVentaExitosa(data);
         setModalComprobante(true);
         generarYDescargarComprobante(data);
@@ -771,9 +868,10 @@ export default function VentasPage() {
                           value={item.cantidad}
                           min={1}
                           max={stockVendible(item)}
-                          onChange={(e) =>
-                            cambiarCantidad(item.id, parseInt(e.target.value, 10) || 1)
-                          }
+                          onChange={(e) => {
+                            const valor = e.target.value;
+                            if (valor === '' || /^\d+$/.test(valor)) cambiarCantidad(item.id, Number(valor) || 1);
+                          }}
                           className="w-12 rounded border border-gray-200 py-1 text-center text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                         />
                         <button
@@ -804,7 +902,7 @@ export default function VentasPage() {
 
         {carrito.length > 0 && (
           <div className="text-right text-xl font-bold text-gray-800">
-            Total: S/. {total.toFixed(2)}
+            Total {total === null ? '--' : `S/ ${total.toFixed(1)}`}
           </div>
         )}
 
@@ -959,11 +1057,11 @@ export default function VentasPage() {
               <div className="mt-3 space-y-2 text-sm">
                 <div className="flex items-center justify-between">
                   <span className="text-gray-500">Subtotal</span>
-                  <span className="text-gray-800">S/. {total.toFixed(2)}</span>
+                  <span className="text-gray-800">{total === null ? '--' : `S/ ${total.toFixed(1)}`}</span>
                 </div>
                 <div className="flex items-center justify-between text-lg font-bold text-gray-800">
                   <span>Total</span>
-                  <span>S/. {total.toFixed(2)}</span>
+                  <span>{total === null ? '--' : `S/ ${total.toFixed(1)}`}</span>
                 </div>
               </div>
 
@@ -976,13 +1074,56 @@ export default function VentasPage() {
                   onChange={(e) => setTipoComprobante(e.target.value)}
                   className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                 >
-                  <option value="BoletaSimple">Boleta Simple</option>
-                  <option value="BoletaDNI">Boleta con DNI</option>
-                  <option value="Factura">Factura</option>
+                  <option value="BoletaSimple">Registro de boleta (interno)</option>
+                  <option value="BoletaDocumento">Registro de boleta con documento</option>
+                  <option value="Factura">Registro de factura (interno)</option>
                 </select>
               </div>
 
-              {tipoComprobante === 'BoletaDNI' && (
+              {identificacionPendiente && (
+                <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                  En una compra mayor a S/ {UMBRAL_IDENTIFICACION} se requiere identificar al adquirente en el CPE. Este sistema solo guarda el registro interno; gestiona la boleta o factura electrónica con tu proveedor autorizado.
+                </p>
+              )}
+
+              {tipoComprobante === 'BoletaDocumento' && (
+                <div className="mb-3">
+                  <label className="mb-1 block text-sm font-medium text-gray-700">Tipo de documento</label>
+                  <select
+                    value={tipoDocumento}
+                    onChange={(e) => { setTipoDocumento(e.target.value); setNumeroDocumento(''); setNombreDocumento(''); }}
+                    className="mb-3 w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                  >
+                    {Object.entries(TIPOS_DOCUMENTO).map(([clave, { etiqueta }]) => (
+                      <option key={clave} value={clave}>{etiqueta}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {tipoComprobante === 'BoletaDocumento' && tipoDocumento !== 'DNI' && (
+                <div className="mb-3 space-y-2">
+                  <input
+                    type="text"
+                    value={numeroDocumento}
+                    onChange={(e) => setNumeroDocumento(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 15))}
+                    placeholder={`Número de ${TIPOS_DOCUMENTO[tipoDocumento].etiqueta.toLowerCase()}`}
+                    className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                  />
+                  <input
+                    type="text"
+                    value={nombreDocumento}
+                    onChange={(e) => setNombreDocumento(e.target.value.slice(0, 150))}
+                    placeholder="Apellidos y nombres (como figura en el documento)"
+                    className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                  />
+                  {numeroDocumento && !documentoValido(tipoDocumento, numeroDocumento) && (
+                    <p className="text-xs text-red-500">El número no tiene un formato válido para este documento</p>
+                  )}
+                </div>
+              )}
+
+              {tipoComprobante === 'BoletaDocumento' && tipoDocumento === 'DNI' && (
                 <div className="mb-3">
                   <label className="mb-1 block text-sm font-medium text-gray-700">DNI <span className="text-red-500">*</span></label>
                   <div className="flex gap-2">
@@ -1082,137 +1223,177 @@ export default function VentasPage() {
 
               <select
                 value={metodoPago}
-                onChange={(e) => { setMetodoPago(e.target.value); setYapeVerificado(false); setPasoYape('inicio'); setNroAutorizacion(''); }}
+                aria-label="Método de pago"
+                onChange={(e) => {
+                  setMetodoPago(e.target.value);
+                  setDepositoConfirmado(null);
+                  setSegundoConfirmado(null);
+                  setConfirmarExcedente(false);
+                }}
                 className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
               >
                 <option value="Efectivo">Efectivo</option>
-                <option value="Yape">Yape</option>
+                <option value="Digital">Pago digital</option>
+                <option value="Mixto">Efectivo + pago digital</option>
               </select>
 
-              {metodoPago === 'Yape' && (
-                <div className="mt-3 space-y-3">
-                  {yapeVerificado ? (
-                    <div className="flex items-center gap-2 rounded-lg bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
-                      <CheckCircle className="h-5 w-5 shrink-0 text-emerald-500" />
-                      <div>
-                        <p className="font-medium">Pago Yape/Plin confirmado — S/. {total.toFixed(2)}</p>
-                        {nroAutorizacion && (
-                          <p className="text-xs text-emerald-600">N° de autorización: {nroAutorizacion}</p>
-                        )}
-                      </div>
-                    </div>
-                  ) : pasoYape === 'inicio' ? (
-                    <div className="space-y-3 rounded-xl border-2 border-dashed border-violet-200 bg-violet-50 p-4">
-                      <div className="flex items-center gap-2 text-violet-700">
-                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-violet-600 text-[11px] font-bold text-white">1</span>
-                        <span className="text-sm font-semibold">Generar cobro en IziPay</span>
-                      </div>
-                      <p className="text-sm text-gray-600">
-                        Abre la app <strong>IziPay</strong> en el POS, ingresa el monto exacto y genera el QR de cobro.
-                      </p>
-                      <div className="rounded-lg bg-white px-4 py-3 text-center">
-                        <p className="text-xs text-gray-500">Monto a ingresar en IziPay</p>
-                        <p className="text-2xl font-bold text-violet-700">S/. {total.toFixed(2)}</p>
-                      </div>
-                      <button
-                        onClick={() => setPasoYape('mostrando')}
-                        className="flex w-full items-center justify-center gap-2 rounded-lg bg-violet-600 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-violet-700"
-                      >
-                        <QrCode className="h-4 w-4" />
-                        Ya generé el cobro en IziPay
-                      </button>
+              {esDigital && !precioInvalido && !totalExcedeMaximo && (
+                <div className="mt-3 space-y-3 rounded-xl border border-violet-200 bg-violet-50 p-4 text-sm">
+                  {empresa.qrPago ? (
+                    <div className="text-center">
+                      <img src={empresa.qrPago} alt="QR de cobro del negocio" className="mx-auto h-48 w-48 rounded-lg bg-white object-contain p-2" />
+                      <p className="mt-2 text-gray-600">El cliente escanea el QR. Verifica el depósito en el celular del negocio.</p>
+                      {saldoDigital > 0 && <p className="font-semibold text-violet-800">Importe a transferir · S/ {(saldoDigital / 10).toFixed(1)}</p>}
                     </div>
                   ) : (
-                    <div className="space-y-3 rounded-xl border-2 border-dashed border-violet-200 bg-violet-50 p-4">
-                      <div className="flex items-center gap-2 text-violet-700">
-                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-violet-600 text-[11px] font-bold text-white">2</span>
-                        <span className="text-sm font-semibold">Cliente escanea y paga</span>
-                      </div>
-                      <p className="text-sm text-gray-600">
-                        Muestra la pantalla de IziPay al cliente para que escanee con Yape o Plin y pague <strong>S/. {total.toFixed(2)}</strong>. Verifica en la app que el pago se haya completado antes de confirmar.
-                      </p>
-                      <div>
-                        <label className="mb-1 block text-xs text-gray-500">
-                          N° de autorización <span className="text-red-500">*</span>
-                        </label>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          value={nroAutorizacion}
-                          onChange={(e) => setNroAutorizacion(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                          placeholder="Ej. 123456"
-                          maxLength={6}
-                          className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-violet-400"
-                        />
-                        {nroAutorizacion.length > 0 && nroAutorizacion.length < 6 && (
-                          <p className="mt-1 text-xs text-red-500">El N° de autorización debe tener 6 dígitos</p>
-                        )}
-                        <p className="mt-1 text-xs text-gray-400">
-                          Cópialo de la pantalla de confirmación de IziPay: es lo único que permite ubicar este pago si hay que reclamarlo o conciliarlo después.
-                        </p>
-                        <div className="mt-2 flex items-start gap-1.5 rounded-lg bg-amber-50 px-2.5 py-2 text-xs text-amber-700">
-                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                          <span>
-                            No inventes ni copies el número de otra venta: debe ser exactamente el que muestra IziPay
-                            para este pago. Un número incorrecto rompe la trazabilidad y no se podrá ubicar ni
-                            verificar esta operación después.
-                          </span>
-                        </div>
-                      </div>
-                      <button
-                        onClick={() => setYapeVerificado(true)}
-                        disabled={!/^\d{6}$/.test(nroAutorizacion)}
-                        className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        <CheckCircle className="h-4 w-4" />
-                        Pago confirmado en IziPay
-                      </button>
-                      <button
-                        onClick={() => setPasoYape('inicio')}
-                        className="flex w-full items-center justify-center gap-2 rounded-lg border border-gray-300 py-2 text-sm text-gray-600 transition-colors hover:bg-gray-50"
-                      >
-                        <X className="h-4 w-4" />
-                        Volver
-                      </button>
-                    </div>
+                    <p className="text-amber-800">El administrador debe cargar el QR del negocio en Configuración.</p>
                   )}
+                  {metodoPago === 'Mixto' && (
+                    <label className="block">
+                      <span className="mb-1 block font-medium">Efectivo (S/)</span>
+                      <input {...propsMonto(efectivoMixto, (valor) => {
+                        setEfectivoMixto(valor);
+                        setDepositoConfirmado(null);
+                        setSegundoConfirmado(null);
+                        setConfirmarExcedente(false);
+                      })} placeholder="0.0" className="w-full rounded-lg border border-gray-200 px-3 py-2" />
+                    </label>
+                  )}
+                  <label className="block">
+                    <span className="mb-1 block font-medium">App que usó el cliente</span>
+                    <select value={metodoDigital} onChange={(e) => {
+                      setMetodoDigital(e.target.value);
+                      setDepositoConfirmado(null);
+                      setSegundoConfirmado(null);
+                      setDosDispositivos(false);
+                      setSegundoMonto('');
+                      setConfirmarExcedente(false);
+                    }} className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2">
+                      <option value="">Selecciona la app</option>
+                      <option value="Yape">Yape</option>
+                      <option value="Plin">Plin</option>
+                    </select>
+                  </label>
+                  {metodoDigital === 'Yape' && (
+                    <label className="flex items-start gap-2 font-medium">
+                      <input type="checkbox" checked={yapeDividido} onChange={(e) => {
+                        setDosDispositivos(e.target.checked);
+                        setSegundoMonto('');
+                        setDepositoConfirmado(null);
+                        setSegundoConfirmado(null);
+                        setConfirmarExcedente(false);
+                      }} />
+                      Pago Yape desde dos celulares
+                    </label>
+                  )}
+                  {yapeDividido && (
+                    <p className="text-gray-700">Los dos celulares escanean el mismo QR. En la cuenta del negocio, verifica que aparezcan dos operaciones distintas, aunque los montos sean iguales.</p>
+                  )}
+                  <label className="block">
+                    <span className="mb-1 block font-medium">
+                      {yapeDividido ? 'Primer depósito Yape (S/)' : `Monto recibido por ${metodoDigital || 'transferencia'} (S/)`}
+                    </span>
+                    <input {...propsMonto(montoDigital, (valor) => {
+                      setMontoDigital(valor);
+                      setDepositoConfirmado(null);
+                      setConfirmarExcedente(false);
+                    })} placeholder="0.0" className="w-full rounded-lg border border-gray-200 px-3 py-2" />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block font-medium">{yapeDividido ? 'Nº de operación del primer depósito' : 'Nº de operación'}</span>
+                    <input type="text" value={referenciaPrimer} maxLength={30}
+                      onChange={(e) => { setReferenciaPrimer(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '')); setDepositoConfirmado(null); }}
+                      placeholder="Como aparece en la app del negocio" className="w-full rounded-lg border border-gray-200 px-3 py-2" />
+                  </label>
+                  <label className="flex items-start gap-2">
+                    <input type="checkbox" checked={primeroConfirmado}
+                      disabled={!empresa.qrPago || !metodoDigital || !(primerImporte > 0)}
+                      onChange={(e) => setDepositoConfirmado(e.target.checked ? datosPrimerDeposito : null)}
+                    />
+                    {yapeDividido ? 'Confirmo el primer depósito en la cuenta del negocio' : 'Confirmo que vi el depósito en la cuenta del negocio'}
+                  </label>
+                  {yapeDividido && (
+                    <>
+                      <label className="block">
+                        <span className="mb-1 block font-medium">Segundo depósito Yape (S/)</span>
+                        <input {...propsMonto(segundoMonto, (valor) => {
+                          setSegundoMonto(valor);
+                          setSegundoConfirmado(null);
+                          setConfirmarExcedente(false);
+                        })} placeholder="0.0" className="w-full rounded-lg border border-gray-200 px-3 py-2" />
+                      </label>
+                      <label className="block">
+                        <span className="mb-1 block font-medium">Nº de operación del segundo depósito</span>
+                        <input type="text" value={referenciaSegundo} maxLength={30}
+                          onChange={(e) => { setReferenciaSegundo(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '')); setSegundoConfirmado(null); }}
+                          className="w-full rounded-lg border border-gray-200 px-3 py-2" />
+                      </label>
+                      <label className="flex items-start gap-2">
+                        <input type="checkbox" checked={segundoVerificado}
+                          disabled={!empresa.qrPago || !(segundoImporte > 0)}
+                          onChange={(e) => setSegundoConfirmado(e.target.checked ? datosSegundoDeposito : null)}
+                        />
+                        Confirmo un segundo depósito distinto en la cuenta del negocio
+                      </label>
+                    </>
+                  )}
+                  {metodoPago === 'Mixto' && efectivoMixto && !(efectivoAplicado > 0 && saldoDigital > 0) && (
+                    <p className="text-red-700">Ingresa un efectivo mayor a cero y menor al total. {REGLA_MONTO}</p>
+                  )}
+                  {((montoDigital && !(primerImporte > 0)) || (yapeDividido && segundoMonto && !(segundoImporte > 0))) && (
+                    <p className="text-red-700">Cada depósito debe ser mayor a cero. {REGLA_MONTO}</p>
+                  )}
+                  {digitalExcedeMaximo && <p className="text-red-700">La suma de los depósitos excede el importe máximo.</p>}
+                  {yapeDividido && primeroConfirmado && !segundoMonto && saldoDigital > primerDepositoDecimos && (
+                    <p className="text-violet-800">Saldo por transferir · S/ {((saldoDigital - primerDepositoDecimos) / 10).toFixed(1)}</p>
+                  )}
+                  {diferenciaDigital < 0 && ambosImportesValidos && (
+                    <p className="text-red-700">Faltan S/ {(-diferenciaDigital / 10).toFixed(1)} para completar la venta.</p>
+                  )}
+                  {excedente > 0 && (
+                    <label className="flex items-start gap-2 text-amber-800">
+                      <input type="checkbox" checked={confirmarExcedente} onChange={(e) => {
+                        setConfirmarExcedente(e.target.checked);
+                      }} />
+                      Registrar devolución en efectivo de S/ {excedente.toFixed(1)} por transferencia de más
+                    </label>
+                  )}
+                  {confirmarExcedente && excedente > 0 && (
+                    <p className="text-violet-800">Pago digital aplicado · S/ {(saldoDigital / 10).toFixed(1)}</p>
+                  )}
+                  {vueltoInsuficiente && <p className="text-red-700">Efectivo insuficiente para entregar el excedente.</p>}
                 </div>
               )}
 
-              {metodoPago === 'Efectivo' && (
+              {metodoPago === 'Efectivo' && !precioInvalido && (
                 <div className="mt-3 space-y-2">
                   <div className="relative">
                     <Banknote className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
                     <input
-                      type="text"
-                      inputMode="decimal"
-                      value={montoRecibido}
-                      onChange={(e) => setMontoRecibido(sanitizarMontoRecibido(e.target.value))}
-                      onKeyDown={(e) => {
-                        if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
-                      }}
-                      onPaste={(e) => {
-                        e.preventDefault();
-                        const texto = e.clipboardData.getData('text');
-                        setMontoRecibido((prev) => sanitizarMontoRecibido(prev + texto));
-                      }}
-                      placeholder="Monto recibido"
+                      {...propsMonto(montoRecibido, setMontoRecibido)}
+                      aria-invalid={Boolean(montoRecibido && !montoValido)}
+                      placeholder="Monto recibido (ej. 10.1)"
                       className="w-full rounded-lg border border-gray-200 px-4 py-2 pl-10 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                     />
                   </div>
-                  <div className="flex items-center justify-between text-sm">
-                    {vuelto >= 0 ? (
-                      <>
-                        <span className="text-gray-500">Vuelto</span>
-                        <span className="font-medium text-green-600">S/. {vuelto.toFixed(2)}</span>
-                      </>
-                    ) : (
-                      <>
-                        <span className="font-medium text-red-500">Faltan</span>
-                        <span className="font-bold text-red-500">S/. {Math.abs(vuelto).toFixed(2)}</span>
-                      </>
-                    )}
-                  </div>
+                  {montoRecibido && !montoValido && (
+                    <p className="text-xs text-red-600">{REGLA_MONTO} El monto debe ser menor a S/ 1000000.</p>
+                  )}
+                  {vuelto !== null && (
+                    <div className="flex items-center justify-between text-sm">
+                      {vuelto >= 0 ? (
+                        <>
+                          <span className="text-gray-500">Vuelto</span>
+                          <span className="font-medium text-green-600">S/. {vuelto.toFixed(1)}</span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="font-medium text-red-500">Faltan</span>
+                          <span className="font-bold text-red-500">S/. {Math.abs(vuelto).toFixed(1)}</span>
+                        </>
+                      )}
+                    </div>
+                  )}
                   {vueltoInsuficiente && (
                     <div className="flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-600">
                       <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
@@ -1222,9 +1403,29 @@ export default function VentasPage() {
                 </div>
               )}
 
+              {precioInvalido && (
+                <p className="mt-3 text-sm text-red-600">
+                  Corrige el precio de "{precioInvalido.nombre}" antes de cobrar. {REGLA_MONTO}
+                </p>
+              )}
+
+              {totalExcedeMaximo && (
+                <p className="mt-3 text-sm text-red-600">El total excede el importe máximo de una venta.</p>
+              )}
               {error && (
                 <div className="mt-3 rounded-lg bg-red-50 px-4 py-2 text-sm text-red-600">
                   {error}
+                  {error.includes('Este identificador ya corresponde a una solicitud de venta') && (
+                    <button type="button" onClick={() => {
+                      operacionVenta.current = null;
+                      if (ventaOperacionStorageKey) {
+                        try { sessionStorage.removeItem(ventaOperacionStorageKey); } catch { /* storage no disponible */ }
+                      }
+                      setError('Se generará otro identificador. Confirma en Historial que la solicitud anterior no creó una venta antes de volver a cobrar.');
+                    }} className="mt-2 block font-semibold underline">
+                      Revisé el historial y quiero iniciar otro cobro
+                    </button>
+                  )}
                 </div>
               )}
 

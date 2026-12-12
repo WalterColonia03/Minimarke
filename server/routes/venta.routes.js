@@ -25,14 +25,8 @@ router.get(
 );
 
 router.patch(
-  '/:id/verificar-yape',
-  verificarRol('Vendedor', 'Administrador'),
-  ventaController.verificarYape
-);
-
-router.patch(
   '/:id/anular',
-  verificarRol('Administrador', 'Gerente'),
+  verificarRol('Administrador', 'Gerente', 'Vendedor'),
   ventaController.anular
 );
 

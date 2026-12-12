@@ -1,15 +1,60 @@
+const { leerMonto, REGLA_MONTO, esEnteroNoNegativo, MONTO_MAXIMO, esUuid } = require('../utils/numeros');
+const crypto = require('node:crypto');
 const { Op } = require('sequelize');
 const { sequelize, Venta, DetalleVenta, Producto, Usuario, Cliente, Turno, MovimientoCaja, Configuracion, BajaInventario } = require('../models');
 const { presentarVenta, presentarLista } = require('../presenters/venta.presenter');
 const { consumirStockFIFO, revertirConsumo, calcularStockVigente } = require('../services/inventario.service');
-const { calcularEsperados } = require('../services/caja.service');
-const { consultarRucSunat } = require('../services/consulta.service');
+const { calcularEsperados, planReembolso, METODOS_DIGITALES } = require('../services/caja.service');
+const { consultarRucSunat, consultarDniReniec } = require('../services/consulta.service');
+const {
+  UMBRAL_IDENTIFICACION, NOMBRE_VALIDO, normalizarNumeroDocumento, normalizarNombre, validarDocumento, exigeIdentificacion,
+} = require('../utils/documentos');
 const { inicioDiaPeru, finDiaPeruExclusivo } = require('../utils/fechas');
 
 // Mismo catálogo que MOTIVOS_BAJA en inventario.controller.js (sin config
 // compartida cliente/servidor ni entre controllers en este proyecto) — una
 // devolución que no repone stock a un producto es, en el fondo, una baja.
-const MOTIVOS_PERDIDA_DEVOLUCION = ['Vencido', 'Dañado', 'Robo o faltante', 'Consumo interno', 'Error de registro', 'Otro'];
+// Solo motivos que describen un producto devuelto por el cliente: "Robo o
+// faltante" y "Consumo interno" permitirían encubrir una salida de mercadería
+// como si fuera una devolución.
+const MOTIVOS_PERDIDA_DEVOLUCION = ['Vencido', 'Dañado', 'Otro'];
+
+// Un turno que lleva más de este tiempo abierto es casi seguro un olvido de
+// cierre; seguir vendiendo en él mezclaría días distintos en un mismo arqueo.
+const HORAS_MAXIMAS_TURNO = 24;
+
+const REFERENCIA_PAGO = /^[A-Z0-9]{6,30}$/;
+const leerReferencia = (valor) => (typeof valor === 'string' ? valor.trim().toUpperCase().replace(/[\s-]/g, '') : '');
+const MSG_REINTENTO_DISTINTO = 'Este identificador ya corresponde a una solicitud de venta con otros datos. Verifica el historial antes de iniciar un cobro nuevo.';
+
+function hashSolicitudVenta({ metodo_pago, montoRecibido, totalEsperado, items, tipo_comprobante, cliente_ruc,
+  cliente_tipo_documento, cliente_numero_documento, cliente_dni, cliente_nombre, esDigital, montosDigitales,
+  referencias, depositos, efectivo, devolucion }) {
+  const normalizado = {
+    metodo_pago,
+    monto_recibido: montoRecibido,
+    total_esperado: totalEsperado,
+    items: items.map(({ producto_id, cantidad }) => [Number(producto_id), Number(cantidad)])
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1]),
+    tipo_comprobante: tipo_comprobante || 'Boleta',
+    cliente_ruc: typeof cliente_ruc === 'string' ? cliente_ruc.trim() : null,
+    cliente_tipo_documento: cliente_tipo_documento || (cliente_dni ? 'DNI' : null),
+    cliente_numero_documento: normalizarNumeroDocumento(cliente_numero_documento || cliente_dni || ''),
+    cliente_nombre: normalizarNombre(cliente_nombre || ''),
+    pagos_digitales: esDigital ? {
+      depositos: depositos.map((deposito, i) => ({
+        monto: montosDigitales[i],
+        referencia: referencias[i],
+        verificado: deposito?.verificado === true,
+      })),
+      efectivo,
+      devolucion,
+    } : null,
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(normalizado)).digest('hex');
+}
+
+const MSG_IDENTIFICACION = `Las compras mayores a S/ ${UMBRAL_IDENTIFICACION.toFixed(2)} requieren identificar al cliente (DNI, carné de extranjería, pasaporte u otro documento) o emitir factura con RUC.`;
 
 // Efectivo realmente disponible en el turno para dar vuelto: apertura +
 // movimientos en efectivo (ventas, ingresos manuales) - egresos/anulaciones.
@@ -31,6 +76,17 @@ const INCLUDE_VENTA = [
   },
 ];
 
+const INCLUDE_VENTA_CON_DEPOSITOS = [
+  ...INCLUDE_VENTA,
+  {
+    association: 'movimientos_caja',
+    attributes: ['id', 'venta_id', 'monto', 'referencia_pago'],
+    where: { tipo: 'Venta', metodo: { [Op.in]: METODOS_DIGITALES } },
+    separate: true,
+    order: [['id', 'ASC']],
+  },
+];
+
 // Único mensaje para "no hay turno utilizable": la consulta que lo produce
 // siempre está acotada a { usuario_id: req.usuario.id, estado: 'Abierto' },
 // así que un turno inexistente, uno cerrado o uno de otro vendedor son, desde
@@ -39,33 +95,93 @@ const INCLUDE_VENTA = [
 // forma de que una venta quede asociada al turno de otro usuario.
 const MSG_SIN_TURNO = 'No puedes realizar ventas porque no tienes un turno de caja abierto. Abre un turno para continuar.';
 
-const registrar = async (req, res) => {
-  try {
-    const { metodo_pago, monto_recibido, items, tipo_comprobante, cliente_dni, cliente_nombre, cliente_ruc, yape_verificado, referencia_pago } = req.body;
+function precioEnDecimos(producto) {
+  // PostgreSQL devuelve DECIMAL con ceros finales, por ejemplo "10.10".
+  const precio = leerMonto(Number(producto.precio));
+  if (!Number.isFinite(precio) || precio <= 0) {
+    throw { status: 400, mensaje: `Corrige el precio de "${producto.nombre}" antes de cobrar. ${REGLA_MONTO}` };
+  }
+  return Math.round(precio * 10);
+}
 
-    if (!items || items.length === 0) {
+const registrar = async (req, res) => {
+  let hashSolicitud = null;
+  try {
+    const { metodo_pago, monto_recibido, total_esperado, items, tipo_comprobante, cliente_dni, cliente_nombre, cliente_ruc, pago_digital_verificado, monto_digital, monto_efectivo, devolucion_transferencia, operacion_id, depositos_yape, referencia_digital, cliente_tipo_documento, cliente_numero_documento } = req.body;
+
+    if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ mensaje: 'La venta debe tener al menos un producto' });
     }
 
-    if (!['Efectivo', 'Yape'].includes(metodo_pago)) {
-      return res.status(400).json({ mensaje: 'El método de pago debe ser Efectivo o Yape' });
+    const esDigital = METODOS_DIGITALES.includes(metodo_pago);
+    if (metodo_pago !== 'Efectivo' && !esDigital) {
+      return res.status(400).json({ mensaje: 'El método de pago debe ser Efectivo, Yape o Plin' });
+    }
+    if (!esUuid(operacion_id)) {
+      return res.status(400).json({ mensaje: 'Identificador de cobro inválido' });
+    }
+    const buscarOperacion = (transaction) => operacion_id
+      ? Venta.findOne({ where: { operacion_id, usuario_id: req.usuario.id }, transaction, include: INCLUDE_VENTA_CON_DEPOSITOS })
+      : null;
+    const montoRecibido = metodo_pago === 'Efectivo' ? leerMonto(monto_recibido, 999999.9) : null;
+    if (Number.isNaN(montoRecibido)) return res.status(400).json({ mensaje: `Monto recibido inválido. ${REGLA_MONTO}` });
+    const recibidoDecimos = montoRecibido === null ? null : Math.round(montoRecibido * 10);
+    const totalEsperado = total_esperado === undefined ? null : leerMonto(total_esperado);
+    if (Number.isNaN(totalEsperado)) return res.status(400).json({ mensaje: `Total esperado inválido. ${REGLA_MONTO}` });
+
+    const yapeDividido = depositos_yape !== undefined;
+    if (yapeDividido && (
+      metodo_pago !== 'Yape' || monto_digital != null ||
+      !Array.isArray(depositos_yape) || depositos_yape.length !== 2
+    )) {
+      return res.status(400).json({ mensaje: 'El cobro desde dos celulares requiere exactamente dos depósitos Yape.' });
     }
 
-    // El frontend ya bloquea el botón "Pago confirmado" sin este dato, pero
-    // eso es solo UI — se revalida acá porque es el único campo que permite
-    // ubicar el pago en IziPay/Yape si hay que conciliarlo o reclamarlo.
-    if (metodo_pago === 'Yape' && !/^\d{6}$/.test(referencia_pago || '')) {
-      return res.status(400).json({ mensaje: 'El N° de autorización es obligatorio y debe tener 6 dígitos numéricos' });
+    const depositos = yapeDividido
+      ? depositos_yape
+      : esDigital ? [{ monto: monto_digital, verificado: pago_digital_verificado, referencia: referencia_digital }] : [];
+    const referencias = depositos.map((deposito) => leerReferencia(deposito?.referencia));
+    const montosDigitales = depositos.map((deposito) => leerMonto(deposito?.monto));
+    const digitalDecimos = montosDigitales.reduce((suma, monto) => suma + Math.round(monto * 10), 0);
+    const efectivo = esDigital ? leerMonto(monto_efectivo ?? 0) : 0;
+    const devolucion = esDigital ? leerMonto(devolucion_transferencia ?? 0) : 0;
+    const devolucionDecimos = Math.round(devolucion * 10);
+    if (montosDigitales.some((monto) => !Number.isFinite(monto) || monto <= 0) ||
+        digitalDecimos > Math.round(MONTO_MAXIMO * 10) || !Number.isFinite(efectivo) || !Number.isFinite(devolucion)) {
+      return res.status(400).json({ mensaje: `Ingresa importes válidos y positivos para cada depósito. ${REGLA_MONTO}` });
     }
+    if (depositos.some((deposito) => deposito?.verificado !== true)) {
+      return res.status(400).json({ mensaje: 'Confirma cada depósito recibido en la cuenta del negocio.' });
+    }
+    if (referencias.some((ref) => !REFERENCIA_PAGO.test(ref)) || new Set(referencias).size !== referencias.length) {
+      return res.status(400).json({ mensaje: 'Ingresa el número de operación de cada depósito (6 a 30 letras o dígitos, distinto en cada depósito).' });
+    }
+    if (esDigital && devolucionDecimos >= digitalDecimos) {
+      return res.status(400).json({ mensaje: 'La devolución debe ser menor que el total depositado.' });
+    }
+    const digitalNetoDecimos = digitalDecimos - devolucionDecimos;
+    const efectivoDecimos = Math.round(efectivo * 10);
 
-    // Un N° de autorización corresponde a un único pago real en IziPay: si ya
-    // quedó registrado en otra venta, no puede reutilizarse — eso rompería la
-    // trazabilidad (dos ventas distintas "respaldadas" por el mismo pago).
-    if (metodo_pago === 'Yape') {
-      const yaRegistrado = await Venta.findOne({ where: { referencia_pago } });
-      if (yaRegistrado) {
-        return res.status(400).json({ mensaje: `El N° de autorización ${referencia_pago} ya fue registrado en otra venta (#${yaRegistrado.id})` });
+    for (const item of items) {
+      if (!esEnteroNoNegativo(item?.producto_id) || Number(item.producto_id) < 1) {
+        return res.status(400).json({ mensaje: 'Cada item debe tener un producto válido' });
       }
+      if (!esEnteroNoNegativo(item?.cantidad) || Number(item.cantidad) < 1) {
+        return res.status(400).json({ mensaje: 'La cantidad de cada item debe ser un número entero mayor a 0' });
+      }
+    }
+
+    hashSolicitud = hashSolicitudVenta({
+      metodo_pago, montoRecibido, totalEsperado, items, tipo_comprobante, cliente_ruc,
+      cliente_tipo_documento, cliente_numero_documento, cliente_dni, cliente_nombre,
+      esDigital, montosDigitales, referencias, depositos, efectivo, devolucion,
+    });
+    const ventaRegistrada = await buscarOperacion();
+    if (ventaRegistrada) {
+      if (ventaRegistrada.solicitud_hash !== hashSolicitud) {
+        return res.status(409).json({ mensaje: MSG_REINTENTO_DISTINTO });
+      }
+      return res.status(200).json(presentarVenta(ventaRegistrada));
     }
 
     // ─── Turno de caja obligatorio ─────────────────────────────────────────
@@ -77,14 +193,8 @@ const registrar = async (req, res) => {
     if (!turnoActivo) {
       return res.status(400).json({ mensaje: MSG_SIN_TURNO });
     }
-
-    for (const item of items) {
-      if (!item.producto_id || item.producto_id <= 0) {
-        return res.status(400).json({ mensaje: 'Cada item debe tener un producto válido' });
-      }
-      if (!Number.isInteger(Number(item.cantidad)) || Number(item.cantidad) < 1) {
-        return res.status(400).json({ mensaje: 'La cantidad de cada item debe ser un número entero mayor a 0' });
-      }
+    if (Date.now() - new Date(turnoActivo.fecha_apertura).getTime() > HORAS_MAXIMAS_TURNO * 3600000) {
+      return res.status(400).json({ mensaje: `Tu turno lleva más de ${HORAS_MAXIMAS_TURNO} horas abierto. Ciérralo y abre uno nuevo para seguir vendiendo.` });
     }
 
     // Se llenan solo si es Factura, con lo que devuelve la propia consulta a
@@ -117,20 +227,42 @@ const registrar = async (req, res) => {
       direccionFinal = datosRuc.direccion || null;
     }
 
-    if (cliente_dni) {
-      if (!/^\d{8}$/.test(cliente_dni)) {
-        return res.status(400).json({ mensaje: 'Para boleta con DNI se requiere un DNI válido de 8 dígitos' });
-      }
-      // El nombre viene de la consulta RENIEC hecha en el frontend (no se
-      // re-verifica acá, igual que antes) — solo se exige que venga, ya que
-      // hace falta para crear el Cliente si el DNI es nuevo.
-      if (!cliente_nombre || !cliente_nombre.trim()) {
-        return res.status(400).json({ mensaje: 'El DNI debe verificarse (consulta RENIEC) antes de registrar la venta' });
+    // Identificación del comprador en boleta. Con DNI el nombre sale de
+    // RENIEC (o del cliente ya registrado), nunca del body. Con carné de
+    // extranjería, pasaporte u otro documento no hay servicio de consulta: el
+    // cajero transcribe el nombre del documento que tiene a la vista.
+    let tipoDocFinal = null;
+    let numeroDocFinal = null;
+    let nombreFinal = null;
+    const tipoDocBody = cliente_tipo_documento || (cliente_dni ? 'DNI' : null);
+    const numeroDocBody = normalizarNumeroDocumento(cliente_numero_documento || cliente_dni || '');
+    if (tipo_comprobante !== 'Factura' && (tipoDocBody || numeroDocBody)) {
+      const errorDocumento = validarDocumento(tipoDocBody, numeroDocBody);
+      if (errorDocumento) return res.status(400).json({ mensaje: errorDocumento });
+      tipoDocFinal = tipoDocBody;
+      numeroDocFinal = numeroDocBody;
+      if (tipoDocFinal === 'DNI') {
+        const existente = await Cliente.findOne({ where: { dni: numeroDocFinal } });
+        if (existente) {
+          nombreFinal = existente.nombre;
+        } else {
+          try {
+            nombreFinal = (await consultarDniReniec(numeroDocFinal)).nombre_completo;
+          } catch (err) {
+            return res.status(err.status || 502).json({ mensaje: err.mensaje || 'No se pudo verificar el DNI con RENIEC' });
+          }
+        }
+      } else {
+        nombreFinal = normalizarNombre(cliente_nombre);
+        if (!NOMBRE_VALIDO.test(nombreFinal)) {
+          return res.status(400).json({ mensaje: 'Ingresa los apellidos y nombres tal como figuran en el documento' });
+        }
       }
     }
+    const sinIdentificar = tipo_comprobante !== 'Factura' && !numeroDocFinal;
 
     // ─── Validaciones previas (fuera de transacción) ──────────────────────────
-    let monto_total_prev = 0;
+    let totalPrevioDecimos = 0;
     for (const item of items) {
       const producto = await Producto.findByPk(item.producto_id);
       if (!producto || !producto.activo) {
@@ -148,19 +280,18 @@ const registrar = async (req, res) => {
       if (stockVigente < cantidadBase) {
         return res.status(400).json({ mensaje: `"${producto.nombre}" tiene stock vencido: solo hay ${stockVigente} unidad(es) vigente(s) disponible(s). Da de baja el lote vencido para continuar.` });
       }
-      monto_total_prev += parseFloat(item.cantidad * producto.precio);
+      totalPrevioDecimos += cantidadBase * precioEnDecimos(producto);
+    }
+    if (sinIdentificar && exigeIdentificacion(totalPrevioDecimos / 10)) {
+      return res.status(400).json({ mensaje: MSG_IDENTIFICACION });
     }
 
     if (metodo_pago === 'Efectivo') {
-      const montoRecibidoNum = parseFloat(monto_recibido);
-      if (!Number.isFinite(montoRecibidoNum) || montoRecibidoNum < 0 || montoRecibidoNum > 999999.99) {
-        return res.status(400).json({ mensaje: 'Monto recibido inválido' });
-      }
-      if (montoRecibidoNum < monto_total_prev) {
+      if (recibidoDecimos < totalPrevioDecimos) {
         return res.status(400).json({ mensaje: 'Monto recibido insuficiente' });
       }
 
-      const vueltoPrev = montoRecibidoNum - monto_total_prev;
+      const vueltoPrev = (recibidoDecimos - totalPrevioDecimos) / 10;
       if (vueltoPrev > 0) {
         const disponiblePrev = await efectivoDisponibleEnTurno(turnoActivo.id);
         if (disponiblePrev < vueltoPrev) {
@@ -185,50 +316,63 @@ const registrar = async (req, res) => {
         throw { status: 400, mensaje: MSG_SIN_TURNO };
       }
 
-      let monto_total = 0;
+      const repetida = await buscarOperacion(t);
+      if (repetida) {
+        if (repetida.solicitud_hash !== hashSolicitud) throw { status: 409, mensaje: MSG_REINTENTO_DISTINTO };
+        return repetida.id;
+      }
+
+      let totalDecimos = 0;
       const detallesData = [];
 
       const itemsOrdenados = [...items].sort((a, b) => a.producto_id - b.producto_id);
       for (const item of itemsOrdenados) {
-        const producto = await Producto.findByPk(item.producto_id, { transaction: t, lock: t.LOCK.NO_KEY_UPDATE });
+        const producto = await Producto.findByPk(item.producto_id, { transaction: t, lock: t.LOCK.UPDATE });
         if (!producto || !producto.activo) throw { status: 400, mensaje: 'Producto no encontrado o inactivo' };
 
         const cantidadBase = Number(item.cantidad);
 
         if (producto.stock < cantidadBase) throw { status: 400, mensaje: `Stock insuficiente para: ${producto.nombre}` };
-        const subtotal = parseFloat(item.cantidad * producto.precio);
-        monto_total += subtotal;
+        const subtotalDecimos = cantidadBase * precioEnDecimos(producto);
+        totalDecimos += subtotalDecimos;
 
         detallesData.push({
           producto_id:      item.producto_id,
           cantidad:         cantidadBase,
           precio_unitario:  producto.precio,
-          subtotal,
+          subtotal:         subtotalDecimos / 10,
         });
       }
 
-      if (metodo_pago === 'Efectivo' && parseFloat(monto_recibido) < monto_total) {
+      const monto_total = totalDecimos / 10;
+      if (monto_total > MONTO_MAXIMO) {
+        throw { status: 400, mensaje: 'El total excede el importe máximo de una venta' };
+      }
+      if (sinIdentificar && exigeIdentificacion(monto_total)) {
+        throw { status: 400, mensaje: MSG_IDENTIFICACION };
+      }
+      if (totalEsperado !== null && totalEsperado !== monto_total) {
+        throw { status: 409, mensaje: 'El precio del carrito cambió. Revisa el importe cobrado y vuelve a cargar los productos antes de registrar la venta.' };
+      }
+      if (metodo_pago === 'Efectivo' && recibidoDecimos < totalDecimos) {
         throw { status: 400, mensaje: 'Monto recibido insuficiente' };
       }
 
       const vuelto = metodo_pago === 'Efectivo'
-        ? parseFloat(monto_recibido) - monto_total
+        ? (recibidoDecimos - totalDecimos) / 10
         : null;
 
-      // Reverifica el efectivo disponible ya con el turno bloqueado (cubre la
-      // ventana entre el pre-chequeo de arriba y este punto, por si otra
-      // venta en efectivo del mismo turno se coló en el medio).
-      if (metodo_pago === 'Efectivo' && vuelto > 0) {
-        const disponible = await efectivoDisponibleEnTurno(turno.id, t);
-        if (disponible < vuelto) {
-          throw {
-            status: 400,
-            mensaje: `Monto en caja insuficiente para dar el vuelto. Efectivo disponible: S/ ${disponible.toFixed(2)}, vuelto necesario: S/ ${vuelto.toFixed(2)}. Registra un ingreso en Caja antes de continuar.`,
-          };
-        }
+      if (esDigital && digitalNetoDecimos + efectivoDecimos !== totalDecimos) {
+        throw { status: 400, mensaje: 'El efectivo y el pago digital aplicado deben sumar exactamente el total de la venta.' };
       }
 
-      const esYapeVerificado = metodo_pago === 'Yape' && yape_verificado === true;
+      const salidaEfectivo = esDigital ? devolucion - efectivo : vuelto;
+      if (salidaEfectivo > 0) {
+        const disponible = await efectivoDisponibleEnTurno(turno.id, t);
+        if (Math.round(disponible * 100) < Math.round(salidaEfectivo * 100)) {
+          throw { status: 400, mensaje: 'Efectivo insuficiente en caja para entregar el cambio o la devolución.' };
+        }
+      }
 
       // Correlativo real por serie: cada tipo de comprobante lleva su propio
       // contador atómico en Configuracion, incrementado bajo lock dentro de
@@ -241,6 +385,22 @@ const registrar = async (req, res) => {
       if (!config) {
         config = await Configuracion.create({ id: 1 }, { transaction: t });
       }
+      if (esDigital && !config.qr_pago) {
+        throw { status: 400, mensaje: 'Configura el QR de cobro del negocio antes de registrar pagos digitales.' };
+      }
+      if (esDigital) {
+        const usada = await MovimientoCaja.findOne({
+          where: { tipo: { [Op.in]: ['Venta', 'Ingreso'] }, metodo: { [Op.in]: METODOS_DIGITALES }, referencia_pago: { [Op.in]: referencias } },
+          transaction: t,
+        });
+        const usadaHistorica = usada || await Venta.findOne({
+          where: { referencia_pago: { [Op.in]: referencias } },
+          transaction: t,
+        });
+        if (usadaHistorica) {
+          throw { status: 409, mensaje: `El número de operación ${usadaHistorica.referencia_pago} ya fue usado en otra operación.` };
+        }
+      }
       const campoCorrelativo = tipoComprobanteFinal === 'Factura' ? 'correlativo_factura' : 'correlativo_boleta';
       config[campoCorrelativo] = (config[campoCorrelativo] || 0) + 1;
       await config.save({ transaction: t });
@@ -251,10 +411,11 @@ const registrar = async (req, res) => {
       // apenas se validaba el DNI (buscarOCrear), dejando clientes huérfanos
       // por cada consulta que no terminaba en una venta real.
       let clienteFinalId = null;
-      if (cliente_dni) {
+      if (numeroDocFinal) {
+        const esDni = tipoDocFinal === 'DNI';
         const [clienteRow] = await Cliente.findOrCreate({
-          where: { dni: cliente_dni },
-          defaults: { nombre: cliente_nombre },
+          where: esDni ? { dni: numeroDocFinal } : { tipo_documento: tipoDocFinal, numero_documento: numeroDocFinal },
+          defaults: { nombre: nombreFinal, tipo_documento: tipoDocFinal, numero_documento: numeroDocFinal, dni: esDni ? numeroDocFinal : null },
           transaction: t,
         });
         clienteFinalId = clienteRow.id;
@@ -266,20 +427,27 @@ const registrar = async (req, res) => {
         turno_id:      turno.id,
         metodo_pago,
         monto_total:   monto_total.toFixed(2),
-        monto_recibido: metodo_pago === 'Efectivo' ? parseFloat(monto_recibido).toFixed(2) : null,
-        monto_yape:    metodo_pago === 'Yape' ? monto_total.toFixed(2) : null,
+        monto_recibido: metodo_pago === 'Efectivo' ? montoRecibido.toFixed(2) : null,
+        monto_yape:    metodo_pago === 'Yape' ? (digitalNetoDecimos / 10).toFixed(2) : null,
+        monto_plin:    metodo_pago === 'Plin' ? (digitalNetoDecimos / 10).toFixed(2) : null,
+        monto_efectivo: esDigital ? efectivo.toFixed(2) : monto_total.toFixed(2),
+        devolucion_transferencia: devolucion > 0 ? devolucion.toFixed(2) : null,
+        operacion_id: operacion_id || null,
+        solicitud_hash: hashSolicitud,
         vuelto:        metodo_pago === 'Efectivo' ? vuelto.toFixed(2) : null,
         tipo_comprobante: tipoComprobanteFinal,
         numero_comprobante: config[campoCorrelativo],
         serie_comprobante: tipoComprobanteFinal === 'Factura' ? config.serie_factura : config.serie_boleta,
-        cliente_dni:   cliente_dni || null,
+        cliente_dni:   tipoDocFinal === 'DNI' ? numeroDocFinal : null,
+        cliente_tipo_documento:   tipoDocFinal,
+        cliente_numero_documento: numeroDocFinal,
+        cliente_nombre:           nombreFinal,
         cliente_ruc:   cliente_ruc || null,
         cliente_razon_social: razonSocialFinal,
         cliente_direccion: direccionFinal,
-        yape_verificado: esYapeVerificado,
-        yape_verificado_por: esYapeVerificado ? req.usuario.id : null,
-        yape_verificado_en: esYapeVerificado ? new Date() : null,
-        referencia_pago: metodo_pago === 'Yape' ? (referencia_pago || null) : null,
+        yape_verificado: esDigital,
+        yape_verificado_por: esDigital ? req.usuario.id : null,
+        yape_verificado_en: esDigital ? new Date() : null,
       }, { transaction: t });
 
       const detalles = await DetalleVenta.bulkCreate(
@@ -300,23 +468,32 @@ const registrar = async (req, res) => {
         }, t);
       }
 
-      // El turno ya fue validado y bloqueado arriba, así que el movimiento de
-      // caja de esta venta siempre queda registrado (antes era condicional).
-      await MovimientoCaja.create({
-        turno_id:    turno.id,
-        tipo:        'Venta',
-        descripcion: `Venta #${nuevaVenta.id}`,
-        metodo:      metodo_pago === 'Efectivo' ? 'Efectivo' : 'Yape',
-        monto:       monto_total.toFixed(2),
-        venta_id:    nuevaVenta.id,
-        usuario_id:  req.usuario.id,
-      }, { transaction: t });
+      const datosMovimiento = { turno_id: turno.id, venta_id: nuevaVenta.id, usuario_id: req.usuario.id };
+      const pagos = esDigital
+        ? [...montosDigitales.map((monto, i) => [metodo_pago, monto, referencias[i]]), ['Efectivo', efectivo]]
+        : [['Efectivo', monto_total]];
+      for (const [indice, [metodo, monto, referencia]] of pagos.entries()) {
+        if (monto === 0) continue;
+        const descripcion = yapeDividido && metodo === 'Yape'
+          ? `Depósito Yape ${indice + 1} · venta #${nuevaVenta.id}`
+          : `Venta #${nuevaVenta.id}`;
+        await MovimientoCaja.create({
+          ...datosMovimiento, tipo: 'Venta', descripcion, metodo, monto: monto.toFixed(2), referencia_pago: referencia || null,
+        }, { transaction: t });
+      }
+      if (devolucion > 0) {
+        await MovimientoCaja.create({
+          ...datosMovimiento, tipo: 'DevolucionTransferencia',
+          descripcion: `Excedente de ${metodo_pago} en venta #${nuevaVenta.id}`,
+          metodo: 'Efectivo', monto: devolucion.toFixed(2),
+        }, { transaction: t });
+      }
 
-      return { venta: nuevaVenta, detalles };
+      return nuevaVenta.id;
     });
 
-    const ventaCompleta = await Venta.findByPk(venta.venta.id, {
-      include: INCLUDE_VENTA,
+    const ventaCompleta = await Venta.findByPk(venta, {
+      include: INCLUDE_VENTA_CON_DEPOSITOS,
     });
 
     return res.status(201).json(presentarVenta(ventaCompleta));
@@ -324,12 +501,22 @@ const registrar = async (req, res) => {
     if (err.status && err.mensaje) {
       return res.status(err.status).json({ mensaje: err.mensaje });
     }
-    // Cubre la ventana de carrera entre el pre-chequeo de arriba y el commit
-    // de la transacción (dos ventas con el mismo N° de autorización enviadas
-    // casi al mismo tiempo) — el unique index de la BD es el que de verdad
-    // lo impide; esto solo traduce ese error a un mensaje entendible.
-    if (err.name === 'SequelizeUniqueConstraintError' && err.fields?.referencia_pago) {
-      return res.status(400).json({ mensaje: 'El N° de autorización ya fue registrado en otra venta' });
+    if (err.name === 'SequelizeUniqueConstraintError' || err.parent?.code === '23505') {
+      if (String(err.parent?.constraint || '').includes('operacion_id')) {
+        try {
+          const anterior = await Venta.findOne({
+            where: { operacion_id: req.body?.operacion_id, usuario_id: req.usuario.id },
+            include: INCLUDE_VENTA_CON_DEPOSITOS,
+          });
+          if (anterior?.solicitud_hash === hashSolicitud) {
+            return res.status(200).json(presentarVenta(anterior));
+          }
+          if (anterior) return res.status(409).json({ mensaje: MSG_REINTENTO_DISTINTO });
+        } catch (lookupError) {
+          console.error('No se pudo consultar el reintento de venta:', lookupError);
+        }
+      }
+      return res.status(409).json({ mensaje: 'Un número de operación, referencia de pago o documento ya fue usado. Revisa el historial antes de intentar de nuevo.' });
     }
     console.error('Error en registrar venta:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
@@ -396,7 +583,7 @@ const listar = async (req, res) => {
 const obtener = async (req, res) => {
   try {
     const venta = await Venta.findByPk(req.params.id, {
-      include: INCLUDE_VENTA,
+      include: INCLUDE_VENTA_CON_DEPOSITOS,
     });
 
     if (!venta) {
@@ -414,43 +601,11 @@ const obtener = async (req, res) => {
   }
 };
 
-const verificarYape = async (req, res) => {
-  try {
-    const venta = await Venta.findByPk(req.params.id);
-
-    if (!venta) {
-      return res.status(404).json({ mensaje: 'Venta no encontrada' });
-    }
-
-    if (venta.metodo_pago !== 'Yape') {
-      return res.status(400).json({ mensaje: 'La venta no es de tipo Yape' });
-    }
-
-    if (venta.yape_verificado) {
-      return res.status(400).json({ mensaje: 'El Yape ya fue verificado anteriormente' });
-    }
-
-    venta.yape_verificado = true;
-    venta.yape_verificado_por = req.usuario.id;
-    venta.yape_verificado_en = new Date();
-    await venta.save();
-
-    const ventaCompleta = await Venta.findByPk(venta.id, {
-      include: INCLUDE_VENTA,
-    });
-
-    return res.status(200).json(presentarVenta(ventaCompleta));
-  } catch (err) {
-    console.error('Error en verificarYape:', err);
-    return res.status(500).json({ mensaje: 'Error interno del servidor' });
-  }
-};
-
 const anular = async (req, res) => {
   try {
-    const { motivo, detalles: decisiones } = req.body;
+    const { motivo, detalles: decisiones, referencia_reembolso } = req.body;
 
-    if (!motivo || !motivo.trim()) {
+    if (typeof motivo !== 'string' || !motivo.trim() || motivo.trim().length > 255) {
       return res.status(400).json({ mensaje: 'El motivo de anulación es obligatorio' });
     }
 
@@ -460,66 +615,105 @@ const anular = async (req, res) => {
     if (!venta) {
       return res.status(404).json({ mensaje: 'Venta no encontrada' });
     }
+    if (req.usuario.rol === 'Vendedor' && venta.usuario_id !== req.usuario.id) {
+      return res.status(403).json({ mensaje: 'Solo puedes devolver tus propias ventas' });
+    }
     if (venta.estado === 'Anulada') {
       return res.status(400).json({ mensaje: 'La venta ya fue anulada' });
     }
 
-    // Anular también sirve como devolución de cliente: por cada producto de
-    // la venta hay que decidir si vuelve a stock vendible (ej. error de
-    // cobro) o no (ej. dañado/vencido) — en ese último caso se exige un
-    // motivo del catálogo de Bajas de Inventario, porque se va a generar una
-    // baja real para que la pérdida aparezca en reportes de mermas.
-    if (!Array.isArray(decisiones)) {
-      return res.status(400).json({ mensaje: 'Debes indicar si cada producto de la venta vuelve a stock' });
+    // Un vendedor solo anula ventas de su turno abierto: una venta de un turno
+    // ya cerrado cambiaría un arqueo que ya se contó y requiere que un
+    // Administrador o Gerente la autorice.
+    if (req.usuario.rol === 'Vendedor') {
+      const turnoPropio = await Turno.findOne({ where: { usuario_id: req.usuario.id, estado: 'Abierto' } });
+      if (!turnoPropio || venta.turno_id !== turnoPropio.id) {
+        return res.status(403).json({ mensaje: 'Esta venta es de un turno ya cerrado. Pide a un Administrador o Gerente que la anule.' });
+      }
     }
-    const decisionPorDetalle = new Map(decisiones.map((d) => [Number(d.id), d]));
+
+    // Por cada línea se indica cuántas unidades se pierden (dañadas/vencidas)
+    // y cuántas vuelven a stock vendible; las perdidas generan una baja real
+    // para que aparezcan en el reporte de mermas.
+    if (!Array.isArray(decisiones)) {
+      return res.status(400).json({ mensaje: 'Debes indicar qué cantidad de cada producto vuelve a stock' });
+    }
+    const decisionPorDetalle = new Map(decisiones.map((d) => [Number(d?.id), d]));
     for (const detalle of venta.detalles) {
       const decision = decisionPorDetalle.get(detalle.id);
       if (!decision) {
-        return res.status(400).json({ mensaje: `Falta indicar si el producto de la línea #${detalle.id} vuelve a stock` });
+        return res.status(400).json({ mensaje: `Falta indicar qué pasa con el producto de la línea #${detalle.id}` });
       }
-      if (decision.reponer_stock === false && !MOTIVOS_PERDIDA_DEVOLUCION.includes(decision.motivo_perdida)) {
+      const perdida = Number(decision.cantidad_perdida ?? 0);
+      if (!Number.isInteger(perdida) || perdida < 0 || perdida > detalle.cantidad) {
+        return res.status(400).json({ mensaje: `La cantidad perdida de la línea #${detalle.id} debe ser un entero entre 0 y ${detalle.cantidad}` });
+      }
+      if (perdida > 0 && !MOTIVOS_PERDIDA_DEVOLUCION.includes(decision.motivo_perdida)) {
         return res.status(400).json({ mensaje: 'El motivo de la pérdida no es válido para un producto que no vuelve a stock' });
       }
     }
 
-    const movimientoVenta = await MovimientoCaja.findOne({ where: { venta_id: venta.id, tipo: 'Venta' } });
-    if (!movimientoVenta) {
-      return res.status(400).json({ mensaje: 'No se puede anular: la venta no tiene un turno de caja asociado' });
+    const movimientosVenta = await MovimientoCaja.findAll({
+      where: { venta_id: venta.id, tipo: { [Op.in]: ['Venta', 'DevolucionTransferencia'] } },
+    });
+    if (!movimientosVenta.some((m) => m.tipo === 'Venta')) {
+      return res.status(400).json({ mensaje: 'La venta no tiene movimientos de caja asociados' });
     }
-
-    const turno = await Turno.findByPk(movimientoVenta.turno_id);
-    if (!turno || turno.estado !== 'Abierto') {
-      return res.status(400).json({ mensaje: 'Solo se pueden anular ventas del turno de caja actualmente abierto' });
+    const plan = planReembolso(movimientosVenta);
+    const reembolsoDigital = ['Yape', 'Plin'].filter((metodo) => plan.devoluciones[metodo] > 0);
+    const referenciaReembolso = leerReferencia(referencia_reembolso);
+    if (reembolsoDigital.length > 0 && !REFERENCIA_PAGO.test(referenciaReembolso)) {
+      return res.status(400).json({ mensaje: `Ingresa el número de operación de la devolución por ${reembolsoDigital.join(' / ')} (6 a 30 letras o dígitos).` });
     }
 
     await sequelize.transaction(async (t) => {
-      // Relee y bloquea la venta dentro de la transacción: cubre la ventana
-      // entre el chequeo de arriba y este punto, por si otra anulación de la
-      // misma venta se coló en el medio (evita revertir el stock y crear el
-      // movimiento de caja de "Anulacion" dos veces). Mismo patrón que ya usa
-      // registrar() con el turno.
-      const ventaLock = await Venta.findByPk(venta.id, { transaction: t, lock: t.LOCK.UPDATE });
+      const opciones = { transaction: t, lock: t.LOCK.UPDATE };
+      let turno = await Turno.findOne({
+        where: { usuario_id: req.usuario.id, estado: 'Abierto' }, ...opciones,
+      });
+      if (!turno && req.usuario.rol !== 'Vendedor') {
+        turno = await Turno.findOne({
+          where: { id: movimientosVenta[0].turno_id, estado: 'Abierto' }, ...opciones,
+        });
+      }
+      if (!turno) {
+        throw { status: 400, mensaje: 'Se necesita un turno de caja abierto para entregar el reembolso.' };
+      }
+
+      const ventaLock = await Venta.findByPk(venta.id, opciones);
       if (ventaLock.estado === 'Anulada') {
         throw { status: 400, mensaje: 'La venta ya fue anulada' };
       }
+      if (plan.efectivoNeto > 0) {
+        const disponible = await efectivoDisponibleEnTurno(turno.id, t);
+        if (Math.round(disponible * 100) < Math.round(plan.efectivoNeto * 100)) {
+          throw { status: 400, mensaje: 'Efectivo insuficiente en caja para entregar el reembolso.' };
+        }
+      }
 
-      // Comparte el orden producto -> lote con salidas, entradas y ajustes.
       const detallesOrdenados = [...venta.detalles].sort((a, b) => a.producto_id - b.producto_id);
+      const productoIds = [...new Set(detallesOrdenados.map((detalle) => detalle.producto_id))];
+      await Producto.findAll({
+        where: { id: { [Op.in]: productoIds } }, order: [['id', 'ASC']], ...opciones,
+      });
+
       for (const detalle of detallesOrdenados) {
-        await Producto.findByPk(detalle.producto_id, { transaction: t, lock: t.LOCK.NO_KEY_UPDATE });
         const decision = decisionPorDetalle.get(detalle.id);
-        if (decision.reponer_stock === false) {
+        const perdida = Number(decision.cantidad_perdida ?? 0);
+        if (perdida > 0) {
           const bajaCreada = await BajaInventario.create({
             producto_id: detalle.producto_id,
-            cantidad: detalle.cantidad,
+            cantidad: perdida,
             motivo: decision.motivo_perdida,
-            motivo_detalle: decision.motivo_perdida_detalle?.trim() || null,
+            motivo_detalle: typeof decision.motivo_perdida_detalle === 'string' ? decision.motivo_perdida_detalle.trim() || null : null,
             usuario_id: req.usuario.id,
             venta_id: venta.id,
           }, { transaction: t });
-          await revertirConsumo({ tipo: 'Venta', referencia_id: detalle.id, reponerStock: false, bajaId: bajaCreada.id }, t);
-        } else {
+          await revertirConsumo({
+            tipo: 'Venta', referencia_id: detalle.id, reponerStock: false, bajaId: bajaCreada.id, cantidad: perdida,
+          }, t);
+        }
+        if (perdida < detalle.cantidad) {
           await revertirConsumo({ tipo: 'Venta', referencia_id: detalle.id }, t);
         }
       }
@@ -530,15 +724,27 @@ const anular = async (req, res) => {
       ventaLock.anulado_en = new Date();
       await ventaLock.save({ transaction: t });
 
-      await MovimientoCaja.create({
-        turno_id:    turno.id,
-        tipo:        'Anulacion',
-        descripcion: `Anulación venta #${venta.id}: ${motivo.trim()}`,
-        metodo:      movimientoVenta.metodo,
-        monto:       movimientoVenta.monto,
-        venta_id:    venta.id,
-        usuario_id:  req.usuario.id,
-      }, { transaction: t });
+      // El dinero sale por el mismo medio por el que entró.
+      const base = { turno_id: turno.id, venta_id: venta.id, usuario_id: req.usuario.id };
+      if (plan.devoluciones.Efectivo > 0) {
+        await MovimientoCaja.create({
+          ...base, tipo: 'ReembolsoVenta', metodo: 'Efectivo', monto: plan.devoluciones.Efectivo.toFixed(2),
+          descripcion: `Reembolso en efectivo · venta #${venta.id}`,
+        }, { transaction: t });
+      }
+      for (const metodo of reembolsoDigital) {
+        await MovimientoCaja.create({
+          ...base, tipo: 'Anulacion', metodo, monto: plan.devoluciones[metodo].toFixed(2),
+          descripcion: `Devolución por ${metodo} · venta #${venta.id}`,
+          referencia_pago: referenciaReembolso,
+        }, { transaction: t });
+      }
+      if (plan.reintegroEfectivo > 0) {
+        await MovimientoCaja.create({
+          ...base, tipo: 'Ingreso', metodo: 'Efectivo', monto: plan.reintegroEfectivo.toFixed(2),
+          descripcion: `Reintegro del excedente entregado · venta #${venta.id}`,
+        }, { transaction: t });
+      }
     });
 
     const ventaCompleta = await Venta.findByPk(venta.id, {
@@ -555,4 +761,4 @@ const anular = async (req, res) => {
   }
 };
 
-module.exports = { registrar, listar, obtener, verificarYape, anular };
+module.exports = { registrar, listar, obtener, anular };
