@@ -1,5 +1,5 @@
-const { Op } = require('sequelize');
-const { Categoria, Producto } = require('../models');
+const { Op, literal, where } = require('sequelize');
+const { sequelize, Categoria, Producto } = require('../models');
 const { presentarCategoria, presentarLista } = require('../presenters/categoria.presenter');
 
 // ─── Listar todas las categorías ──────────────────────────────────────────────
@@ -13,82 +13,58 @@ const listar = async (req, res) => {
   }
 };
 
-// ─── Crear una nueva categoría ────────────────────────────────────────────────
-const crear = async (req, res) => {
+// La clave existe aunque la categoría aún no exista. El bloqueo dura solo
+// hasta terminar la transacción de alta o cambio de nombre.
+async function guardar(req, res, editar) {
   try {
-    const nombre = req.body.nombre?.trim();
-    if (!nombre) {
-      return res.status(400).json({ mensaje: 'El nombre no puede estar vacío' });
+    const nombre = typeof req.body.nombre === 'string' ? req.body.nombre.trim().normalize('NFC') : '';
+    if (!nombre || nombre.length > 255) {
+      return res.status(400).json({ mensaje: 'Ingresa un nombre de categoría de hasta 255 caracteres' });
     }
-
-    // Comparación insensible a mayúsculas/minúsculas (iLike, sin comodines
-    // funciona como igualdad case-insensitive en Postgres): antes el chequeo
-    // era exacto y sin trim, así que "Bebidas", "bebidas" y "Bebidas " con
-    // espacio quedaban como categorías distintas.
-    const existe = await Categoria.findOne({ where: { nombre: { [Op.iLike]: nombre } } });
-    if (existe) {
-      return res.status(400).json({ mensaje: 'La categoría ya existe' });
-    }
-
-    const nueva = await Categoria.create({ nombre });
-    return res.status(201).json(presentarCategoria(nueva));
-  } catch (err) {
-    console.error('Error en crear categoría:', err);
-    return res.status(500).json({ mensaje: 'Error interno del servidor' });
-  }
-};
-
-// ─── Actualizar una categoría ─────────────────────────────────────────────────
-const actualizar = async (req, res) => {
-  try {
-    const categoria = await Categoria.findByPk(req.params.id);
-    if (!categoria) {
-      return res.status(404).json({ mensaje: 'Categoría no encontrada' });
-    }
-
-    if (req.body.nombre !== undefined) {
-      const nombre = req.body.nombre.trim();
-      if (!nombre) {
-        return res.status(400).json({ mensaje: 'El nombre no puede estar vacío' });
-      }
-
-      const existe = await Categoria.findOne({
-        where: { nombre: { [Op.iLike]: nombre }, id: { [Op.ne]: categoria.id } },
+    const guardada = await sequelize.transaction(async transaction => {
+      const clave = nombre.toLowerCase();
+      await sequelize.query('SELECT pg_advisory_xact_lock(7103, hashtext(:clave))', {
+        replacements: { clave }, transaction,
       });
-      if (existe) {
-        return res.status(400).json({ mensaje: 'Ya existe una categoría con ese nombre' });
-      }
-
-      await categoria.update({ nombre });
-    }
-
-    return res.status(200).json(presentarCategoria(categoria));
+      const categoria = editar
+        ? await Categoria.findByPk(req.params.id, { transaction, lock: transaction.LOCK.UPDATE })
+        : null;
+      if (editar && !categoria) throw { status: 404, mensaje: 'Categoría no encontrada' };
+      const existe = await Categoria.findOne({
+        where: {
+          [Op.and]: [where(literal('lower(normalize(btrim("nombre")) COLLATE "und-x-icu")'), clave)],
+          ...(editar ? { id: { [Op.ne]: categoria.id } } : {}),
+        },
+        transaction,
+      });
+      if (existe) throw { status: 400, mensaje: 'Ya existe una categoría con ese nombre' };
+      return editar
+        ? categoria.update({ nombre }, { transaction })
+        : Categoria.create({ nombre }, { transaction });
+    });
+    return res.status(editar ? 200 : 201).json(presentarCategoria(guardada));
   } catch (err) {
-    console.error('Error en actualizar categoría:', err);
+    if (err.status && err.mensaje) return res.status(err.status).json({ mensaje: err.mensaje });
+    console.error('Error al guardar categoría:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
   }
-};
+}
 
-// ─── Eliminar una categoría ───────────────────────────────────────────────────
+const crear = (req, res) => guardar(req, res, false);
+const actualizar = (req, res) => guardar(req, res, true);
+
 const eliminar = async (req, res) => {
   try {
-    const categoria = await Categoria.findByPk(req.params.id);
-    if (!categoria) {
-      return res.status(404).json({ mensaje: 'Categoría no encontrada' });
-    }
-
-    // Verificar que no tenga productos asociados
-    const productoCount = await Producto.count({
-      where: { categoria_id: req.params.id },
+    await sequelize.transaction(async transaction => {
+      const categoria = await Categoria.findByPk(req.params.id, { transaction, lock: transaction.LOCK.UPDATE });
+      if (!categoria) throw { status: 404, mensaje: 'Categoría no encontrada' };
+      const asociado = await Producto.findOne({ attributes: ['id'], where: { categoria_id: categoria.id }, transaction });
+      if (asociado) throw { status: 400, mensaje: 'No se puede eliminar, tiene productos asociados' };
+      await categoria.destroy({ transaction });
     });
-
-    if (productoCount > 0) {
-      return res.status(400).json({ mensaje: 'No se puede eliminar, tiene productos asociados' });
-    }
-
-    await categoria.destroy();
     return res.status(200).json({ mensaje: 'Categoría eliminada' });
   } catch (err) {
+    if (err.status && err.mensaje) return res.status(err.status).json({ mensaje: err.mensaje });
     console.error('Error en eliminar categoría:', err);
     return res.status(500).json({ mensaje: 'Error interno del servidor' });
   }
