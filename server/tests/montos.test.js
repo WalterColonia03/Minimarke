@@ -19,7 +19,7 @@ const modelos = {
     findAll: async () => [],
     findByPk: async (id) => ({ id, activo: true, stock: 10, nombre: 'Producto', precio: precios[id - 1] }),
   },
-  Configuracion: { findByPk: async () => ({ qr_pago: 'data:image/png;base64,AAAA', save: async () => {} }) },
+  Configuracion: { findByPk: async () => ({ igv: 18, qr_pago: 'data:image/png;base64,AAAA', save: async () => {} }) },
   Venta: {
     findOne: async () => null,
     findByPk: async () => ({ ...ventas.at(-1), usuario: { id: 1 }, detalles: [] }),

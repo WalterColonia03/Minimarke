@@ -76,6 +76,7 @@ test('Ventas y turnos simultáneos con PostgreSQL', { skip: !urlPruebas }, async
     return {
       id,
       turno: apertura.datos.id,
+      consultar: idVenta => llamar('GET', '/ventas/' + idVenta),
       vender: (...productos) => llamar('POST', '/ventas', {
         operacion_id: randomUUID(), metodo_pago: 'Efectivo', monto_recibido: 20,
         total_esperado: productos.length * 10,
@@ -105,6 +106,26 @@ test('Ventas y turnos simultáneos con PostgreSQL', { skip: !urlPruebas }, async
       },
     };
   }
+
+  await t.test('migrar dos veces conserva las ventas antiguas sin atribuirles datos actuales', async () => {
+    const { migrar } = require('../scripts/migrar_historial_ventas');
+    const p = await producto('Producto histórico');
+    const v = await Venta.create({ usuario_id: almacen.id, metodo_pago: 'Efectivo', monto_total: 10 });
+    await DetalleVenta.create({ venta_id: v.id, producto_id: p.id, cantidad: 1, precio_unitario: 10, subtotal: 10 });
+    const tabla = sequelize.getQueryInterface();
+    await tabla.removeColumn('ventas', 'emision');
+    await tabla.removeColumn('detalle_ventas', 'producto_original');
+    assert.equal((await migrar(sequelize)).columnas, 0);
+    assert.equal((await migrar(sequelize, true)).columnas, 2);
+    assert.equal((await migrar(sequelize, true)).columnas, 2);
+    const registro = await Venta.findByPk(v.id, { include: ['usuario', { association: 'detalles', include: ['producto'] }] });
+    assert.equal(registro.emision, null);
+    assert.equal(registro.detalles[0].producto_original, null);
+    const historico = require('../presenters/venta.presenter').presentarVenta(registro);
+    assert.equal(historico.emision, null);
+    assert.equal(historico.detalles[0].producto.nombre, 'Producto histórico');
+    assert.equal(Number(historico.monto_total), 10);
+  });
 
   await t.test('las primeras dos ventas de artículos distintos reciben boletas consecutivas', async () => {
     const [uno, dos] = await Promise.all([vendedor(1), vendedor(2)]);
@@ -235,5 +256,50 @@ test('Ventas y turnos simultáneos con PostgreSQL', { skip: !urlPruebas }, async
     assert.equal(turno.estado, 'Cerrado');
     assert.equal(Number(turno.monto_esperado_efectivo), 500);
     assert.equal(Number(turno.diferencia_efectivo), 0);
+  });
+
+  await t.test('el historial conserva los datos del cobro tras cambiar empresa, tasa, vendedor y producto', async () => {
+    const uno = await vendedor(1);
+    const item = await producto('Galletas', 2);
+    const config = await Configuracion.findByPk(1);
+    await config.update({ nombre_empresa: 'Tienda original', direccion: 'Av. Uno', ruc: '20111111111',
+      telefono: '900000001', serie_boleta: 'B004', igv: 18, qr_pago: 'QR de prueba' });
+    const ruta = '/productos/' + item.id;
+    assert.equal((await almacen.llamar('PUT', ruta, { codigo_barras: '012345' })).estado, 200);
+    const venta = await uno.vender(item);
+    assert.equal(venta.estado, 201);
+    await config.update({ nombre_empresa: 'Otra empresa', direccion: 'Av. Dos', ruc: '20222222222',
+      telefono: '900000002', serie_boleta: 'B005', igv: 0 });
+    await Usuario.update({ nombre: 'Otro nombre' }, { where: { id: uno.id } });
+    assert.equal((await almacen.llamar('PUT', ruta, {
+      nombre: 'Galletas nuevas', marca: 'Cambio', codigo_barras: '654321',
+    })).estado, 200);
+    const original = venta.datos;
+    const historico = (await uno.consultar(original.id)).datos;
+    assert.equal(historico.detalles[0].producto.nombre, 'Galletas');
+    assert.equal(historico.detalles[0].producto.marca, 'QA');
+    assert.equal(historico.detalles[0].producto.codigo_barras, '012345');
+    assert.equal(historico.usuario.nombre, 'Vendedor 1');
+    assert.equal(historico.serie_comprobante, 'B004');
+    assert.deepEqual(historico.emision, {
+      empresa: { nombre: 'Tienda original', direccion: 'Av. Uno', ruc: '20111111111', telefono: '900000001' },
+      igv_porcentaje: 18, base_centimos: 847, igv_centimos: 153,
+    });
+    assert.deepEqual(historico.emision, original.emision);
+    const listado = (await uno.historial()).datos.data[0];
+    assert.deepEqual(listado.detalles, original.detalles);
+    assert.deepEqual(listado.emision, original.emision);
+    const otra = (await uno.vender(item)).datos;
+    assert.equal(otra.emision.empresa.nombre, 'Otra empresa');
+    assert.equal(otra.emision.igv_porcentaje, 0);
+    assert.equal(otra.emision.igv_centimos, 0);
+    assert.equal(otra.emision.base_centimos, 1000);
+    assert.equal(otra.detalles[0].producto.nombre, 'Galletas nuevas');
+    const anulacion = await uno.devolver(original);
+    assert.equal(anulacion.estado, 200);
+    assert.equal(anulacion.datos.estado, 'Anulada');
+    assert.deepEqual(anulacion.datos.emision, original.emision);
+    assert.deepEqual(anulacion.datos.detalles, original.detalles);
+    await item.verificarStock(1);
   });
 });

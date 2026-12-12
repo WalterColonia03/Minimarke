@@ -7,7 +7,6 @@ import useToast from '../../hooks/useToast';
 import { useAuth } from '../../context/AuthContext';
 import { rolSatisface } from '../../utils/roles';
 import { useStockSync } from '../../context/StockSyncContext';
-import { useConfiguracion } from '../../hooks/useConfiguracion';
 import { generarComprobantePDF, construirNumeroComprobante } from '../../utils/comprobante';
 import { obtenerEstadoDocumentoInterno } from '../../utils/estadoDocumento';
 
@@ -17,7 +16,6 @@ const MOTIVOS_PERDIDA = ['Vencido', 'Dañado', 'Otro'];
 export default function HistorialVentasPage() {
   const { usuario } = useAuth();
   const { notificarCambioStock } = useStockSync();
-  const { empresa, igv } = useConfiguracion();
   const puedeAnular = rolSatisface(usuario?.rol, ['Administrador', 'Gerente', 'Vendedor']);
   const { toast, mostrarExito, mostrarError, cerrar } = useToast();
 
@@ -97,7 +95,7 @@ export default function HistorialVentasPage() {
       const { data } = await api.get(`/ventas/${id}`);
       setDetalleVenta(data);
     } catch (err) {
-      setError('Error al carrar detalle de venta');
+      setError('Error al cargar el detalle de venta');
     }
   };
 
@@ -111,7 +109,7 @@ export default function HistorialVentasPage() {
         mostrarError('La venta fue anulada. La descarga como documento vigente quedó inhabilitada.');
         return;
       }
-      await generarComprobantePDF(estadoActualizado, empresa, igv);
+      await generarComprobantePDF(estadoActualizado);
     } catch (err) {
       mostrarError(err.message || 'Error al generar el comprobante PDF');
     } finally {
@@ -257,8 +255,8 @@ export default function HistorialVentasPage() {
                     <tr key={v.id} className="border-b border-gray-50 transition-colors hover:bg-gray-50">
                       <td className="px-4 py-3 font-medium text-gray-800">#{String(v.id).padStart(6, '0')}</td>
                       <td className="px-4 py-3 text-gray-600">
-                        <div>{new Date(v.createdAt).toLocaleDateString('es-PE')}</div>
-                        <div className="text-xs text-gray-400">{new Date(v.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</div>
+                        <div>{new Date(v.createdAt).toLocaleDateString('es-PE', { timeZone: 'America/Lima' })}</div>
+                        <div className="text-xs text-gray-400">{new Date(v.createdAt).toLocaleTimeString('es-PE', { timeZone: 'America/Lima', hour: '2-digit', minute: '2-digit' })}</div>
                       </td>
                       <td className="px-4 py-3 text-gray-600">{v.usuario?.nombre || '-'}</td>
                       <td className="px-4 py-3">
@@ -275,7 +273,7 @@ export default function HistorialVentasPage() {
                       <td className="px-4 py-3 text-center">
                         {v.metodo_pago !== 'Efectivo' ? (
                           v.pago_digital_verificado ? (
-                            <span className="inline-flex items-center gap-1 text-xs text-emerald-600" title={v.yape_verificado_en ? `Verificado: ${new Date(v.yape_verificado_en).toLocaleString('es-PE')}` : ''}>
+                            <span className="inline-flex items-center gap-1 text-xs text-emerald-600" title={v.yape_verificado_en ? `Verificado: ${new Date(v.yape_verificado_en).toLocaleString('es-PE', { timeZone: 'America/Lima' })}` : ''}>
                               <CheckCircle className="h-3.5 w-3.5" />
                               Sí
                             </span>
@@ -362,12 +360,12 @@ export default function HistorialVentasPage() {
       {/* Modal detalle */}
       {detalleVenta && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={() => setDetalleVenta(null)}>
-          <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+          <div className="max-h-[94dvh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
             <div className="mb-4 flex items-center justify-between">
               <div>
                 <h2 className="text-lg font-bold text-gray-800">Venta #{String(detalleVenta.id).padStart(6, '0')}</h2>
                 <p className="text-xs text-gray-400">
-                  {detalleVenta.tipo_comprobante === 'Factura' ? 'Factura' : 'Boleta'} {construirNumeroComprobante(detalleVenta, empresa)}
+                  {detalleVenta.tipo_comprobante === 'Factura' ? 'Factura' : 'Boleta'} {construirNumeroComprobante(detalleVenta)}
                   {detalleVenta.tipo_comprobante !== 'Factura' && detalleVenta.cliente_numero_documento
                     ? ` · ${detalleVenta.cliente_tipo_documento} ${detalleVenta.cliente_numero_documento} · ${detalleVenta.cliente_nombre || ''}`
                     : ''}
@@ -379,13 +377,23 @@ export default function HistorialVentasPage() {
             </div>
 
             <div className="space-y-3 text-sm">
+              {detalleVenta.emision ? (
+                <div className="break-words rounded-lg bg-gray-50 p-3 text-xs text-gray-700">
+                  <p className="font-semibold">{detalleVenta.emision.empresa.nombre}</p>
+                  <p>RUC {detalleVenta.emision.empresa.ruc} · IGV {detalleVenta.emision.igv_porcentaje}% · S/ {(detalleVenta.emision.igv_centimos / 100).toFixed(2)}</p>
+                </div>
+              ) : (
+                <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-900">
+                  Registro histórico parcial. Faltan el emisor y el IGV originales. Los nombres del vendedor y los productos provienen de las fichas actuales.
+                </p>
+              )}
               {detalleVenta.estado === 'Anulada' && (
                 <div className="rounded-lg bg-red-50 p-3 text-red-700">
                   <p className="text-xs font-semibold uppercase tracking-wide">Venta y {detalleVenta.tipo_comprobante === 'Factura' ? 'factura' : 'boleta'} interna anuladas</p>
                   <p className="mt-1">{detalleVenta.motivo_anulacion}</p>
                   <p className="mt-1 text-xs text-red-500">
                     Por {detalleVenta.anulado_por?.nombre || '-'}
-                    {detalleVenta.anulado_en ? ` el ${new Date(detalleVenta.anulado_en).toLocaleString('es-PE')}` : ''}
+                    {detalleVenta.anulado_en ? ` el ${new Date(detalleVenta.anulado_en).toLocaleString('es-PE', { timeZone: 'America/Lima' })}` : ''}
                   </p>
                   <p className="mt-2 text-xs font-semibold">{obtenerEstadoDocumentoInterno(detalleVenta).etiqueta} · descarga como vigente inhabilitada.</p>
                   <p className="mt-1 text-xs">Este sistema no comunica anulaciones a SUNAT. Si se emitió un CPE en otro proveedor, debe anularse con ese emisor.</p>
@@ -394,7 +402,7 @@ export default function HistorialVentasPage() {
               <div className="grid grid-cols-2 gap-3 rounded-lg bg-gray-50 p-3">
                 <div>
                   <span className="text-xs text-gray-500">Fecha</span>
-                  <p className="font-medium">{new Date(detalleVenta.createdAt).toLocaleDateString('es-PE')} {new Date(detalleVenta.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</p>
+                  <p className="font-medium">{new Date(detalleVenta.createdAt).toLocaleDateString('es-PE', { timeZone: 'America/Lima' })} {new Date(detalleVenta.createdAt).toLocaleTimeString('es-PE', { timeZone: 'America/Lima', hour: '2-digit', minute: '2-digit' })}</p>
                 </div>
                 <div>
                   <span className="text-xs text-gray-500">Cajero</span>
@@ -433,7 +441,7 @@ export default function HistorialVentasPage() {
                     {detalleVenta.yape_verificado_en && (
                       <div className="col-span-2">
                         <span className="text-xs text-gray-500">Verificado el</span>
-                        <p className="font-medium">{new Date(detalleVenta.yape_verificado_en).toLocaleString('es-PE')}</p>
+                        <p className="font-medium">{new Date(detalleVenta.yape_verificado_en).toLocaleString('es-PE', { timeZone: 'America/Lima' })}</p>
                       </div>
                     )}
                     {Number(detalleVenta.monto_efectivo) > 0 && (
