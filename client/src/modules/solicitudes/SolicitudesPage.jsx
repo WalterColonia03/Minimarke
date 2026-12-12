@@ -9,6 +9,7 @@ import { rolSatisface } from '../../utils/roles';
 import Breadcrumb from '../../components/Breadcrumb';
 import Spinner from '../../components/Spinner';
 import Toast from '../../components/Toast';
+import { cambioSolicitud, consultarSolicitudes, datosRecepcion, incorporarOperacion } from './estadoSolicitudes.js';
 import useToast from '../../hooks/useToast';
 
 const ESTADOS = ['Todos', 'Pendiente', 'Aprobada', 'Rechazada', 'Completada', 'Cancelada'];
@@ -20,6 +21,8 @@ const BADGE_COLORS = {
   Completada: 'bg-[#f3f4f6] text-[#6b7280]',
   Cancelada: 'bg-slate-100 text-slate-700',
 };
+
+const avisoCambio = 'La solicitud o su ficha cambiaron. Cierra este formulario y revisa la lista antes de continuar.';
 
 function ModalCrearSolicitud({ abierto, onCerrar, productos, proveedores, onCreada, onConflicto }) {
   const [coincidencia, setCoincidencia] = useState(null);
@@ -34,6 +37,8 @@ function ModalCrearSolicitud({ abierto, onCerrar, productos, proveedores, onCrea
   const enviandoRef = useRef(false);
 
   const productoSeleccionado = productos.find((p) => p.id === Number(productoId));
+  const seleccionInactiva = (productoId && !productoSeleccionado) ||
+    (proveedorId && !proveedores.some(p => p.id === Number(proveedorId)));
   // Advertencia no bloqueante: el producto ya tiene un proveedor habitual
   // registrado (Producto.proveedor_id), pero no hay catálogo de "qué
   // productos maneja cada proveedor" en el modelo, así que no se puede
@@ -62,23 +67,23 @@ function ModalCrearSolicitud({ abierto, onCerrar, productos, proveedores, onCrea
   const handleProductoChange = (id) => {
     setProductoId(id);
     const producto = productos.find((p) => p.id === Number(id));
-    setProveedorId(producto?.proveedor ? String(producto.proveedor.id) : '');
+    setProveedorId(proveedores.some(p => p.id === producto?.proveedor?.id) ? String(producto.proveedor.id) : '');
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (enviandoRef.current || (coincidencia && !confirmado)) return;
+    if (enviandoRef.current || seleccionInactiva || (coincidencia && !confirmado)) return;
     enviandoRef.current = true;
     setEnviando(true);
     setError('');
     try {
-      await api.post('/inventario/solicitudes', {
+      const { data } = await api.post('/inventario/solicitudes', {
         producto_id: productoId,
         cantidad: Number(cantidad),
         proveedor_id: proveedorId || undefined,
         confirmado_sobre_id: confirmado ? coincidencia : undefined,
       });
-      onCreada();
+      onCreada(data);
     } catch (err) {
       setCoincidencia(err.response?.data?.solicitud_abierta_id ?? null);
       if ([404, 409].includes(err.response?.status)) onConflicto();
@@ -110,6 +115,7 @@ function ModalCrearSolicitud({ abierto, onCerrar, productos, proveedores, onCrea
               className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
             >
               <option value="">Seleccionar...</option>
+              {productoId && !productoSeleccionado && <option value={productoId} disabled>Producto no disponible</option>}
               {productos.map((p) => (
                 <option key={p.id} value={p.id}>{p.nombre} - {p.marca} · {p.codigo_barras || '#' + p.id} (Stock: {p.stock})</option>
               ))}
@@ -133,6 +139,8 @@ function ModalCrearSolicitud({ abierto, onCerrar, productos, proveedores, onCrea
               className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
             >
               <option value="">Seleccionar...</option>
+              {proveedorId && !proveedores.some(p => p.id === Number(proveedorId)) &&
+                <option value={proveedorId} disabled>Proveedor no disponible</option>}
               {proveedores.map((p) => (
                 <option key={p.id} value={p.id}>{p.nombre}</option>
               ))}
@@ -143,6 +151,7 @@ function ModalCrearSolicitud({ abierto, onCerrar, productos, proveedores, onCrea
               </p>
             )}
           </div>
+          {seleccionInactiva && <p role="alert" className="text-sm text-red-700">El producto o proveedor ya no está disponible. Actualiza la selección.</p>}
           {error && <div role="alert" className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-700">{error}</div>}
           {coincidencia && (
             <label className="flex items-start gap-2 text-sm text-gray-800">
@@ -153,7 +162,7 @@ function ModalCrearSolicitud({ abierto, onCerrar, productos, proveedores, onCrea
           )}
           <div className="flex justify-end">
             <button
-              type="submit" disabled={enviando || (coincidencia && !confirmado)}
+              type="submit" disabled={enviando || !!seleccionInactiva || (coincidencia && !confirmado)}
               className="flex items-center gap-2 rounded-lg bg-[#6366f1] px-4 py-2 text-sm text-white transition-colors hover:bg-indigo-600 disabled:opacity-70"
             >
               {enviando && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -166,7 +175,7 @@ function ModalCrearSolicitud({ abierto, onCerrar, productos, proveedores, onCrea
   );
 }
 
-function ModalAprobar({ abierto, onCerrar, solicitud, productos, proveedores, onAprobada }) {
+function ModalAprobar({ abierto, onCerrar, solicitud, productos, proveedores, onAprobada, desactualizada, recargar }) {
   const [proveedorId, setProveedorId] = useState('');
   const [fechaEstimada, setFechaEstimada] = useState('');
   const [enviando, setEnviando] = useState(false);
@@ -191,7 +200,11 @@ function ModalAprobar({ abierto, onCerrar, solicitud, productos, proveedores, on
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (enviandoRef.current) return;
+    if (enviandoRef.current || desactualizada) return;
+    if (proveedorId && !proveedores.some(p => p.id === Number(proveedorId))) {
+      setError('Selecciona un proveedor activo o indica que no hay proveedor.');
+      return;
+    }
     if (!fechaEstimada || fechaEstimada < fechaPeruISO()) {
       setError('La fecha estimada no puede ser anterior a hoy');
       return;
@@ -200,12 +213,13 @@ function ModalAprobar({ abierto, onCerrar, solicitud, productos, proveedores, on
     setEnviando(true);
     setError('');
     try {
-      await api.patch(`/inventario/solicitudes/${solicitud.id}/aprobar`, {
+      const { data } = await api.patch(`/inventario/solicitudes/${solicitud.id}/aprobar`, {
         proveedor_id: proveedorId,
         fecha_estimada: fechaEstimada,
       });
-      onAprobada();
+      onAprobada(data);
     } catch (err) {
+      if ([404, 409].includes(err.response?.status)) recargar();
       setError(err.response?.data?.mensaje || err.response?.data?.message || 'Error al aprobar solicitud');
     } finally {
       enviandoRef.current = false;
@@ -216,14 +230,15 @@ function ModalAprobar({ abierto, onCerrar, solicitud, productos, proveedores, on
   if (!abierto || !solicitud) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={onCerrar}>
-      <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={enviando ? undefined : onCerrar}>
+      <div className="max-h-[95dvh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-lg font-bold text-gray-800">Aprobar Solicitud</h2>
-          <button onClick={onCerrar} className="text-gray-400 hover:text-gray-600"><X className="h-5 w-5" /></button>
+          <button disabled={enviando} onClick={onCerrar} aria-label="Cerrar" className="text-gray-400 hover:text-gray-600"><X className="h-5 w-5" /></button>
         </div>
         <div className="mb-4 space-y-1 rounded-lg bg-gray-50 p-3 text-sm">
           <p><span className="font-medium text-gray-700">Producto:</span> {solicitud.producto?.nombre} - {solicitud.producto?.marca}</p>
+          <p className="text-xs text-gray-600">Solicitud #{solicitud.id} · Producto {solicitud.producto?.codigo_barras || '#' + solicitud.producto?.id}</p>
           <p><span className="font-medium text-gray-700">Cantidad solicitada:</span> {solicitud.cantidad} und(s)</p>
         </div>
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -237,8 +252,8 @@ function ModalAprobar({ abierto, onCerrar, solicitud, productos, proveedores, on
               className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
             >
               <option value="">Sin proveedor registrado</option>
-              {solicitud.proveedor?.activo === false && (
-                <option value={solicitud.proveedor.id} disabled>{solicitud.proveedor.nombre} (inactivo)</option>
+              {proveedorId && !proveedores.some(p => p.id === Number(proveedorId)) && (
+                <option value={proveedorId} disabled>Proveedor no disponible</option>
               )}
               {proveedores.map((p) => (
                 <option key={p.id} value={p.id}>{p.nombre}</option>
@@ -260,10 +275,10 @@ function ModalAprobar({ abierto, onCerrar, solicitud, productos, proveedores, on
               className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
             />
           </div>
-          {error && <div className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-600">{error}</div>}
+          {(desactualizada || error) && <div role="alert" className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-700">{desactualizada ? avisoCambio : error}</div>}
           <div className="flex justify-end">
             <button
-              type="submit" disabled={enviando || (solicitud.proveedor?.activo === false && proveedorId === String(solicitud.proveedor.id))}
+              type="submit" disabled={enviando || desactualizada || (solicitud.proveedor?.activo === false && proveedorId === String(solicitud.proveedor.id))}
               className="flex items-center gap-2 rounded-lg bg-[#10b981] px-4 py-2 text-sm text-white transition-colors hover:bg-emerald-600 disabled:opacity-70"
             >
               {enviando && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -276,7 +291,7 @@ function ModalAprobar({ abierto, onCerrar, solicitud, productos, proveedores, on
   );
 }
 
-function ModalCerrarSolicitud({ abierto, onCerrar, solicitud, onCerrada, cancelar }) {
+function ModalCerrarSolicitud({ abierto, onCerrar, solicitud, onCerrada, cancelar, desactualizada, recargar }) {
   const accion = cancelar ? 'Cancelar' : 'Rechazar';
   const [motivo, setMotivo] = useState('');
   const [enviando, setEnviando] = useState(false);
@@ -292,16 +307,17 @@ function ModalCerrarSolicitud({ abierto, onCerrar, solicitud, onCerrada, cancela
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (enviandoRef.current || !motivo.trim()) return;
+    if (enviandoRef.current || desactualizada || !motivo.trim()) return;
     enviandoRef.current = true;
     setEnviando(true);
     setError('');
     try {
-      await api.patch(`/inventario/solicitudes/${solicitud.id}/${accion.toLowerCase()}`, {
+      const { data } = await api.patch(`/inventario/solicitudes/${solicitud.id}/${accion.toLowerCase()}`, {
         [cancelar ? 'motivo_cancelacion' : 'motivo_rechazo']: motivo.trim(),
       });
-      onCerrada();
+      onCerrada(data);
     } catch (err) {
+      if ([404, 409].includes(err.response?.status)) recargar();
       setError(err.response?.data?.mensaje || err.response?.data?.message || `Error al ${accion.toLowerCase()} la solicitud`);
     } finally {
       enviandoRef.current = false;
@@ -312,14 +328,15 @@ function ModalCerrarSolicitud({ abierto, onCerrar, solicitud, onCerrada, cancela
   if (!abierto || !solicitud) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={onCerrar}>
-      <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={enviando ? undefined : onCerrar}>
+      <div className="max-h-[95dvh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-lg font-bold text-gray-800">{accion} solicitud</h2>
-          <button onClick={onCerrar} className="text-gray-400 hover:text-gray-600"><X className="h-5 w-5" /></button>
+          <button disabled={enviando} onClick={onCerrar} aria-label="Cerrar" className="text-gray-400 hover:text-gray-600"><X className="h-5 w-5" /></button>
         </div>
         <div className="mb-4 space-y-1 rounded-lg bg-gray-50 p-3 text-sm">
           <p><span className="font-medium text-gray-700">Producto:</span> {solicitud.producto?.nombre} - {solicitud.producto?.marca}</p>
+          <p className="text-xs text-gray-600">Solicitud #{solicitud.id} · Producto {solicitud.producto?.codigo_barras || '#' + solicitud.producto?.id}</p>
           <p><span className="font-medium text-gray-700">Cantidad solicitada:</span> {solicitud.cantidad} und(s)</p>
         </div>
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -335,10 +352,10 @@ function ModalCerrarSolicitud({ abierto, onCerrar, solicitud, onCerrada, cancela
               className="w-full resize-none rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
             />
           </div>
-          {error && <div className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-600">{error}</div>}
+          {(desactualizada || error) && <div role="alert" className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-700">{desactualizada ? avisoCambio : error}</div>}
           <div className="flex justify-end">
             <button
-              type="submit" disabled={enviando || !motivo.trim()}
+              type="submit" disabled={enviando || desactualizada || !motivo.trim()}
               className="flex items-center gap-2 rounded-lg bg-[#ef4444] px-4 py-2 text-sm text-white transition-colors hover:bg-red-600 disabled:opacity-70"
             >
               {enviando && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -353,9 +370,10 @@ function ModalCerrarSolicitud({ abierto, onCerrar, solicitud, onCerrada, cancela
 
 const DIAS_ALERTA_VENCIMIENTO_CERCANO = 7;
 
-function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada, onYaRecibida }) {
+function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada, desactualizada, recargar }) {
   const [fechaVencimiento, setFechaVencimiento] = useState('');
   const [cantidadRecibida, setCantidadRecibida] = useState('');
+  const [codigoLote, setCodigoLote] = useState('');
   const [costoUnitario, setCostoUnitario] = useState('');
   const [enviando, setEnviando] = useState(false);
   const [error, setError] = useState('');
@@ -375,6 +393,7 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada, onYaRecibi
       setFechaVencimiento('');
       setCantidadRecibida('');
       setCostoUnitario('');
+      setCodigoLote('');
       setError('');
     }
   }, [abierto, solicitud]);
@@ -383,7 +402,7 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada, onYaRecibi
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (enviandoRef.current) return;
+    if (enviandoRef.current || desactualizada) return;
     const cr = Number(cantidadRecibida);
     if (!Number.isInteger(cr) || cr < 1 || cr > solicitud.cantidad) {
       setError('Ingresa la cantidad recibida, entre 1 y la cantidad aprobada');
@@ -403,18 +422,14 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada, onYaRecibi
     setEnviando(true);
     setError('');
     try {
-      const { data } = await api.patch(`/inventario/solicitudes/${solicitud.id}/completar`, {
-        cantidad_recibida: cr,
-        costo_unitario: costoUnitario || null,
-        fecha_vencimiento: manejaVencimiento ? (fechaVencimiento || null) : null,
-      });
+      const { data } = await api.patch(`/inventario/solicitudes/${solicitud.id}/completar`, datosRecepcion({
+        cantidad: cr, costo: costoUnitario, lote: codigoLote,
+        vencimiento: fechaVencimiento, manejaVencimiento,
+      }));
       onCompletada(data);
     } catch (err) {
-      if (err.response?.status === 409) {
-        onYaRecibida(err.response.data.mensaje);
-      } else {
-        setError(err.response?.data?.mensaje || 'No se pudo confirmar la recepción. Puedes volver a intentarlo.');
-      }
+      if ([400, 404, 409].includes(err.response?.status)) recargar();
+      setError(err.response?.data?.mensaje || 'No se pudo confirmar la recepción. Revisa la lista antes de reintentar.');
     } finally {
       enviandoRef.current = false;
       setEnviando(false);
@@ -423,16 +438,17 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada, onYaRecibi
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-      <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+      <div className="max-h-[95dvh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-lg font-bold text-gray-800">Registrar Entrada</h2>
-          <button onClick={onCerrar} className="text-gray-400 hover:text-gray-600">
+          <button disabled={enviando} onClick={onCerrar} aria-label="Cerrar" className="text-gray-400 hover:text-gray-600">
             <X className="h-5 w-5" />
           </button>
         </div>
 
         <div className="mb-4 space-y-1 rounded-lg bg-gray-50 p-3 text-sm">
-          <p><span className="font-medium text-gray-700">Producto:</span> {solicitud.producto?.nombre}</p>
+          <p><span className="font-medium text-gray-700">Producto:</span> {solicitud.producto?.nombre} - {solicitud.producto?.marca}</p>
+          <p className="text-xs text-gray-600">Solicitud #{solicitud.id} · Producto {solicitud.producto?.codigo_barras || '#' + solicitud.producto?.id}</p>
           <p><span className="font-medium text-gray-700">Cantidad solicitada:</span> {solicitud.cantidad} und(s)</p>
           {solicitud.proveedor && (
             <p><span className="font-medium text-gray-700">Proveedor:</span> {solicitud.proveedor.nombre}</p>
@@ -460,6 +476,13 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada, onYaRecibi
               </p>
             )}
           </div>
+
+          <label className="block text-sm font-medium text-gray-700">
+            Código del lote recibido (opcional)
+            <input type="text" maxLength={100} value={codigoLote}
+              onChange={e => setCodigoLote(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-gray-200 px-4 py-2 text-sm" />
+          </label>
 
           <div>
             <label className="mb-1 block text-sm font-medium text-gray-700">
@@ -495,19 +518,19 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada, onYaRecibi
             )}
           </div>
 
-          {error && <div className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-600">{error}</div>}
+          {(desactualizada || error) && <div role="alert" className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-700">{desactualizada ? avisoCambio : error}</div>}
 
           <div className="flex justify-end gap-3">
             <button
               type="button"
-              onClick={onCerrar}
+              disabled={enviando} onClick={onCerrar}
               className="rounded-lg bg-gray-100 px-4 py-2 text-sm text-gray-700 transition-colors hover:bg-gray-200"
             >
               Cancelar
             </button>
             <button
               type="submit"
-              disabled={enviando}
+              disabled={enviando || desactualizada}
               className="flex items-center gap-2 rounded-lg bg-[#6366f1] px-4 py-2 text-sm text-white transition-colors hover:bg-indigo-600 disabled:opacity-70"
             >
               {enviando && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -522,7 +545,7 @@ function ModalCompletar({ abierto, onCerrar, solicitud, onCompletada, onYaRecibi
 
 export default function SolicitudesPage() {
   const { usuario } = useAuth();
-  const { toast, mostrarExito, mostrarError, cerrar } = useToast();
+  const { toast, mostrarExito, cerrar } = useToast();
   const { stockVersion, notificarCambioStock } = useStockSync();
   const rol = usuario?.rol;
   const puedeDecidir = rolSatisface(rol, ['Administrador', 'Gerente']);
@@ -542,30 +565,34 @@ export default function SolicitudesPage() {
   const [solicitudSeleccionada, setSolicitudSeleccionada] = useState(null);
   const [modalCompletar, setModalCompletar] = useState(null);
 
-  const cargarDatos = async (silencioso = false) => {
-    if (!silencioso) setLoading(true);
-    setError('');
-    try {
-      const [rS, rP, rProv] = await Promise.all([
-        api.get('/inventario/solicitudes'),
-        api.get('/productos/activos'),
-        api.get('/proveedores?soloActivos=true'),
-      ]);
-      setSolicitudes(Array.isArray(rS.data) ? rS.data : []);
-      setProductos(Array.isArray(rP.data) ? rP.data : []);
-      setProveedores(Array.isArray(rProv.data) ? rProv.data : []);
-    } catch (err) {
-      if (!silencioso) setError(err.response?.data?.mensaje || 'Error al cargar datos');
-    } finally {
-      if (!silencioso) setLoading(false);
-    }
+  const [revision, setRevision] = useState(0);
+  const recargar = () => setRevision(v => v + 1);
+  useEffect(() => {
+    const controlador = new AbortController();
+    const { signal } = controlador;
+    consultarSolicitudes(api, signal)
+      .then(datos => {
+        if (!datos || signal.aborted) return;
+        setSolicitudes(datos.solicitudes);
+        setProductos(datos.productos);
+        setProveedores(datos.proveedores);
+        setError('');
+      })
+      .catch(err => {
+        if (!signal.aborted) setError(err.response?.data?.mensaje || 'No se pudo actualizar la lista. Los datos pueden estar desactualizados.');
+      })
+      .finally(() => { if (!signal.aborted) setLoading(false); });
+    return () => controlador.abort();
+  }, [stockVersion, revision]);
+
+  // No ofrecer de nuevo la operación durante la espera del siguiente sondeo.
+  const reflejarOperacion = (datos) => {
+    setSolicitudes(previas => incorporarOperacion(previas, datos));
+    notificarCambioStock();
   };
 
-  const primeraCargaRef = useRef(true);
-  useEffect(() => {
-    cargarDatos(!primeraCargaRef.current);
-    primeraCargaRef.current = false;
-  }, [stockVersion]);
+  const cambioDecision = cambioSolicitud(solicitudSeleccionada, solicitudes);
+  const cambioRecepcion = cambioSolicitud(modalCompletar, solicitudes);
 
   const solicitudesFiltradas = solicitudes.filter((s) =>
     (!solicitudFiltro || String(s.id) === solicitudFiltro) && (filtroEstado === 'Todos' || s.estado === filtroEstado)
@@ -596,7 +623,9 @@ export default function SolicitudesPage() {
       </div>
 
       {error && (
-        <div className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">{error}</div>
+        <div role="alert" className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">
+          {error} <button className="underline" type="button" onClick={recargar}>Reintentar</button>
+        </div>
       )}
 
       {solicitudFiltro && (
@@ -637,7 +666,7 @@ export default function SolicitudesPage() {
                 <th className="px-4 py-3 font-medium">Proveedor</th>
                 <th className="px-4 py-3 font-medium">Fecha Est.</th>
                 <th className="px-4 py-3 font-medium">Solicitante</th>
-                <th className="px-4 py-3 font-medium">Aprobado por</th>
+                <th className="px-4 py-3 font-medium">Aprobó o rechazó</th>
                 <th className="px-4 py-3 font-medium">Acciones</th>
               </tr>
             </thead>
@@ -666,7 +695,7 @@ export default function SolicitudesPage() {
                         {solicitudes.filter((seguimiento) => seguimiento.solicitud_origen_id === s.id).map((seguimiento) => (
                           <Link key={seguimiento.id} className="block text-xs text-indigo-700 hover:underline"
                             to={`/solicitudes?solicitud=${seguimiento.id}`} onClick={() => setFiltroEstado('Todos')}>
-                            Faltante: #{seguimiento.id} ({seguimiento.cantidad})
+                            Saldo de {seguimiento.cantidad} · #{seguimiento.id} · {seguimiento.estado}
                           </Link>
                         ))}
                       </>
@@ -760,15 +789,16 @@ export default function SolicitudesPage() {
 
       <ModalCrearSolicitud
         abierto={modalCrear}
-        onConflicto={() => cargarDatos(true)}
+        onConflicto={recargar}
         onCerrar={() => setModalCrear(false)}
         productos={productos}
         proveedores={proveedores}
-        onCreada={() => {
+        onCreada={(data) => {
           setModalCrear(false);
+          setSearchParams({});
+          setFiltroEstado('Pendiente');
           mostrarExito('Solicitud creada correctamente');
-          cargarDatos();
-          notificarCambioStock();
+          reflejarOperacion(data);
         }}
       />
 
@@ -776,14 +806,15 @@ export default function SolicitudesPage() {
         abierto={modalAprobar}
         onCerrar={() => { setModalAprobar(false); setSolicitudSeleccionada(null); }}
         solicitud={solicitudSeleccionada}
+        desactualizada={cambioDecision}
+        recargar={recargar}
         productos={productos}
         proveedores={proveedores}
-        onAprobada={() => {
+        onAprobada={(data) => {
           setModalAprobar(false);
           setSolicitudSeleccionada(null);
           mostrarExito('Solicitud aprobada correctamente');
-          cargarDatos();
-          notificarCambioStock();
+          reflejarOperacion(data);
         }}
       />
 
@@ -792,12 +823,13 @@ export default function SolicitudesPage() {
         cancelar={accionCerrar === 'cancelar'}
         onCerrar={() => { setAccionCerrar(null); setSolicitudSeleccionada(null); }}
         solicitud={solicitudSeleccionada}
-        onCerrada={() => {
+        desactualizada={cambioDecision}
+        recargar={recargar}
+        onCerrada={(data) => {
           mostrarExito(accionCerrar === 'cancelar' ? 'Solicitud cancelada' : 'Solicitud rechazada');
           setAccionCerrar(null);
           setSolicitudSeleccionada(null);
-          cargarDatos();
-          notificarCambioStock();
+          reflejarOperacion(data);
         }}
       />
 
@@ -805,24 +837,23 @@ export default function SolicitudesPage() {
         abierto={!!modalCompletar}
         onCerrar={() => setModalCompletar(null)}
         solicitud={modalCompletar}
-        onYaRecibida={(mensaje) => {
-          setModalCompletar(null);
-          mostrarError(mensaje);
-          cargarDatos();
-          notificarCambioStock();
-        }}
+        desactualizada={cambioRecepcion}
+        recargar={recargar}
         onCompletada={(data) => {
           setModalCompletar(null);
+          if (data?.solicitud_seguimiento) {
+            setSearchParams({ solicitud: String(data.solicitud_seguimiento.id) });
+            setFiltroEstado('Todos');
+          }
           // Si llegó menos de lo pedido, el backend generó automáticamente
           // una solicitud "Pendiente" por el restante — se avisa acá para
           // que quede claro que el faltante no se perdió, sigue gestionable.
           mostrarExito(
             data?.solicitud_seguimiento
-              ? `Mercadería registrada. Se creó una nueva solicitud pendiente por ${data.solicitud_seguimiento.cantidad} und(s) restante(s).`
+              ? `Mercadería registrada. Se creó la solicitud pendiente #${data.solicitud_seguimiento.id} por ${data.solicitud_seguimiento.cantidad} und(s) restante(s).`
               : 'Mercadería registrada y stock actualizado correctamente'
           );
-          cargarDatos();
-          notificarCambioStock();
+          reflejarOperacion(data);
         }}
       />
     </div>

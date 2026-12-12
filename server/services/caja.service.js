@@ -1,6 +1,10 @@
 const TIPOS_SALIDA = ['Egreso', 'Anulacion', 'DevolucionTransferencia', 'ReembolsoVenta'];
 const METODOS_DIGITALES = ['Yape', 'Plin'];
 
+// Los movimientos son aditivos. Una anulación también genera un movimiento.
+const ultimoMovimientoId = movimientos =>
+  movimientos.reduce((mayor, m) => Math.max(mayor, m.id), 0);
+
 function calcularEsperados(movimientos) {
   const saldos = { Efectivo: 0, Yape: 0, Plin: 0 };
   // La apertura ya está incluida como movimiento. Sumar en centavos
@@ -46,4 +50,4 @@ function planReembolso(movimientos) {
   };
 }
 
-module.exports = { calcularEsperados, planReembolso, METODOS_DIGITALES };
+module.exports = { calcularEsperados, planReembolso, METODOS_DIGITALES, ultimoMovimientoId };

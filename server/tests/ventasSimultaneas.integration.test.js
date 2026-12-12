@@ -1,3 +1,4 @@
+const { fichaVenta } = require('../utils/fichaVenta');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
@@ -36,13 +37,14 @@ test('Ventas y turnos simultáneos con PostgreSQL', { skip: !urlPruebas }, async
   const express = require('express');
   const jwt = require('jsonwebtoken');
   const {
-    sequelize, Usuario, Producto, EntradaMercaderia, ConsumoLote, Venta, DetalleVenta,
+    sequelize, Usuario, Producto, Proveedor, EntradaMercaderia, ConsumoLote, Venta, DetalleVenta,
     Turno, MovimientoCaja, Configuracion,
   } = require('../models');
   conexion = sequelize;
   await sequelize.sync();
   const app = express();
   app.use(express.json());
+  app.use('/inventario', require('../routes/inventario.routes'));
   app.use('/ventas', require('../routes/venta.routes'));
   app.use('/caja', require('../routes/caja.routes'));
   app.use('/productos', require('../routes/producto.routes'));
@@ -77,15 +79,18 @@ test('Ventas y turnos simultáneos con PostgreSQL', { skip: !urlPruebas }, async
       id, llamar,
       turno: apertura.datos.id,
       consultar: idVenta => llamar('GET', '/ventas/' + idVenta),
-      vender: (...productos) => llamar('POST', '/ventas', {
+      vender: async (...productos) => llamar('POST', '/ventas', {
+        turno_id: apertura.datos.id,
         operacion_id: randomUUID(), metodo_pago: 'Efectivo', monto_recibido: 20,
         total_esperado: productos.length * 10,
-        items: productos.map(({ id }) => ({ producto_id: id, cantidad: 1 })),
+        items: await Promise.all(productos.map(async ({ id }) => ({ producto_id: id, cantidad: 1, ficha_venta: fichaVenta(await Producto.findByPk(id)) }))),
       }),
       devolver: (venta) => llamar('PATCH', '/ventas/' + venta.id + '/anular', {
         motivo: 'Devolución del cliente', detalles: venta.detalles.map(({ id }) => ({ id, cantidad_perdida: 0 })),
       }),
-      cerrar: (efectivo) => llamar('POST', '/caja/cerrar', {
+      cerrar: async (efectivo) => llamar('POST', '/caja/cerrar', {
+        turno_id: apertura.datos.id,
+        ultimo_movimiento_id: await MovimientoCaja.max('id', { where: { turno_id: apertura.datos.id } }),
         monto_contado_efectivo: efectivo, monto_contado_yape: 0, monto_contado_plin: 0,
       }),
       historial: () => llamar('GET', '/ventas?limite=1'),
@@ -314,7 +319,10 @@ test('Ventas y turnos simultáneos con PostgreSQL', { skip: !urlPruebas }, async
     await Producto.update({ afectacion_igv: '30' }, { where: { id: c.id } });
     const compra = await caja.llamar('POST', '/ventas', {
       operacion_id: randomUUID(), metodo_pago: 'Efectivo', monto_recibido: 30, total_esperado: 30,
-      items: [a, b, c].map(p => ({ producto_id: p.id, cantidad: 1 })),
+      turno_id: caja.turno,
+      items: await Promise.all([a, b, c].map(async p => ({
+        producto_id: p.id, cantidad: 1, ficha_venta: fichaVenta(await Producto.findByPk(p.id)),
+      }))),
     });
     assert.equal(compra.estado, 201, JSON.stringify(compra));
     assert.equal(compra.datos.numero_comprobante, 1);
@@ -335,9 +343,10 @@ test('Ventas y turnos simultáneos con PostgreSQL', { skip: !urlPruebas }, async
     const cajas = await Promise.all([vendedor(10), vendedor(11)]);
     const productos = await Promise.all([producto('Pera'), producto('Manzana')]);
     const clientes = { cliente_ruc: '20999999990', cliente_razon_social: 'Comercial Demo SAC', cliente_direccion: 'Jr. Uno 125' };
-    const respuestas = await Promise.all(cajas.map((caja, i) => caja.llamar('POST', '/ventas', {
+    const respuestas = await Promise.all(cajas.map(async (caja, i) => caja.llamar('POST', '/ventas', {
+      turno_id: caja.turno,
       operacion_id: randomUUID(), tipo_comprobante: 'Factura', ...clientes, metodo_pago: 'Efectivo',
-      total_esperado: 10, monto_recibido: 10, items: [{ producto_id: productos[i].id, cantidad: 1 }],
+      total_esperado: 10, monto_recibido: 10, items: [{ producto_id: productos[i].id, cantidad: 1, ficha_venta: fichaVenta(await Producto.findByPk(productos[i].id)) }],
     })));
     assert.deepEqual(respuestas.map(r => r.estado), [201, 201], JSON.stringify(respuestas));
     assert.deepEqual(respuestas.map(r => r.datos.numero_comprobante).sort(), [1, 2]);
@@ -345,5 +354,109 @@ test('Ventas y turnos simultáneos con PostgreSQL', { skip: !urlPruebas }, async
     assert.equal(respuestas[0].datos.serie_comprobante, 'F001');
     const { crearPDF } = await import('../../client/src/utils/pdfSimulado.js');
     assert.equal(crearPDF(respuestas[0].datos).getNumberOfPages(), 1);
+  });
+
+  await t.test('cambios de precio compensados o de IGV requieren revisar el carrito sin mover caja ni stock', async () => {
+    const caja = await vendedor(12);
+    const productos = [await producto('Pan de prueba'), await producto('Fruta de prueba')];
+    const filas = async () => Promise.all(productos.map(async p => ({
+      producto_id: p.id, cantidad: 1, ficha_venta: fichaVenta(await Producto.findByPk(p.id)),
+    })));
+    const original = { turno_id: caja.turno, operacion_id: randomUUID(), metodo_pago: 'Efectivo',
+      total_esperado: 20, monto_recibido: 20, items: await filas() };
+    const cobrar = documento => caja.llamar('POST', '/ventas', documento);
+    const cambiar = (i, datos) => Producto.update(datos, { where: { id: productos[i].id } });
+    await cambiar(0, { precio: 9 });
+    await cambiar(1, { precio: 11 });
+    const precios = await cobrar(original);
+    assert.equal(precios.estado, 409);
+    assert.match(precios.datos.mensaje, /ficha/);
+    const corregido = { ...original, items: await filas() };
+    await cambiar(1, { afectacion_igv: '20' });
+    assert.equal((await cobrar(corregido)).estado, 409);
+    for (const p of productos) await p.verificarStock(1);
+    assert.equal(await MovimientoCaja.count({ where: { turno_id: caja.turno, tipo: 'Venta' } }), 0);
+    const final = { ...original, items: await filas() };
+    const respuesta = await cobrar(final);
+    assert.equal(respuesta.estado, 201, JSON.stringify(respuesta));
+    assert.equal((await cobrar(final)).datos.id, respuesta.datos.id);
+    for (const p of productos) await p.verificarStock(0);
+    assert.equal(await MovimientoCaja.count({ where: { turno_id: caja.turno, tipo: 'Venta' } }), 1);
+  });
+
+  await t.test('una pantalla del turno cerrado no cobra en la siguiente apertura', async () => {
+    const caja = await vendedor(13);
+    const p = await producto('Té');
+    const linea = { producto_id: p.id, cantidad: 1, ficha_venta: fichaVenta(await Producto.findByPk(p.id)) };
+    const cobrar = datos => caja.llamar('POST', '/ventas', {
+      operacion_id: randomUUID(), metodo_pago: 'Efectivo', total_esperado: 10, monto_recibido: 10,
+      turno_id: caja.turno, items: [linea], ...datos,
+    });
+    assert.equal((await cobrar({ items: [linea, linea] })).estado, 400);
+    assert.equal((await caja.cerrar(500)).estado, 200);
+    const siguiente = await caja.llamar('POST', '/caja/abrir', { monto_apertura: 500 });
+    assert.equal(siguiente.estado, 201);
+    assert.equal((await cobrar({})).estado, 409);
+    await p.verificarStock(1);
+    const venta = await cobrar({ turno_id: siguiente.datos.id });
+    assert.equal(venta.estado, 201);
+    assert.equal(venta.datos.turno_id, siguiente.datos.id);
+  });
+
+  await t.test('seis cuentas concilian la solicitud, el lote y dos ventas hasta la aprobación del arqueo', async () => {
+    const [admin, superadmin, gerente, uno, dos] = await Promise.all([
+      crearUsuario('Administrador', 'Administración'), crearUsuario('SuperAdmin', 'Dirección'),
+      crearUsuario('Gerente', 'Gerencia'), vendedor(14), vendedor(15),
+    ]);
+    const ok = async (peticion, estado = 200) => {
+      const r = await peticion;
+      assert.equal(r.estado, estado, JSON.stringify(r));
+      return r.datos;
+    };
+    const articulo = await ok(admin.llamar('POST', '/productos', {
+      nombre: 'Tostadas integrales', marca: 'Costa', precio: 10, maneja_vencimiento: false,
+    }), 201);
+    const proveedor = await Proveedor.create({ nombre: 'Distribuidora QA', ruc: '20999999990' });
+    const solicitudes = '/inventario/solicitudes';
+    const pedido = await ok(almacen.llamar('POST', solicitudes, {
+      producto_id: articulo.id, cantidad: 2, proveedor_id: proveedor.id,
+    }), 201);
+    const desactivar = () => superadmin.llamar('PATCH', '/productos/' + articulo.id + '/desactivar');
+    await ok(desactivar(), 409);
+    const ruta = solicitudes + '/' + pedido.id;
+    await ok(gerente.llamar('PATCH', ruta + '/aprobar', { fecha_estimada: require('../utils/fechas').hoyPeru() }));
+    const recibir = actor => actor.llamar('PATCH', ruta + '/completar', {
+      cantidad_recibida: 2, costo_unitario: 4, codigo_lote: 'QA-220',
+    });
+    const resultados = await Promise.all([recibir(almacen), recibir(admin)]);
+    assert.deepEqual(resultados.map(r => r.estado).sort(), [200, 409], JSON.stringify(resultados));
+    await ok(desactivar(), 409);
+    const lote = await EntradaMercaderia.findOne({ where: { solicitud_id: pedido.id } });
+    assert.equal(lote.cantidad_restante, 2);
+    const cobrar = async actor => {
+      const productos = await ok(actor.llamar('GET', '/productos/activos'));
+      const p = productos.find(p => p.id === articulo.id);
+      assert.ok(p?.ficha_venta);
+      return ok(actor.llamar('POST', '/ventas', {
+        turno_id: actor.turno, operacion_id: randomUUID(), metodo_pago: 'Efectivo', monto_recibido: 10, total_esperado: 10,
+        items: [{ producto_id: p.id, ficha_venta: p.ficha_venta, cantidad: 1 }],
+      }), 201);
+    };
+    const tickets = await Promise.all([cobrar(uno), cobrar(dos)]);
+    assert.notEqual(tickets[0].numero_comprobante, tickets[1].numero_comprobante);
+    assert.equal((await lote.reload()).cantidad_restante, 0);
+    assert.equal((await Producto.findByPk(articulo.id)).stock, 0);
+    assert.equal(await ConsumoLote.count({ where: { entrada_id: lote.id } }), 2);
+    await ok(desactivar());
+    for (const cajero of [uno, dos]) {
+      const activo = await ok(cajero.llamar('GET', '/caja/activo'));
+      const cierre = await ok(cajero.llamar('POST', '/caja/cerrar', {
+        turno_id: activo.id, ultimo_movimiento_id: activo.ultimo_movimiento_id,
+        monto_contado_efectivo: 510, monto_contado_yape: 0, monto_contado_plin: 0,
+      }));
+      assert.equal(cierre.diferencia_efectivo, 0);
+      const aprobado = await ok(gerente.llamar('PATCH', '/caja/' + activo.id + '/aprobar'));
+      assert.equal(aprobado.aprobador.id, gerente.id);
+    }
   });
 });

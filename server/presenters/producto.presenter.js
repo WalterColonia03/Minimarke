@@ -1,3 +1,5 @@
+const { fichaVenta } = require('../utils/fichaVenta');
+
 /**
  * producto.presenter.js
  * Formatea las respuestas del módulo de productos.
@@ -15,6 +17,7 @@ const presentarProducto = (producto) => ({
   precio: producto.precio,
   afectacion_igv: producto.afectacion_igv,
   stock:  producto.stock,
+  ficha_venta: fichaVenta(producto),
   version: producto.updatedAt?.getTime() ?? null,
   stock_minimo: producto.stock_minimo ?? null,
   activo: producto.activo,

@@ -1,3 +1,4 @@
+import { leerCarrito, revisarCarrito, stockVendible } from '../../utils/carrito';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -190,27 +191,37 @@ export default function VentasPage() {
   // venta jamás se procesa sin turno.
   const [turnoActivo, setTurnoActivo] = useState(undefined);
 
+  const lecturaProductos = useRef(0);
+  const lecturaTurno = useRef(0);
+  const [catalogoListo, setCatalogoListo] = useState(false);
   const cargarProductos = () => {
+    const lectura = ++lecturaProductos.current;
     api.get('/productos/activos').then(({ data }) => {
-      setProductos(Array.isArray(data) ? data : []);
+      if (lectura !== lecturaProductos.current) return;
+      if (!Array.isArray(data)) throw new Error('Catálogo incompleto');
+      setProductos(data);
+      setCatalogoListo(true);
     }).catch((err) => {
+      if (lectura !== lecturaProductos.current) return;
+      setCatalogoListo(false);
       setError(err.response?.data?.mensaje || 'Error al cargar productos');
     });
   };
 
   const cargarTurno = () => {
     if (esSoloLectura) return;
+    const lectura = ++lecturaTurno.current;
     api.get('/caja/activo').then(({ data }) => {
-      setTurnoActivo(data);
+      if (lectura === lecturaTurno.current) setTurnoActivo(data);
     }).catch(() => {
-      // Si falla la consulta no bloqueamos la UI por esto solo: el backend
-      // igual va a rechazar la venta si de verdad no hay turno abierto.
-      setTurnoActivo(null);
+      if (lectura !== lecturaTurno.current) return;
+      setTurnoActivo(undefined);
+      setError('No se pudo verificar el turno. Vuelve a consultar la caja antes de cobrar.');
     });
   };
 
   useEffect(() => { cargarProductos(); }, [stockVersion]);
-  useEffect(() => { cargarTurno(); }, [esSoloLectura]);
+  useEffect(() => { cargarTurno(); }, [esSoloLectura, stockVersion]);
 
   // Mantiene buscarRef siempre actualizado para usarlo desde el scanner sin closures stale
   useEffect(() => { buscarRef.current = buscarPorCodigo; });
@@ -235,15 +246,18 @@ export default function VentasPage() {
 
   const buscarPorCodigo = async (codigoParam = null) => {
     const codigo = (codigoParam !== null ? codigoParam : codigoBarras).trim();
-    if (!codigo) return;
+    if (!codigo || loading || modalComprobante || buscandoCodigo) return;
     setBuscandoCodigo(true);
     setError('');
     try {
       const { data } = await api.get(`/productos/codigo/${encodeURIComponent(codigo)}`);
       if (data.activo === false) {
         setError('El producto está desactivado');
+      } else if (stockVendible(data) <= 0) {
+        setError('El producto no tiene unidades vigentes disponibles.');
       } else {
         agregarAlCarrito(data);
+        cargarProductos();
         setCodigoBarras('');
         inputCodigoRef.current?.focus();
       }
@@ -290,69 +304,58 @@ export default function VentasPage() {
   const inicio = (paginaSegura - 1) * ITEMS_PER_PAGE;
   const productosPagina = productosFiltrados.slice(inicio, inicio + ITEMS_PER_PAGE);
 
-  // Stock realmente vendible: excluye lotes ya vencidos (stock_vigente lo
-  // calcula el backend; si no viniera por algún motivo, usar stock a secas
-  // como respaldo en vez de bloquear todo).
-  const stockVendible = (p) => p?.stock_vigente ?? p?.stock ?? 0;
-
-  // ─── Caché del carrito en localStorage ─────────────────────────────────────
-  // Si se recarga la página a medio armar una venta (F5, cierre accidental de
-  // pestaña, caída de red), el carrito no debería perderse. Se guarda por
-  // usuario (distintos cajeros en el mismo equipo no comparten carrito) y se
-  // reconcilia contra el stock real apenas cargan los productos, por si algo
-  // cambió mientras la pestaña estuvo cerrada.
+  // El borrador y la operación pertenecen a la misma pestaña y al mismo cajero.
   const carritoStorageKey = usuario ? `pos_carrito_${usuario.id}` : null;
   const ventaOperacionStorageKey = usuario ? `pos_operacion_venta_${usuario.id}` : null;
-  const carritoRestaurado = useRef(false);
-  const carritoReconciliado = useRef(false);
-
-  useEffect(() => {
-    if (!carritoStorageKey || esSoloLectura || carritoRestaurado.current) return;
-    carritoRestaurado.current = true;
-    try {
-      const guardado = JSON.parse(localStorage.getItem(carritoStorageKey) || '[]');
-      if (Array.isArray(guardado) && guardado.length > 0) setCarrito(guardado);
-    } catch {
-      // localStorage corrupto o inaccesible: se ignora, el carrito arranca vacío
-    }
-  }, [carritoStorageKey, esSoloLectura]);
-
-  useEffect(() => {
-    if (!ventaOperacionStorageKey) return;
-    try {
-      operacionVenta.current = sessionStorage.getItem(ventaOperacionStorageKey);
-    } catch {
-      // Si el navegador bloquea sessionStorage se conserva el reintento mientras
-      // viva esta pestaña mediante el ref local.
-    }
-  }, [ventaOperacionStorageKey]);
-
-  useEffect(() => {
-    if (carritoReconciliado.current || productos.length === 0 || carrito.length === 0) return;
-    carritoReconciliado.current = true;
-    setCarrito((prev) =>
-      prev
-        .map((item) => {
-          const actual = productos.find((p) => p.id === item.id);
-          if (!actual || actual.activo === false) return null;
-          const max = stockVendible(actual);
-          if (max <= 0) return null;
-          const cantidadPrevia = item.cantidad ?? 1;
-          return { ...actual, cantidad: Math.min(cantidadPrevia, max) };
-        })
-        .filter(Boolean)
-    );
-  }, [productos]);
+  const [turnoCarrito, setTurnoCarrito] = useState(null);
+  const [borradorLeido, setBorradorLeido] = useState(null);
 
   useEffect(() => {
     if (!carritoStorageKey || esSoloLectura) return;
-    localStorage.setItem(carritoStorageKey, JSON.stringify(carrito));
-  }, [carrito, carritoStorageKey, esSoloLectura]);
+    try {
+      const local = sessionStorage.getItem(carritoStorageKey);
+      const anterior = local == null ? localStorage.getItem(carritoStorageKey) : null;
+      const guardado = leerCarrito(local ?? anterior);
+      setCarrito(guardado.items);
+      setTurnoCarrito(guardado.turno);
+      operacionVenta.current = sessionStorage.getItem(ventaOperacionStorageKey);
+      if (anterior != null) {
+        sessionStorage.setItem(carritoStorageKey, JSON.stringify(guardado));
+        localStorage.removeItem(carritoStorageKey);
+      }
+    } catch { /* Sin almacenamiento se conserva el carrito en memoria. */ }
+    setBorradorLeido(carritoStorageKey);
+  }, [carritoStorageKey, ventaOperacionStorageKey, esSoloLectura]);
+
+  useEffect(() => {
+    if (!carritoStorageKey || borradorLeido !== carritoStorageKey || esSoloLectura) return;
+    const turno = carrito.length ? turnoCarrito ?? turnoActivo?.id ?? null : null;
+    if (turnoCarrito !== turno) setTurnoCarrito(turno);
+    try {
+      if (carrito.length && !ventaExitosa) {
+        sessionStorage.setItem(carritoStorageKey, JSON.stringify({ items: carrito, turno }));
+      } else sessionStorage.removeItem(carritoStorageKey);
+    } catch { /* Almacenamiento bloqueado. */ }
+  }, [carrito, carritoStorageKey, esSoloLectura, turnoActivo?.id, turnoCarrito, borradorLeido, ventaExitosa]);
+
+  const revision = useMemo(() => revisarCarrito(carrito, productos, turnoCarrito, turnoActivo?.id),
+    [carrito, productos, turnoCarrito, turnoActivo?.id]);
+  const requiereRevision = catalogoListo && revision.cambios.length > 0;
+  const actualizarCarrito = () => {
+    setCarrito(revision.actualizado);
+    setTurnoCarrito(turnoActivo?.id ?? null);
+    setMontoRecibido('');
+    setDepositoConfirmado(null);
+    setSegundoConfirmado(null);
+    setConfirmarExcedente(false);
+    setError('');
+  };
 
   // Agrega 1 unidad del producto (click rápido en la tarjeta o escaneo de
   // código de barras). Si el producto ya está en el carrito, solo incrementa
   // la cantidad de esa fila.
   const agregarAlCarrito = (producto) => {
+    if (loading || modalComprobante || requiereRevision || stockVendible(producto) <= 0) return;
     setCarrito((prev) => {
       const existente = prev.find((item) => item.id === producto.id);
       if (existente) {
@@ -369,16 +372,18 @@ export default function VentasPage() {
 
   const cambiarCantidad = (id, nuevaCantidad) => {
     const prod = productos.find((p) => p.id === id);
+    if (loading || !prod || stockVendible(prod) <= 0 || requiereRevision) return;
     setCarrito((prev) =>
       prev.map((item) => {
         if (item.id !== id) return item;
-        const max = (prod ? stockVendible(prod) : null) || 99;
+        const max = stockVendible(prod);
         return { ...item, cantidad: Math.max(1, Math.min(nuevaCantidad, max)) };
       })
     );
   };
 
   const eliminarDelCarrito = (id) => {
+    if (loading) return;
     setCarrito((prev) => prev.filter((item) => item.id !== id));
   };
 
@@ -407,7 +412,15 @@ export default function VentasPage() {
     ambosImportesValidos && !digitalExcedeMaximo &&
     (metodoPago !== 'Mixto' || efectivoAplicado > 0) &&
     (diferenciaDigital === 0 || (excedente > 0 && confirmarExcedente));
-  const contextoDepositos = [metodoPago, metodoDigital, efectivoMixto, total, yapeDividido].join('|');
+  const contextoDepositos = JSON.stringify([
+    turnoActivo?.id, metodoPago, metodoDigital, efectivoMixto, total, yapeDividido,
+    carrito.map(item => [item.id, item.ficha_venta, item.cantidad]),
+  ]);
+  useEffect(() => {
+    setConfirmarExcedente(false);
+    setDepositoConfirmado(null);
+    setSegundoConfirmado(null);
+  }, [contextoDepositos]);
   const datosPrimerDeposito = `${contextoDepositos}|${montoDigital}`;
   const datosSegundoDeposito = `${contextoDepositos}|${segundoMonto}`;
   const primeroConfirmado = depositoConfirmado === datosPrimerDeposito;
@@ -450,11 +463,11 @@ export default function VentasPage() {
     return false;
   };
 
-  // null = ya se confirmó que no hay turno abierto (undefined = aún cargando, no bloquea)
+  // Mientras se confirma el turno, solo se permite preparar el carrito.
   const sinTurno = !esSoloLectura && turnoActivo === null;
 
   const puedeVender =
-    !sinTurno &&
+    !!turnoActivo?.id && catalogoListo && !requiereRevision && !buscandoCodigo &&
     carrito.length > 0 &&
     !precioInvalido &&
     !totalExcedeMaximo &&
@@ -465,7 +478,7 @@ export default function VentasPage() {
 
   const resetear = () => {
     setCarrito([]);
-    if (carritoStorageKey) localStorage.removeItem(carritoStorageKey);
+    setTurnoCarrito(null);
     setMontoRecibido('');
     setMetodoDigital('');
     setMontoDigital('');
@@ -506,16 +519,11 @@ export default function VentasPage() {
     // try/finally externo para liberar el ref en cualquier salida temprana
     // (turno cerrado, vuelto insuficiente, datos de cliente inválidos, sin
     // stock), no solo al final del caso feliz.
-    if (enviandoVentaRef.current) return;
+    if (enviandoVentaRef.current || !turnoActivo?.id || !catalogoListo || requiereRevision || buscandoCodigo || modalComprobante) return;
     enviandoVentaRef.current = true;
 
     try {
       setError('');
-
-      if (sinTurno) {
-        setError('No puedes realizar ventas porque no tienes un turno de caja abierto. Abre un turno para continuar.');
-        return;
-      }
 
       if (precioInvalido) {
         setError(`Corrige el precio de "${precioInvalido.nombre}" antes de cobrar. ${REGLA_MONTO}`);
@@ -556,6 +564,7 @@ export default function VentasPage() {
         return;
       }
 
+      if (!puedeVender) return;
       setLoading(true);
 
       try {
@@ -568,6 +577,7 @@ export default function VentasPage() {
         }
         const body = {
           operacion_id: operacionVenta.current,
+          turno_id: turnoActivo.id,
           metodo_pago: esDigital ? metodoDigital : 'Efectivo',
           total_esperado: total,
           monto_recibido: metodoPago === 'Efectivo' ? recibido : null,
@@ -583,6 +593,7 @@ export default function VentasPage() {
           }),
           items: carrito.map((item) => ({
             producto_id: item.id,
+            ficha_venta: item.ficha_venta,
             cantidad: item.cantidad,
           })),
           tipo_comprobante: tipoComprobante === 'Factura' ? 'Factura' : 'Boleta',
@@ -599,13 +610,19 @@ export default function VentasPage() {
         };
 
         const { data } = await api.post('/ventas', body);
-        cargarTurno();
+        // El cobro ya quedó registrado aunque se recargue la pantalla antes de cerrar el modal.
+        try {
+          sessionStorage.removeItem(carritoStorageKey);
+          sessionStorage.removeItem(ventaOperacionStorageKey);
+        } catch { /* Almacenamiento bloqueado. */ }
+        operacionVenta.current = null;
         setVentaExitosa(data);
         setModalComprobante(true);
         generarYDescargarComprobante(data);
-        cargarProductos();
         notificarCambioStock();
       } catch (err) {
+        cargarProductos();
+        cargarTurno();
         if (!err.response) {
           setError('Sin respuesta del servidor. Verifique si la venta fue registrada antes de reintentar.');
         } else {
@@ -748,7 +765,7 @@ export default function VentasPage() {
                           type="number"
                           value={item.cantidad}
                           min={1}
-                          max={stockVendible(item)}
+                          max={stockVendible(productos.find(p => p.id === item.id)) || item.cantidad}
                           onChange={(e) => {
                             const valor = e.target.value;
                             if (valor === '' || /^\d+$/.test(valor)) cambiarCantidad(item.id, Number(valor) || 1);
@@ -934,6 +951,20 @@ export default function VentasPage() {
             <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
               <h3 className="mb-3 font-semibold text-gray-700">Resumen de Venta</h3>
               <hr className="border-gray-100" />
+              {requiereRevision && !modalComprobante && (
+                <div role="alert" className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+                  <strong>Revisa el carrito</strong>
+                  <ul className="my-2 max-h-32 list-disc overflow-auto break-words pl-4">
+                    {revision.cambios.map((texto, i) => <li key={i}>{texto}</li>)}
+                  </ul>
+                  <button type="button" disabled={loading} onClick={actualizarCarrito}
+                    className="font-semibold underline">Aplicar cambios y revisar pago</button>
+                </div>
+              )}
+              {(!catalogoListo || turnoActivo === undefined) && (
+                <button type="button" className="mt-2 text-sm font-medium text-indigo-700 underline"
+                  onClick={() => { cargarProductos(); cargarTurno(); }}>Volver a verificar el catálogo y la caja</button>
+              )}
 
               <div className="mt-3 space-y-2 text-sm">
                 <div className="flex items-center justify-between">
@@ -1312,6 +1343,7 @@ export default function VentasPage() {
 
               <button
                 onClick={resetear}
+                disabled={loading}
                 className="mt-2 w-full rounded-lg border border-gray-200 py-2 text-sm text-gray-600 transition-colors hover:bg-gray-50"
               >
                 Vaciar carrito

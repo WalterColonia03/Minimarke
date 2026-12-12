@@ -12,67 +12,29 @@ const { hoyPeru } = require('../utils/fechas');
 const { columnasIdentidadProducto } = require('../utils/identidadProducto');
 const { buscarSolicitudAbierta } = require('../services/inventario.service');
 
-const INCLUDE = [
-  { model: Categoria, as: 'categoria', attributes: ['id', 'nombre'] },
-  { model: Proveedor, as: 'proveedor', attributes: ['id', 'nombre', 'ruc'] },
-];
-
-// Calcula, para cada producto, la fecha de vencimiento más próxima entre sus
-// lotes con stock restante (la columna Producto.fecha_vencimiento ya no existe:
-// el vencimiento se deriva siempre de EntradaMercaderia).
-const obtenerProximasFechasVencimiento = async (productoIds) => {
-  if (!productoIds.length) return new Map();
-  const filas = await EntradaMercaderia.findAll({
-    attributes: [
-      'producto_id',
-      [sequelize.fn('MIN', sequelize.col('fecha_vencimiento')), 'proxima_fecha_vencimiento'],
+// La ficha, el saldo vendible y el próximo vencimiento deben reflejar un
+// mismo instante, aunque otra caja confirme un movimiento durante la lectura.
+// El LEFT JOIN mantiene en el catálogo los productos sin lotes disponibles.
+const consultarCatalogo = async (filtro = {}) => {
+  const productos = await Producto.findAll({
+    where: filtro,
+    attributes: { include: [
+      [sequelize.fn('MIN', sequelize.col('entradas.fecha_vencimiento')), 'proxima_fecha_vencimiento'],
+      [literal(`COALESCE(SUM("entradas"."cantidad_restante") FILTER (
+        WHERE "entradas"."fecha_vencimiento" IS NULL OR "entradas"."fecha_vencimiento" > ${sequelize.escape(hoyPeru())}
+      ), 0)`), 'stock_vigente'],
+    ] },
+    include: [
+      { model: Categoria, as: 'categoria', attributes: ['id', 'nombre'] },
+      { model: Proveedor, as: 'proveedor', attributes: ['id', 'nombre', 'ruc'] },
+      { association: 'entradas', attributes: [], required: false, where: { cantidad_restante: { [Op.gt]: 0 } } },
     ],
-    where: {
-      producto_id: { [Op.in]: productoIds },
-      cantidad_restante: { [Op.gt]: 0 },
-      fecha_vencimiento: { [Op.ne]: null },
-    },
-    group: ['producto_id'],
-    raw: true,
+    group: ['Producto.id', 'categoria.id', 'proveedor.id'],
+    order: [['id', 'ASC']],
   });
-  return new Map(filas.map((f) => [f.producto_id, f.proxima_fecha_vencimiento]));
-};
-
-// Suma, por producto, el stock de lotes NO vencidos (o sin fecha) con
-// cantidad_restante > 0. Un lote que vence HOY mismo ya no cuenta como
-// vigente (decisión de negocio: no se vende lo que vence hoy). A diferencia
-// de Producto.stock (que cuenta todo, incluido lo vencido), esto es lo que
-// realmente se puede vender — se usa en el POS para avisar/bloquear antes de
-// llegar al backend de la venta.
-const obtenerStockVigente = async (productoIds) => {
-  if (!productoIds.length) return new Map();
-  const filas = await EntradaMercaderia.findAll({
-    attributes: [
-      'producto_id',
-      [sequelize.fn('SUM', sequelize.col('cantidad_restante')), 'stock_vigente'],
-    ],
-    where: {
-      producto_id: { [Op.in]: productoIds },
-      cantidad_restante: { [Op.gt]: 0 },
-      [Op.or]: [
-        { fecha_vencimiento: null },
-        { fecha_vencimiento: { [Op.gt]: hoyPeru() } },
-      ],
-    },
-    group: ['producto_id'],
-    raw: true,
-  });
-  return new Map(filas.map((f) => [f.producto_id, parseInt(f.stock_vigente, 10)]));
-};
-
-const adjuntarProximasFechas = async (productos) => {
-  const [fechas, vigentes] = await Promise.all([
-    obtenerProximasFechasVencimiento(productos.map((p) => p.id)),
-    obtenerStockVigente(productos.map((p) => p.id)),
-  ]);
-  for (const p of productos) {
-    p.proxima_fecha_vencimiento = fechas.get(p.id) || null;
-    p.stock_vigente = vigentes.has(p.id) ? vigentes.get(p.id) : 0;
+  for (const producto of productos) {
+    producto.stock_vigente = Number(producto.get('stock_vigente'));
+    producto.proxima_fecha_vencimiento = producto.get('proxima_fecha_vencimiento');
   }
   return productos;
 };
@@ -80,8 +42,7 @@ const adjuntarProximasFechas = async (productos) => {
 // ─── Listar todos los productos ───────────────────────────────────────────────
 const listar = async (req, res) => {
   try {
-    const productos = await Producto.findAll({ include: INCLUDE });
-    await adjuntarProximasFechas(productos);
+    const productos = await consultarCatalogo();
     return res.status(200).json(presentarLista(productos));
   } catch (err) {
     console.error('Error en listar productos:', err);
@@ -92,11 +53,7 @@ const listar = async (req, res) => {
 // ─── Listar solo productos activos (para POS) ─────────────────────────────────
 const listarActivos = async (req, res) => {
   try {
-    const productos = await Producto.findAll({
-      where: { activo: true },
-      include: INCLUDE,
-    });
-    await adjuntarProximasFechas(productos);
+    const productos = await consultarCatalogo({ activo: true });
     return res.status(200).json(presentarLista(productos));
   } catch (err) {
     console.error('Error en listar productos activos:', err);
@@ -107,14 +64,10 @@ const listarActivos = async (req, res) => {
 // ─── Buscar producto por código de barras ─────────────────────────────────────
 const buscarPorCodigo = async (req, res) => {
   try {
-    const producto = await Producto.findOne({
-      where: { codigo_barras: req.params.codigo },
-      include: INCLUDE,
-    });
+    const [producto] = await consultarCatalogo({ codigo_barras: req.params.codigo });
     if (!producto) {
       return res.status(404).json({ mensaje: 'Producto no encontrado para ese código de barras' });
     }
-    await adjuntarProximasFechas([producto]);
     return res.status(200).json(presentarProducto(producto));
   } catch (err) {
     console.error('Error en buscarPorCodigo:', err);
@@ -130,9 +83,8 @@ const buscarInfoExterna = async (req, res) => {
       return res.status(400).json({ mensaje: 'Código de barras inválido' });
     }
 
-    const existente = await Producto.findOne({ where: { codigo_barras: codigo }, include: INCLUDE });
+    const [existente] = await consultarCatalogo({ codigo_barras: codigo });
     if (existente) {
-      await adjuntarProximasFechas([existente]);
       return res.status(200).json({ ya_existe: true, producto: presentarProducto(existente) });
     }
 
@@ -174,13 +126,10 @@ const buscarInfoExterna = async (req, res) => {
 // ─── Obtener un producto por ID ───────────────────────────────────────────────
 const obtener = async (req, res) => {
   try {
-    const producto = await Producto.findByPk(req.params.id, {
-      include: INCLUDE,
-    });
+    const [producto] = await consultarCatalogo({ id: req.params.id });
     if (!producto) {
       return res.status(404).json({ mensaje: 'Producto no encontrado' });
     }
-    await adjuntarProximasFechas([producto]);
     return res.status(200).json(presentarProducto(producto));
   } catch (err) {
     console.error('Error en obtener producto:', err);
@@ -281,8 +230,7 @@ const crear = async (req, res) => {
       maneja_vencimiento: maneja_vencimiento ?? true,
     });
 
-    const productoCompleto = await Producto.findByPk(productoCreado.id, { include: INCLUDE });
-    await adjuntarProximasFechas([productoCompleto]);
+    const [productoCompleto] = await consultarCatalogo({ id: productoCreado.id });
     return res.status(201).json(presentarProducto(productoCompleto));
   } catch (err) {
     return responderErrorCatalogo('Error en crear producto:', err, res);
@@ -324,7 +272,15 @@ const actualizar = async (req, res) => {
       if (!nombreFinal || !marcaFinal || nombreFinal.length > 255 || marcaFinal.length > 255) {
         throw { status: 400, mensaje: 'Ingresa un nombre y una marca válidos' };
       }
-      if (nombreFinal !== producto.nombre || marcaFinal !== producto.marca) {
+      const cambiaNombreOMarca = nombreFinal !== producto.nombre || marcaFinal !== producto.marca;
+      const codigo = codigo_barras?.trim() || null;
+      const cambiaCodigo = codigo_barras !== undefined && codigo !== producto.codigo_barras;
+      // Los pedidos abiertos muestran la identidad de la ficha en tiempo real.
+      // Una sustitución cambiaría lo que otro operador está por recibir.
+      if ((cambiaNombreOMarca || cambiaCodigo) && await buscarSolicitudAbierta(producto.id, transaction)) {
+        throw { status: 409, mensaje: 'Resuelve las solicitudes abiertas antes de cambiar el nombre, la marca o el código de barras.' };
+      }
+      if (cambiaNombreOMarca) {
         const duplicado = await Producto.findOne({
           where: { ...identidadProducto(nombreFinal, marcaFinal), id: { [Op.ne]: producto.id } },
           transaction,
@@ -332,7 +288,6 @@ const actualizar = async (req, res) => {
         if (duplicado) throw { status: 409, mensaje: 'Ya existe un producto con ese nombre y marca' };
       }
 
-      const codigo = codigo_barras?.trim() || null;
       if (codigo && codigo !== producto.codigo_barras) {
         const existe = await Producto.findOne({ where: { codigo_barras: codigo, id: { [Op.ne]: producto.id } }, transaction });
         if (existe) throw { status: 409, mensaje: 'El código de barras ya está registrado en otro producto' };
@@ -362,8 +317,7 @@ const actualizar = async (req, res) => {
       return producto.id;
     });
 
-    const productoActualizado = await Producto.findByPk(id, { include: INCLUDE });
-    await adjuntarProximasFechas([productoActualizado]);
+    const [productoActualizado] = await consultarCatalogo({ id });
     return res.status(200).json(presentarProducto(productoActualizado));
   } catch (err) {
     return responderErrorCatalogo('Error en actualizar producto:', err, res);

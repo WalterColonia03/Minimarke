@@ -1,3 +1,4 @@
+const { fichaVenta } = require('../utils/fichaVenta');
 const { leerMonto, REGLA_MONTO, esEnteroNoNegativo, MONTO_MAXIMO, esUuid } = require('../utils/numeros');
 const crypto = require('node:crypto');
 const { Op, QueryTypes } = require('sequelize');
@@ -27,14 +28,15 @@ const REFERENCIA_PAGO = /^[A-Z0-9]{6,30}$/;
 const leerReferencia = (valor) => (typeof valor === 'string' ? valor.trim().toUpperCase().replace(/[\s-]/g, '') : '');
 const MSG_REINTENTO_DISTINTO = 'Este identificador ya corresponde a una solicitud de venta con otros datos. Verifica el historial antes de iniciar un cobro nuevo.';
 
-function hashSolicitudVenta({ metodo_pago, montoRecibido, totalEsperado, items, tipo_comprobante, cliente_ruc,
+function hashSolicitudVenta({ turno_id, metodo_pago, montoRecibido, totalEsperado, items, tipo_comprobante, cliente_ruc,
   cliente_tipo_documento, cliente_numero_documento, cliente_dni, cliente_nombre, esDigital, montosDigitales,
   referencias, depositos, efectivo, devolucion, razonSocialFinal, direccionFinal }) {
   const normalizado = {
+    turno_id,
     metodo_pago,
     monto_recibido: montoRecibido,
     total_esperado: totalEsperado,
-    items: items.map(({ producto_id, cantidad }) => [Number(producto_id), Number(cantidad)])
+    items: items.map(({ producto_id, cantidad, ficha_venta }) => [Number(producto_id), Number(cantidad), ficha_venta])
       .sort((a, b) => a[0] - b[0] || a[1] - b[1]),
     tipo_comprobante: tipo_comprobante || 'Boleta',
     cliente_ruc: typeof cliente_ruc === 'string' ? cliente_ruc.trim() : null,
@@ -88,12 +90,8 @@ const INCLUDE_VENTA_CON_DEPOSITOS = [
   },
 ];
 
-// Único mensaje para "no hay turno utilizable": la consulta que lo produce
-// siempre está acotada a { usuario_id: req.usuario.id, estado: 'Abierto' },
-// así que un turno inexistente, uno cerrado o uno de otro vendedor son, desde
-// la perspectiva de este endpoint, exactamente el mismo caso — nunca se
-// aceptó ni se acepta un turno_id enviado por el cliente, por lo que no hay
-// forma de que una venta quede asociada al turno de otro usuario.
+// El turno indicado por el punto de venta debe coincidir con el turno abierto
+// obtenido para el usuario autenticado. El cliente no decide a qué caja abonar.
 const MSG_SIN_TURNO = 'No puedes realizar ventas porque no tienes un turno de caja abierto. Abre un turno para continuar.';
 
 function precioEnDecimos(producto) {
@@ -163,9 +161,21 @@ const registrar = async (req, res) => {
     const digitalNetoDecimos = digitalDecimos - devolucionDecimos;
     const efectivoDecimos = Math.round(efectivo * 10);
 
+    const { turno_id } = req.body;
+    if (!Number.isSafeInteger(turno_id) || turno_id < 1) {
+      return res.status(409).json({ mensaje: 'Actualiza la página para confirmar el turno de caja antes de vender.' });
+    }
+    const ids = new Set();
     for (const item of items) {
       if (!esEnteroNoNegativo(item?.producto_id) || Number(item.producto_id) < 1) {
         return res.status(400).json({ mensaje: 'Cada item debe tener un producto válido' });
+      }
+      if (ids.has(Number(item.producto_id))) {
+        return res.status(400).json({ mensaje: 'Cada producto debe figurar una sola vez en el carrito.' });
+      }
+      ids.add(Number(item.producto_id));
+      if (typeof item.ficha_venta !== 'string' || !/^[a-f0-9]{64}$/.test(item.ficha_venta)) {
+        return res.status(409).json({ mensaje: 'Actualiza el carrito para verificar la ficha de cada producto.' });
       }
       if (!esEnteroNoNegativo(item?.cantidad) || Number(item.cantidad) < 1) {
         return res.status(400).json({ mensaje: 'La cantidad de cada item debe ser un número entero mayor a 0' });
@@ -214,6 +224,7 @@ const registrar = async (req, res) => {
     const sinIdentificar = !esFactura && !numeroDocFinal;
 
     hashSolicitud = hashSolicitudVenta({
+      turno_id,
       razonSocialFinal, direccionFinal,
       metodo_pago, montoRecibido, totalEsperado, items, tipo_comprobante, cliente_ruc,
       cliente_tipo_documento, cliente_numero_documento, cliente_dni, cliente_nombre,
@@ -235,6 +246,9 @@ const registrar = async (req, res) => {
     });
     if (!turnoActivo) {
       return res.status(400).json({ mensaje: MSG_SIN_TURNO });
+    }
+    if (turnoActivo.id !== turno_id) {
+      return res.status(409).json({ mensaje: 'El turno de caja cambió. Revisa el carrito antes de volver a cobrar.' });
     }
     if (Date.now() - new Date(turnoActivo.fecha_apertura).getTime() > HORAS_MAXIMAS_TURNO * 3600000) {
       return res.status(400).json({ mensaje: `Tu turno lleva más de ${HORAS_MAXIMAS_TURNO} horas abierto. Ciérralo y abre uno nuevo para seguir vendiendo.` });
@@ -309,6 +323,9 @@ const registrar = async (req, res) => {
         const producto = await Producto.findByPk(item.producto_id, { transaction: t, lock: t.LOCK.UPDATE });
         if (!producto || !producto.activo) throw { status: 400, mensaje: 'Producto no encontrado o inactivo' };
 
+        if (item.ficha_venta !== fichaVenta(producto)) {
+          throw { status: 409, mensaje: 'Cambió la ficha de ' + producto.nombre + '. Revisa el carrito antes de cobrar.' };
+        }
         const cantidadBase = Number(item.cantidad);
 
         if (producto.stock < cantidadBase) throw { status: 400, mensaje: `Stock insuficiente para: ${producto.nombre}` };
