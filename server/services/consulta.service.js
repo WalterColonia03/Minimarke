@@ -8,20 +8,17 @@
 // respondía el controller directamente, para que cualquier consumidor pueda
 // traducirlo a una respuesta HTTP con el mismo criterio.
 
-const APIS_PERU_TOKEN = process.env.APIS_PERU_TOKEN;
-const BASE_URL = 'https://api.decolecta.com/v1';
+const API_TOKEN = process.env.DECOLECTA_API_KEY || process.env.APIS_PERU_TOKEN;
+const BASE_URL = (process.env.DECOLECTA_API_URL || 'https://api.decolecta.com/v1').replace(/\/+$/, '');
 
 const headers = () => ({
-  Authorization: `Bearer ${APIS_PERU_TOKEN}`,
+  Authorization: `Bearer ${API_TOKEN}`,
   Accept: 'application/json',
 });
 
-// Antes, sin token configurado, se mandaba igual "Bearer undefined" y
-// decolecta respondía 401 — el mensaje de error no distinguía "falta
-// configurar" de "SUNAT/RENIEC está caído", dificultando el diagnóstico.
 const requireToken = () => {
-  if (!APIS_PERU_TOKEN) {
-    throw { status: 500, mensaje: 'Servicio de consulta de RUC/DNI no configurado (falta APIS_PERU_TOKEN)' };
+  if (!API_TOKEN) {
+    throw { status: 500, mensaje: 'Servicio de consulta de RUC/DNI no configurado (falta DECOLECTA_API_KEY o APIS_PERU_TOKEN)' };
   }
 };
 
@@ -37,13 +34,12 @@ const consultarDniReniec = async (dni) => {
   }
 
   const rawText = await response.text();
-  console.log(`[consulta DNI] status=${response.status} body=${rawText}`);
 
   if (response.status === 404) {
     throw { status: 404, mensaje: 'DNI no encontrado en RENIEC' };
   }
   if (!response.ok) {
-    console.error(`Error al consultar RENIEC: status=${response.status} body=${rawText}`);
+    console.error(`Error al consultar RENIEC: status=${response.status}`);
     throw { status: 502, mensaje: 'No se pudo consultar RENIEC en este momento. Intenta nuevamente más tarde.' };
   }
 
@@ -51,7 +47,7 @@ const consultarDniReniec = async (dni) => {
   try {
     data = JSON.parse(rawText);
   } catch {
-    console.error('Respuesta de RENIEC no es JSON válido:', rawText);
+    console.error('Respuesta de RENIEC no es JSON válido');
     throw { status: 502, mensaje: 'No se pudo consultar RENIEC en este momento. Intenta nuevamente más tarde.' };
   }
 
@@ -75,7 +71,6 @@ const consultarRucSunat = async (ruc) => {
   }
 
   const rawText = await response.text();
-  console.log(`[consulta RUC] status=${response.status} body=${rawText}`);
 
   // decolecta.com no siempre usa 404 para "el RUC no existe" — un RUC bien
   // formado pero inexistente o inválido en SUNAT suele volver como 400 o 422
@@ -85,7 +80,7 @@ const consultarRucSunat = async (ruc) => {
   }
 
   if (!response.ok) {
-    console.error(`Error al consultar SUNAT: status=${response.status} body=${rawText}`);
+    console.error(`Error al consultar SUNAT: status=${response.status}`);
     throw { status: 502, mensaje: 'No se pudo consultar SUNAT en este momento. Intenta nuevamente más tarde.' };
   }
 
@@ -93,7 +88,7 @@ const consultarRucSunat = async (ruc) => {
   try {
     data = JSON.parse(rawText);
   } catch {
-    console.error('Respuesta de SUNAT no es JSON válido:', rawText);
+    console.error('Respuesta de SUNAT no es JSON válido');
     throw { status: 502, mensaje: 'No se pudo consultar SUNAT en este momento. Intenta nuevamente más tarde.' };
   }
 

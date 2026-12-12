@@ -7,7 +7,7 @@ const sequelize = new Sequelize(process.env.DATABASE_URL, {
   dialect: 'postgres',
   logging: false,
   dialectOptions: process.env.DB_SSL === 'true'
-    ? { ssl: { require: true, rejectUnauthorized: false } }
+    ? { ssl: { require: true, rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false' } }
     : {},
   // En serverless (Vercel) cada invocación fría abre su propio pool: sin límites
   // bajos, varias instancias concurrentes agotan las conexiones del Postgres

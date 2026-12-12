@@ -15,7 +15,7 @@ React (Vite + Tailwind), desplegado en Vercel (serverless).
 - `node-cron` para jobs programados
 - `nodemailer` para recuperación de contraseña por email
 - `libphonenumber-js` para validar teléfonos
-- Consulta de RUC/DNI vía API externa (decolecta.com, token `APIS_PERU_TOKEN`)
+- Consulta de RUC/DNI vía Decolecta, con `APIS_PERU_TOKEN` como variable heredada
 
 **Frontend** (`client/`)
 - React 18 + React Router 6, Vite 5, Tailwind CSS 3
@@ -51,7 +51,10 @@ npm run db:reset # limpia y re-siembra la BD (scripts server/scripts/limpiar_bd.
 Variables de entorno (`.env` en la raíz, ver [.env.example](.env.example)):
 `DATABASE_URL`, `JWT_SECRET`, `JWT_EXPIRES_IN`, `PORT`, `DB_SSL`, `CORS_ORIGIN`
 (opcional), `SMTP_HOST/PORT/USER/PASS` (opcional, recuperación de contraseña),
-`APIS_PERU_TOKEN` (opcional, consulta DNI/RUC).
+`DECOLECTA_API_URL` y `DECOLECTA_API_KEY` para consultar DNI/RUC. Si falta
+`DECOLECTA_API_KEY`, el backend lee `APIS_PERU_TOKEN`.
+Mailtrap usa `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER` y `SMTP_PASS` para
+autenticarse, y `MAILTRAP_FROM_EMAIL` y `MAILTRAP_FROM_NAME` para el remitente.
 
 No hay README en el repo — este archivo cumple ese rol.
 
