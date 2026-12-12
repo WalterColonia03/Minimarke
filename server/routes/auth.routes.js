@@ -5,17 +5,9 @@ const { verificarToken } = require('../middlewares/auth.middleware');
 
 const router = Router();
 
-const parsedRateLimitMax = Number.parseInt(process.env.RATE_LIMIT_MAX || '', 10);
-const authRateLimitMax =
-  Number.isInteger(parsedRateLimitMax) && parsedRateLimitMax > 0
-    ? parsedRateLimitMax
-    : process.env.NODE_ENV === 'test'
-      ? 1000
-      : 10;
-
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: authRateLimitMax,
+  max: 10,
   message: { mensaje: 'Demasiados intentos. Intente nuevamente en 15 minutos.' },
   standardHeaders: true,
   legacyHeaders: false,
