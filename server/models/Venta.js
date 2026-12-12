@@ -93,6 +93,11 @@ const Venta = sequelize.define('Venta', {
     type: DataTypes.STRING(4),
     allowNull: true,
   },
+  // NULL identifica registros anteriores a la conservación del emisor.
+  emision: {
+    type: DataTypes.JSONB,
+    allowNull: true,
+  },
   cliente_dni: {
     type: DataTypes.STRING(8),
     allowNull: true,

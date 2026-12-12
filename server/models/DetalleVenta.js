@@ -23,6 +23,10 @@ const DetalleVenta = sequelize.define('DetalleVenta', {
       key: 'id',
     },
   },
+  producto_original: {
+    type: DataTypes.JSONB,
+    allowNull: true,
+  },
   // Siempre en unidades base del producto — es lo único que usan
   // consumirStockFIFO, revertirConsumo y los reportes.
   cantidad: {

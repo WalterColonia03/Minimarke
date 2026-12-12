@@ -1,10 +1,10 @@
 const presentarDetalle = (detalle) => ({
   id: detalle.id,
   producto: {
-    id:            detalle.producto.id,
-    nombre:        detalle.producto.nombre,
-    marca:         detalle.producto.marca,
-    codigo_barras: detalle.producto.codigo_barras,
+    id:            detalle.producto_id ?? detalle.producto.id,
+    nombre:        (detalle.producto_original ?? detalle.producto).nombre,
+    marca:         (detalle.producto_original ?? detalle.producto).marca,
+    codigo_barras: (detalle.producto_original ?? detalle.producto).codigo_barras,
   },
   cantidad:        detalle.cantidad,
   precio_unitario: detalle.precio_unitario,
@@ -15,8 +15,14 @@ const presentarVenta = (venta) => ({
   id: venta.id,
   usuario: {
     id:     venta.usuario.id,
-    nombre: venta.usuario.nombre,
+    nombre: venta.emision?.vendedor_nombre ?? venta.usuario.nombre,
   },
+  emision: venta.emision ? {
+    empresa: venta.emision.empresa,
+    igv_porcentaje: venta.emision.igv_porcentaje,
+    base_centimos: venta.emision.base_centimos,
+    igv_centimos: venta.emision.igv_centimos,
+  } : null,
   cliente: venta.cliente
     ? { id: venta.cliente.id, nombre: venta.cliente.nombre, dni: venta.cliente.dni }
     : null,
@@ -53,7 +59,7 @@ const presentarVenta = (venta) => ({
     : null,
   anulado_en:          venta.anulado_en || null,
   createdAt:           venta.createdAt,
-  detalles:            venta.detalles.map(presentarDetalle),
+  detalles:            venta.detalles.map(presentarDetalle).sort((a, b) => a.id - b.id),
 });
 
 const presentarLista = (ventas) => ventas.map(presentarVenta);

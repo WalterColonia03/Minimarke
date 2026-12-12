@@ -20,12 +20,12 @@ const ITEMS_PER_PAGE = 25;
 const MONTO_RECIBIDO_MAX = 999999.9;
 const TOTAL_VENTA_MAX = 99999999.9;
 
-function ModalComprobante({ venta, empresa, pdfError, onCerrar, onDescargarPDF }) {
+function ModalComprobante({ venta, pdfError, onCerrar, onDescargarPDF }) {
   const esFactura = venta?.tipo_comprobante === 'Factura';
-  const numero = construirNumeroComprobante(venta, empresa);
+  const numero = construirNumeroComprobante(venta);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-      <div className="relative w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
+      <div className="relative max-h-[94dvh] w-full max-w-sm overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
         <button
           onClick={onCerrar}
           className="absolute right-3 top-3 rounded-full p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600"
@@ -138,7 +138,7 @@ function ModalComprobante({ venta, empresa, pdfError, onCerrar, onDescargarPDF }
 export default function VentasPage() {
   const { usuario } = useAuth();
   const { stockVersion, notificarCambioStock } = useStockSync();
-  const { empresa, igv } = useConfiguracion();
+  const { empresa } = useConfiguracion();
   const esSoloLectura = usuario?.rol === 'Gerente';
   const [productos, setProductos] = useState([]);
   const [carrito, setCarrito] = useState([]);
@@ -751,14 +751,24 @@ export default function VentasPage() {
   const generarYDescargarComprobante = async (venta) => {
     setPdfError('');
     try {
-      await generarComprobantePDF(venta, empresa, igv);
+      await generarComprobantePDF(venta);
     } catch (err) {
       setPdfError(err.message || 'Error al generar el comprobante PDF');
     }
   };
 
-  const descargarPDF = () => {
-    if (ventaExitosa) generarYDescargarComprobante(ventaExitosa);
+  const descargarPDF = async () => {
+    if (!ventaExitosa) return;
+    try {
+      const { data } = await api.get(`/ventas/${ventaExitosa.id}`);
+      if (data.estado === 'Anulada') {
+        setPdfError('La venta fue anulada. Consulta el historial antes de continuar.');
+        return;
+      }
+      await generarYDescargarComprobante(data);
+    } catch {
+      setPdfError('No se pudo verificar el estado de la venta. Reintenta desde el historial.');
+    }
   };
 
   const cerrarComprobante = () => {
@@ -1456,7 +1466,7 @@ export default function VentasPage() {
         </div>
       )}
       {modalComprobante && ventaExitosa && (
-        <ModalComprobante venta={ventaExitosa} empresa={empresa} pdfError={pdfError} onCerrar={cerrarComprobante} onDescargarPDF={descargarPDF} />
+        <ModalComprobante venta={ventaExitosa} pdfError={pdfError} onCerrar={cerrarComprobante} onDescargarPDF={descargarPDF} />
       )}
 
     </div>

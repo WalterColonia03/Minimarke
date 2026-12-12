@@ -40,7 +40,7 @@ const verificarToken = async (req, res, next) => {
     const payload = jwt.verify(token, JWT_SECRET);
 
     const usuario = await Usuario.findByPk(payload.id, {
-      attributes: ['id', 'rol', 'activo', 'sesion_activa', 'session_version', 'motivo_sesion_cerrada'],
+      attributes: ['id', 'nombre', 'rol', 'activo', 'sesion_activa', 'session_version', 'motivo_sesion_cerrada'],
     });
 
     if (!usuario) {
@@ -56,7 +56,7 @@ const verificarToken = async (req, res, next) => {
       return res.status(401).json({ mensaje, motivo: 'sesion_cerrada' });
     }
 
-    req.usuario = { id: usuario.id, rol: usuario.rol, sessionVersion: payload.sv };
+    req.usuario = { id: usuario.id, nombre: usuario.nombre, rol: usuario.rol, sessionVersion: payload.sv };
     next();
   } catch (err) {
     return res.status(401).json({ mensaje: 'Token inválido o expirado' });

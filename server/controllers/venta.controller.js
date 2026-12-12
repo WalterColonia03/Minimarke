@@ -338,6 +338,11 @@ const registrar = async (req, res) => {
 
         detallesData.push({
           producto_id:      item.producto_id,
+          producto_original: {
+            nombre: producto.nombre,
+            marca: producto.marca,
+            codigo_barras: producto.codigo_barras ?? null,
+          },
           cantidad:         cantidadBase,
           precio_unitario:  producto.precio,
           subtotal:         subtotalDecimos / 10,
@@ -424,8 +429,24 @@ const registrar = async (req, res) => {
         clienteFinalId = clienteRow.id;
       }
 
+      // Conservar la configuración bloqueada para este cobro. El impuesto se
+      // obtiene por diferencia para que las dos partidas siempre sumen el total.
+      const totalCentimos = totalDecimos * 10;
+      const baseCentimos = Math.round(totalCentimos * 100 / (100 + config.igv));
       const nuevaVenta = await Venta.create({
         usuario_id:    req.usuario.id,
+        emision: {
+          vendedor_nombre: req.usuario.nombre,
+          empresa: {
+            nombre: config.nombre_empresa,
+            ruc: config.ruc,
+            direccion: config.direccion,
+            telefono: config.telefono,
+          },
+          igv_porcentaje: config.igv,
+          base_centimos: baseCentimos,
+          igv_centimos: totalCentimos - baseCentimos,
+        },
         cliente_id:    clienteFinalId,
         turno_id:      turno.id,
         metodo_pago,
