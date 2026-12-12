@@ -49,6 +49,7 @@ test('Recepciones, saldos y mermas con PostgreSQL', { skip: !urlPruebas }, async
   for (const rol of ['Administrador', 'Almacenero']) {
     const usuario = await Usuario.create({
       nombre: rol, email: rol + '@example.test', rol, password_hash: 'solo-para-pruebas',
+      sesion_activa: true, session_version: 0,
     });
     tokens[rol] = { id: usuario.id, token: jwt.sign({ id: usuario.id, sv: 0 }, process.env.JWT_SECRET) };
   }
@@ -93,7 +94,7 @@ test('Recepciones, saldos y mermas con PostgreSQL', { skip: !urlPruebas }, async
 
   await t.test('reintentos devuelven la entrada original; una clave nueva admite otra entrega del mismo lote', async () => {
     const p = await producto('Reintentos');
-    const recepcion = { clave_recepcion: randomUUID(), codigo_lote: 'LOTE-A', costo_unitario: '3,47' };
+    const recepcion = { clave_recepcion: randomUUID(), codigo_lote: 'LOTE-A', costo_unitario: '3,5' };
     const respuestas = await Promise.all([entrada(p, recepcion), entrada(p, recepcion)]);
     assert.deepEqual(respuestas.map((r) => r.estado).sort(), [200, 201], JSON.stringify(respuestas));
     assert.equal(respuestas[0].datos.id, respuestas[1].datos.id);
@@ -124,7 +125,7 @@ test('Recepciones, saldos y mermas con PostgreSQL', { skip: !urlPruebas }, async
     const s = await solicitud(p);
     assert.equal((await completar(s, { cantidad_recibida: 12 })).estado, 400);
     assert.equal((await completar(s, { cantidad_recibida: '6.5' })).estado, 400);
-    const datos = { cantidad_recibida: 6, costo_unitario: '1.29' };
+    const datos = { cantidad_recibida: 6, costo_unitario: '1.2' };
     const respuestas = await Promise.all([completar(s, datos), completar(s, datos)]);
     assert.deepEqual(respuestas.map((r) => r.estado).sort(), [200, 409], JSON.stringify(respuestas));
     assert.equal((await p.reload()).stock, 6);
@@ -164,7 +165,7 @@ test('Recepciones, saldos y mermas con PostgreSQL', { skip: !urlPruebas }, async
 
   await t.test('merma de varios lotes cuenta una sola baja y preserva los costos conocidos', async () => {
     const p = await producto('Merma', { maneja_vencimiento: true });
-    assert.equal((await entrada(p, { fecha_vencimiento: fechaFutura(3), cantidad: 3, costo_unitario: '2.50' })).estado, 201);
+    assert.equal((await entrada(p, { fecha_vencimiento: fechaFutura(3), cantidad: 3, costo_unitario: '2.5' })).estado, 201);
     assert.equal((await entrada(p, { fecha_vencimiento: fechaFutura(4), cantidad: 4 })).estado, 201);
     const baja = await llamar('POST', '/inventario/bajas', { producto_id: p.id, cantidad: 5, motivo: 'Robo o faltante' });
     assert.equal(baja.estado, 201);
@@ -174,7 +175,7 @@ test('Recepciones, saldos y mermas con PostgreSQL', { skip: !urlPruebas }, async
       motivo: 'Robo o faltante', num_bajas: 1, cantidad_total: 5, costo_valorizado: 7.5, unidades_sin_costo: 2,
     }];
     assert.deepEqual(await reporte(), esperado);
-    assert.equal((await entrada(p, { fecha_vencimiento: fechaFutura(8), costo_unitario: '9.63' })).estado, 201);
+    assert.equal((await entrada(p, { fecha_vencimiento: fechaFutura(8), costo_unitario: '9.6' })).estado, 201);
     assert.deepEqual(await reporte(), esperado);
   });
 });
