@@ -48,9 +48,8 @@ test('cada identificación conserva el tipo y el número en el QR del PDF intern
   }
 });
 
-test('bloquea anulaciones e importes o impuestos incoherentes al descargar', () => {
+test('bloquea importes o impuestos incoherentes al descargar', () => {
   const venta = ejemplo();
-  assert.throws(() => crearPDF({ ...venta, estado: 'Anulada' }), /anulada/);
   venta.detalles[0].cantidad++;
   assert.throws(() => crearPDF(venta), /subtotal/);
   venta.detalles[0].cantidad--;
@@ -64,4 +63,19 @@ test('no inventa datos fiscales para registros históricos parciales', () => {
   venta.detalles[0].tributo = null;
   assert.equal(contenidoQR(venta), null);
   assert.equal(crearPDF(venta).getNumberOfPages(), 1);
+});
+
+test('boleta y factura anuladas muestran el aviso en cada página', () => {
+  for (const tipo of ['Boleta', 'Factura']) {
+    const venta = { ...ejemplo(20), estado: 'Anulada', tipo_comprobante: tipo };
+    if (tipo === 'Factura') Object.assign(venta, { cliente_ruc: '20999999990', cliente_razon_social: 'Empresa de prueba' });
+    const pdf = crearPDF(venta);
+    assert.ok(pdf.getNumberOfPages() > 1);
+    const data = pdf.output();
+    assert.ok(data.length > 0);
+    for (let i = 1; i <= pdf.getNumberOfPages(); i++) {
+      const page = pdf.internal.pages[i].join(' ');
+      assert.match(page, /ANULADA/);
+    }
+  }
 });
