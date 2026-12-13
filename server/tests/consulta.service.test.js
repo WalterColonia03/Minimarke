@@ -99,3 +99,26 @@ test('CE exige fecha coincidente y vigencia comprobable', async () => {
     await assert.rejects(consultarCeVerifik('001234567', '1993-08-16'), e => e.status === status);
   }
 });
+
+test('usa el respaldo cuando el HTTP 200 principal no confirma el DNI o el titular del RUC', async () => {
+  for (const { consultar, numero, principal, respaldo, campo } of [
+    { consultar: consultarDniReniec, numero: '12345678', principal: { dni: '12345679', full_name: 'OTRO NOMBRE' }, respaldo: { dni: '12345678', full_name: 'NOMBRE OFICIAL' }, campo: 'nombre_completo' },
+    { consultar: consultarRucSunat, numero: '20100047218', principal: { ruc: '20100047218' }, respaldo: { ruc: '20100047218', razon_social: 'NOMBRE OFICIAL' }, campo: 'razon_social' },
+  ]) {
+    const visitas = [];
+    global.fetch = async url => {
+      const proveedor = new URL(url).hostname;
+      visitas.push(proveedor);
+      return Response.json(proveedor === 'api.decolecta.com' ? principal : respaldo);
+    };
+    assert.equal((await consultar(numero))[campo], 'NOMBRE OFICIAL');
+    assert.deepEqual(visitas, ['api.decolecta.com', 'dniruc.apisperu.com']);
+  }
+});
+
+test('reintenta con el respaldo si el cuerpo del HTTP 200 se corta', async () => {
+  global.fetch = async url => new URL(url).hostname === 'api.decolecta.com'
+    ? new Response(new ReadableStream({ start(controller) { controller.error(new TypeError('Conexión interrumpida')); } }))
+    : Response.json({ dni: '12345678', full_name: 'NOMBRE OFICIAL' });
+  assert.equal((await consultarDniReniec('12345678')).nombre_completo, 'NOMBRE OFICIAL');
+});
