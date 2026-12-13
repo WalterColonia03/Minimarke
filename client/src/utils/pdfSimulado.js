@@ -71,7 +71,7 @@ export function crearPDF(venta) {
   const factura = esFacturaVenta(venta);
   const titulo = factura ? 'FACTURA SIMULADA' : 'BOLETA DE VENTA SIMULADA';
   const numero = construirNumeroComprobante(venta);
-  const qr = contenidoQR(venta);
+  const qr = venta.estado === 'Anulada' ? null : contenidoQR(venta);
   const pdf = new jsPDF({ unit: 'mm', format: 'a4', compress: true, putOnlyUsedFonts: true, precision: 3 });
   pdf.setProperties({ title: 'Simulación sin valor tributario · ' + titulo + ' ' + numero });
   function fuente(tam, negrita) {
@@ -179,7 +179,7 @@ export function crearPDF(venta) {
   if (qr) dibujarQR(pdf, qr, 14, y);
   const x = qr ? 54 : 14;
   texto('Documento de práctica', x, y + 9, 10, true, verde);
-  texto(qr ? 'QR de simulación sin firma digital ni valor resumen.' : 'Registro histórico con información parcial.', x, y + 15, 8.5, false, gris);
+  texto(venta.estado === 'Anulada' ? 'Registro interno anulado; no vigente.' : qr ? 'QR de simulación sin firma digital ni valor resumen.' : 'Registro histórico con información parcial.', x, y + 15, 8.5, false, gris);
   texto('Este PDF no acredita una operación tributaria ni se comunica a SUNAT.', x, y + 20, 8.5, false, gris);
   texto('NIU = unidad. El precio unitario incluye el IGV cuando corresponde.', x, y + 25, 8.5, false, gris);
   if (venta.reembolsos?.length) {
@@ -189,6 +189,14 @@ export function crearPDF(venta) {
   const paginas = pdf.getNumberOfPages();
   for (let i = 1; i <= paginas; i++) {
     pdf.setPage(i);
+    if (venta.estado === 'Anulada') {
+      pdf.saveGraphicsState();
+      pdf.setGState(new pdf.GState({ opacity: 0.35 }));
+      pdf.setTextColor('#B00020').setFont('helvetica', 'bold').setFontSize(52);
+      pdf.text('ANULADA', 105, 150, { align: 'center', angle: 25 });
+      pdf.restoreGraphicsState();
+      texto((factura ? 'FACTURA' : 'BOLETA') + ' ANULADA · REGISTRO INTERNO', 105, 277, 12, true, '#B00020', 'center');
+    }
     fondo(14, 282, 182, 0.3, '#C4D4DC');
     texto('VENTA ' + venta.id + '     /     ' + numero + '     /     SIMULACIÓN', 14, 288, 7.5, true, gris);
     texto('Página ' + i + ' de ' + paginas, 196, 288, 8, false, gris, 'right');

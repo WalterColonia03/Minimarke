@@ -124,10 +124,6 @@ export default function HistorialVentasPage() {
     try {
       const { data: estadoActualizado } = await api.get(`/ventas/${detalleVenta.id}`);
       setDetalleVenta(estadoActualizado);
-      if (estadoActualizado.estado === 'Anulada') {
-        mostrarError('La venta fue anulada. La descarga como documento vigente quedó inhabilitada.');
-        return;
-      }
       await generarComprobantePDF(estadoActualizado);
     } catch (err) {
       mostrarError(err.message || 'Error al generar el comprobante PDF');
@@ -590,27 +586,14 @@ export default function HistorialVentasPage() {
                 ))}
               </div>
 
-              {detalleVenta.estado === 'Anulada' ? (
-                <button
-                  type="button"
-                  disabled
-                  aria-disabled="true"
-                  className="flex w-full cursor-not-allowed items-center justify-center gap-2 rounded-lg bg-gray-200 py-2 text-sm font-semibold text-gray-500"
-                  title="El registro interno está anulado"
-                >
-                  <Ban className="h-4 w-4" />
-                  {detalleVenta.tipo_comprobante === 'Factura' ? 'Factura anulada · descarga inhabilitada' : 'Boleta anulada · descarga inhabilitada'}
-                </button>
-              ) : (
-                <button
-                  onClick={descargarComprobante}
-                  disabled={descargandoComprobante}
-                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-600 disabled:opacity-60"
-                >
-                  {descargandoComprobante ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
-                  {detalleVenta.tipo_comprobante === 'Factura' ? 'Descargar factura simulada (PDF)' : 'Descargar boleta simulada (PDF)'}
-                </button>
-              )}
+              <button
+                onClick={descargarComprobante}
+                disabled={descargandoComprobante}
+                className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-600 disabled:opacity-60"
+              >
+                {descargandoComprobante ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
+                {detalleVenta.estado === 'Anulada' ? 'Descargar comprobante anulado (PDF)' : detalleVenta.tipo_comprobante === 'Factura' ? 'Descargar factura simulada (PDF)' : 'Descargar boleta simulada (PDF)'}
+              </button>
             </div>
           </div>
         </div>

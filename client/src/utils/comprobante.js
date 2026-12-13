@@ -57,7 +57,6 @@ export function calcularDesglose(venta) {
 // ─── Validación previa a la generación del comprobante ─────────────────────
 
 export function validarComprobante(venta) {
-  if (venta?.estado === 'Anulada') return 'No se puede emitir un comprobante de una venta anulada.';
   if (!venta?.id) return 'La venta no tiene un identificador válido.';
 
   const detalles = venta.detalles || venta.items || [];
@@ -83,5 +82,5 @@ export async function generarComprobantePDF(venta) {
   const { crearPDF } = await import('./pdfSimulado.js');
   const pdf = crearPDF(venta);
   const tipo = esFacturaVenta(venta) ? 'Factura' : 'Boleta';
-  await pdf.save(tipo + '_SIMULADA_' + construirNumeroComprobante(venta) + '.pdf', { returnPromise: true });
+  await pdf.save(tipo + '_SIMULADA_' + construirNumeroComprobante(venta) + (venta.estado === 'Anulada' ? '_ANULADA' : '') + '.pdf', { returnPromise: true });
 }
