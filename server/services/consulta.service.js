@@ -7,6 +7,7 @@ const DECOLECTA_API_KEY = process.env.DECOLECTA_API_KEY;
 const DECOLECTA_BASE_URL = (process.env.DECOLECTA_API_URL || 'https://api.decolecta.com/v1').replace(/\/+$/, '');
 const APIS_PERU_TOKEN = process.env.APIS_PERU_TOKEN;
 const APIS_PERU_BASE_URL = (process.env.APIS_PERU_API_URL || 'https://dniruc.apisperu.com/api/v1').replace(/\/+$/, '');
+const VERIFIK_API_TOKEN = process.env.VERIFIK_API_TOKEN;
 
 const seleccionarProveedor = () => {
   const elegido = process.env.CONSULTA_API_PROVIDER?.trim().toLowerCase();
@@ -46,8 +47,7 @@ const leerJson = async (response, servicio, documento) => {
   }
 };
 
-const consultarProveedor = async (tipo, numero) => {
-  const proveedor = seleccionarProveedor();
+const consultarUnProveedor = async (tipo, numero, proveedor) => {
   const token = obtenerToken(proveedor);
   const servicio = tipo === 'dni' ? 'RENIEC' : 'SUNAT';
   const base = proveedor === 'decolecta' ? DECOLECTA_BASE_URL : APIS_PERU_BASE_URL;
@@ -80,6 +80,29 @@ const consultarProveedor = async (tipo, numero) => {
     throw { status: 502, mensaje: `El servicio de consulta ${servicio} no devolvió una identidad válida.` };
   }
   return body?.data && typeof body.data === 'object' ? body.data : body;
+};
+
+const proveedoresConfigurados = () => {
+  const preferido = seleccionarProveedor();
+  return [preferido, preferido === 'decolecta' ? 'apisperu' : 'decolecta']
+    .filter((proveedor) => proveedor === 'decolecta' ? Boolean(DECOLECTA_API_KEY) : Boolean(APIS_PERU_TOKEN));
+};
+
+const consultarProveedor = async (tipo, numero) => {
+  const proveedores = proveedoresConfigurados();
+  if (!proveedores.length) {
+    throw { status: 503, mensaje: 'Configura DECOLECTA_API_KEY o APIS_PERU_TOKEN para consultar documentos.' };
+  }
+
+  let ultimoError;
+  for (const proveedor of proveedores) {
+    try {
+      return await consultarUnProveedor(tipo, numero, proveedor);
+    } catch (err) {
+      ultimoError = err;
+    }
+  }
+  throw ultimoError;
 };
 
 const texto = (...valores) => {
@@ -142,4 +165,86 @@ const consultarRucSunat = async (ruc) => {
   };
 };
 
-module.exports = { consultarDniReniec, consultarRucSunat };
+const fechaValida = (fecha) => {
+  if (typeof fecha !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return false;
+  const [anio, mes, dia] = fecha.split('-').map(Number);
+  const fechaReal = new Date(Date.UTC(anio, mes - 1, dia));
+  return fechaReal.getUTCFullYear() === anio && fechaReal.getUTCMonth() === mes - 1 &&
+    fechaReal.getUTCDate() === dia && fechaReal <= new Date();
+};
+
+const consultarCeVerifik = async (documento, fechaNacimiento) => {
+  const numero = String(documento ?? '').trim().toUpperCase().replace(/[\s-]/g, '');
+  if (!/^[A-Z0-9]{9,12}$/.test(numero)) {
+    throw { status: 400, mensaje: 'El carné de extranjería debe tener entre 9 y 12 letras o dígitos.' };
+  }
+  if (!fechaValida(fechaNacimiento)) {
+    throw { status: 400, mensaje: 'Ingresa una fecha de nacimiento válida para consultar el carné de extranjería.' };
+  }
+  if (!VERIFIK_API_TOKEN) {
+    throw { status: 503, mensaje: 'Servicio de consulta de carné de extranjería no configurado (VERIFIK_API_TOKEN).' };
+  }
+
+  const [anio, mes, dia] = fechaNacimiento.split('-');
+  const url = new URL('https://api.verifik.co/v2/pe/foreigner-id/ce');
+  url.searchParams.set('documentNumber', numero);
+  url.searchParams.set('dateOfBirth', `${dia}/${mes}/${anio}`);
+
+  let response;
+  try {
+    response = await fetch(url, {
+      headers: { Accept: 'application/json', Authorization: `Bearer ${VERIFIK_API_TOKEN}` },
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch (err) {
+    console.error('Error de red al consultar carné de extranjería con Verifik:', err.name || 'network');
+    throw { status: 503, mensaje: 'No se pudo conectar con el servicio de consulta de carné de extranjería. Intenta nuevamente.' };
+  }
+
+  let body;
+  try {
+    body = await response.json();
+  } catch {
+    console.error('Respuesta de Verifik para carné de extranjería no es JSON válido');
+    throw { status: 502, mensaje: 'El servicio de validación devolvió una respuesta inválida.' };
+  }
+  if (response.status === 404 || body?.code === 'NotFound') {
+    throw { status: 404, mensaje: 'Carné de extranjería no encontrado en la consulta de Migraciones.' };
+  }
+  if (!response.ok) {
+    console.error(`Error de consulta de carné de extranjería con Verifik: status=${response.status}`);
+    throw {
+      status: response.status === 429 ? 503 : 502,
+      mensaje: 'No se pudo validar el carné de extranjería en este momento. Intenta nuevamente más tarde.',
+    };
+  }
+
+  const data = body?.data && typeof body.data === 'object' ? body.data : body;
+  const numeroDevuelto = typeof data.documentNumber === 'string'
+    ? data.documentNumber.trim().toUpperCase().replace(/[\s-]/g, '')
+    : '';
+  const nombreCompleto = texto(data.fullName, data.full_name, data.nombre_completo).replace(/\s+/g, ' ');
+  if (numeroDevuelto !== numero || !nombreCompleto) {
+    throw { status: 502, mensaje: 'La consulta no confirmó el mismo carné de extranjería o no devolvió un nombre verificable.' };
+  }
+  const venceDocumento = texto(data.foreignerIdExpiration) || null;
+  const vencimiento = venceDocumento?.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (vencimiento) {
+    const [, diaVence, mesVence, anioVence] = vencimiento;
+    const fechaVence = new Date(Date.UTC(Number(anioVence), Number(mesVence) - 1, Number(diaVence)));
+    const hoy = new Date();
+    const inicioHoyUtc = Date.UTC(hoy.getUTCFullYear(), hoy.getUTCMonth(), hoy.getUTCDate());
+    if (fechaVence.getTime() < inicioHoyUtc) {
+      throw { status: 422, mensaje: 'El carné de extranjería figura vencido en la consulta de Migraciones.' };
+    }
+  }
+  return {
+    numero_documento: numero,
+    nombre_completo: nombreCompleto,
+    fecha_nacimiento: fechaNacimiento,
+    estado_migratorio: texto(data.immigrationStatus) || null,
+    vence_documento: venceDocumento,
+  };
+};
+
+module.exports = { consultarDniReniec, consultarRucSunat, consultarCeVerifik };

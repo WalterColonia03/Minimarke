@@ -1,4 +1,4 @@
-const { consultarDniReniec, consultarRucSunat } = require('../services/consulta.service');
+const { consultarDniReniec, consultarRucSunat, consultarCeVerifik } = require('../services/consulta.service');
 
 const manejarError = (res, err, mensajePorDefecto) => {
   if (err.status && err.mensaje) {
@@ -36,4 +36,14 @@ const consultarRuc = async (req, res) => {
   }
 };
 
-module.exports = { consultarDni, consultarRuc };
+const consultarCe = async (req, res) => {
+  try {
+    const { numero_documento, fecha_nacimiento } = req.body || {};
+    const data = await consultarCeVerifik(numero_documento, fecha_nacimiento);
+    return res.status(200).json(data);
+  } catch (err) {
+    return manejarError(res, err, 'Servicio de consulta de carné de extranjería no disponible');
+  }
+};
+
+module.exports = { consultarDni, consultarRuc, consultarCe };

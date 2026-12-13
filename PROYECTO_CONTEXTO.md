@@ -55,8 +55,11 @@ Variables de entorno (`.env` en la raíz, ver [.env.example](.env.example)):
 y `APIS_PERU_API_URL` consultan APIs Perú; una credencial nunca se envía al
 otro proveedor. `CONSULTA_API_PROVIDER=decolecta|apisperu` permite elegirlo
 explícitamente; si se omite, se usa Decolecta cuando su clave existe y APIs Perú
-en caso contrario. Los datos de identidad se consultan en servidor y la caja
-los vuelve a comprobar al registrar una boleta identificada o factura.
+en caso contrario. Si el proveedor preferido falla, DNI y RUC prueban el segundo
+proveedor con clave configurada. `VERIFIK_API_TOKEN` valida carnés de extranjería
+con número y fecha de nacimiento. Los datos de identidad se consultan en el
+servidor y se vuelven a comprobar al registrar una boleta identificada o factura;
+los nombres digitados desde el navegador no se guardan como identidad verificada.
 Mailtrap usa `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER` y `SMTP_PASS` para
 autenticarse, y `MAILTRAP_FROM_EMAIL` y `MAILTRAP_FROM_NAME` para el remitente.
 

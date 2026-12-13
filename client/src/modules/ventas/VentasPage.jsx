@@ -14,8 +14,8 @@ import { generarComprobantePDF, construirNumeroComprobante } from '../../utils/c
 import { calcularMontosCaja, crearIdOperacionCaja } from '../../utils/caja';
 import { propsMonto, leerMonto, REGLA_MONTO } from '../../utils/format';
 import {
-  rucValido, titularValido, direccionValida, datosFacturaValidos,
-  UMBRAL_IDENTIFICACION, TIPOS_DOCUMENTO, normalizarDocumento, documentoValido, nombreValido, referenciaValida, exigeIdentificacion,
+  rucValido, UMBRAL_IDENTIFICACION, TIPOS_DOCUMENTO, normalizarDocumento,
+  documentoValido, nombreValido, referenciaValida, exigeIdentificacion,
 } from '../../utils/documentos';
 
 const ITEMS_PER_PAGE = 25;
@@ -164,12 +164,12 @@ export default function VentasPage() {
   const [tipoComprobante, setTipoComprobante] = useState('BoletaSimple');
   const [tipoDocumento, setTipoDocumento] = useState('DNI');
   const [numeroDocumento, setNumeroDocumento] = useState('');
-  const [nombreDocumento, setNombreDocumento] = useState('');
+  const [fechaNacimientoCE, setFechaNacimientoCE] = useState('');
+  const [consultaDocumento, setConsultaDocumento] = useState(null);
+  const [consultaRuc, setConsultaRuc] = useState(null);
   const [referenciaPrimer, setReferenciaPrimer] = useState('');
   const [referenciaSegundo, setReferenciaSegundo] = useState('');
   const [clienteRuc, setClienteRuc] = useState('');
-  const [clienteRazonSocial, setClienteRazonSocial] = useState('');
-  const [clienteDireccion, setClienteDireccion] = useState('');
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -183,6 +183,17 @@ export default function VentasPage() {
   const inputCodigoRef = useRef(null);
   const buscarRef = useRef(null);
   const enviandoVentaRef = useRef(false);
+  const consultaDocumentoRef = useRef(0);
+  const consultaRucRef = useRef(0);
+
+  const numeroDocumentoNormalizado = normalizarDocumento(numeroDocumento);
+  const claveConsultaDocumento = `${tipoDocumento}:${numeroDocumentoNormalizado}:${tipoDocumento === 'CE' ? fechaNacimientoCE : ''}`;
+  const consultaDocumentoActual = consultaDocumento?.clave === claveConsultaDocumento ? consultaDocumento : null;
+  const identidadDocumento = consultaDocumentoActual?.estado === 'ok' ? consultaDocumentoActual.data : null;
+  const nombreDocumento = identidadDocumento?.nombre_completo || '';
+  const claveConsultaRuc = clienteRuc.trim();
+  const consultaRucActual = consultaRuc?.clave === claveConsultaRuc ? consultaRuc : null;
+  const identidadRuc = consultaRucActual?.estado === 'ok' ? consultaRucActual.data : null;
 
   // undefined = todavía cargando, null = no tiene turno abierto, objeto = turno activo.
   // Esto es solo una guía de UX (deshabilitar el botón, mostrar el aviso antes de
@@ -194,6 +205,83 @@ export default function VentasPage() {
   const lecturaProductos = useRef(0);
   const lecturaTurno = useRef(0);
   const [catalogoListo, setCatalogoListo] = useState(false);
+
+  useEffect(() => {
+    const solicitud = ++consultaDocumentoRef.current;
+    let cancelado = false;
+    const clave = claveConsultaDocumento;
+
+    if (tipoComprobante !== 'BoletaDocumento' || !documentoValido(tipoDocumento, numeroDocumentoNormalizado)) {
+      setConsultaDocumento(null);
+      return () => { cancelado = true; };
+    }
+    if (tipoDocumento === 'CE' && !fechaNacimientoCE) {
+      setConsultaDocumento({ clave, estado: 'fecha-requerida' });
+      return () => { cancelado = true; };
+    }
+
+    setConsultaDocumento({ clave, estado: 'cargando' });
+    const temporizador = setTimeout(async () => {
+      try {
+        const respuesta = tipoDocumento === 'DNI'
+          ? await api.get(`/consulta/dni/${encodeURIComponent(numeroDocumentoNormalizado)}`)
+          : await api.post('/consulta/ce', {
+            numero_documento: numeroDocumentoNormalizado,
+            fecha_nacimiento: fechaNacimientoCE,
+          });
+        if (!cancelado && solicitud === consultaDocumentoRef.current) {
+          setConsultaDocumento({ clave, estado: 'ok', data: respuesta.data });
+        }
+      } catch (err) {
+        if (!cancelado && solicitud === consultaDocumentoRef.current) {
+          setConsultaDocumento({
+            clave,
+            estado: 'error',
+            mensaje: err.response?.data?.mensaje || 'No se pudo validar el documento. Intenta nuevamente.',
+          });
+        }
+      }
+    }, 350);
+
+    return () => {
+      cancelado = true;
+      clearTimeout(temporizador);
+    };
+  }, [tipoComprobante, tipoDocumento, numeroDocumentoNormalizado, fechaNacimientoCE, claveConsultaDocumento]);
+
+  useEffect(() => {
+    const solicitud = ++consultaRucRef.current;
+    let cancelado = false;
+    const clave = claveConsultaRuc;
+    if (tipoComprobante !== 'Factura' || !rucValido(clave)) {
+      setConsultaRuc(null);
+      return () => { cancelado = true; };
+    }
+
+    setConsultaRuc({ clave, estado: 'cargando' });
+    const temporizador = setTimeout(async () => {
+      try {
+        const respuesta = await api.get(`/consulta/ruc/${encodeURIComponent(clave)}`);
+        if (!cancelado && solicitud === consultaRucRef.current) {
+          setConsultaRuc({ clave, estado: 'ok', data: respuesta.data });
+        }
+      } catch (err) {
+        if (!cancelado && solicitud === consultaRucRef.current) {
+          setConsultaRuc({
+            clave,
+            estado: 'error',
+            mensaje: err.response?.data?.mensaje || 'No se pudo validar el RUC. Intenta nuevamente.',
+          });
+        }
+      }
+    }, 350);
+
+    return () => {
+      cancelado = true;
+      clearTimeout(temporizador);
+    };
+  }, [tipoComprobante, claveConsultaRuc]);
+
   const cargarProductos = () => {
     const lectura = ++lecturaProductos.current;
     api.get('/productos/activos').then(({ data }) => {
@@ -455,10 +543,11 @@ export default function VentasPage() {
   const datosClienteValidos = () => {
     if (tipoComprobante === 'BoletaSimple') return !requiereIdentificacion;
     if (tipoComprobante === 'BoletaDocumento') {
-      return documentoValido(tipoDocumento, numeroDocumento) && nombreValido(nombreDocumento);
+      return documentoValido(tipoDocumento, numeroDocumentoNormalizado) &&
+        Boolean(identidadDocumento) && nombreValido(nombreDocumento);
     }
     if (tipoComprobante === 'Factura') {
-      return datosFacturaValidos(clienteRuc, clienteRazonSocial, clienteDireccion);
+      return rucValido(clienteRuc) && Boolean(identidadRuc?.razon_social);
     }
     return false;
   };
@@ -501,12 +590,12 @@ export default function VentasPage() {
     setTipoComprobante('BoletaSimple');
     setTipoDocumento('DNI');
     setNumeroDocumento('');
-    setNombreDocumento('');
+    setFechaNacimientoCE('');
+    setConsultaDocumento(null);
+    setConsultaRuc(null);
     setReferenciaPrimer('');
     setReferenciaSegundo('');
     setClienteRuc('');
-    setClienteRazonSocial('');
-    setClienteDireccion('');
     setError('');
     setPdfError('');
     inputCodigoRef.current?.focus();
@@ -546,9 +635,9 @@ export default function VentasPage() {
         if (identificacionPendiente) {
           setError(`Las compras mayores a S/ ${UMBRAL_IDENTIFICACION} requieren identificar al cliente o emitir factura con RUC.`);
         } else if (tipoComprobante === 'BoletaDocumento') {
-          setError(`Revisa el número de ${TIPOS_DOCUMENTO[tipoDocumento].etiqueta} y los apellidos y nombres del cliente`);
+          setError(consultaDocumentoActual?.mensaje || `Espera la validación automática del ${TIPOS_DOCUMENTO[tipoDocumento].etiqueta} antes de cobrar.`);
         } else if (tipoComprobante === 'Factura') {
-          setError('Revisa el RUC y la razón social del comprador. La dirección es opcional.');
+          setError(consultaRucActual?.mensaje || 'Espera la validación automática del RUC antes de cobrar.');
         }
         return;
       }
@@ -599,13 +688,11 @@ export default function VentasPage() {
           tipo_comprobante: tipoComprobante === 'Factura' ? 'Factura' : 'Boleta',
           ...(tipoComprobante === 'BoletaDocumento' && {
             cliente_tipo_documento: tipoDocumento,
-            cliente_numero_documento: normalizarDocumento(numeroDocumento),
-            cliente_nombre: nombreDocumento.trim(),
+            cliente_numero_documento: numeroDocumentoNormalizado,
+            ...(tipoDocumento === 'CE' && { cliente_fecha_nacimiento: fechaNacimientoCE }),
           }),
           ...(tipoComprobante === 'Factura' && {
-            cliente_ruc: clienteRuc,
-            cliente_razon_social: clienteRazonSocial.trim(),
-            cliente_direccion: clienteDireccion.trim(),
+            cliente_ruc: clienteRuc.trim(),
           }),
         };
 
@@ -988,10 +1075,10 @@ export default function VentasPage() {
                     setTipoComprobante(e.target.value);
                     setTipoDocumento('DNI');
                     setNumeroDocumento('');
-                    setNombreDocumento('');
+                    setFechaNacimientoCE('');
+                    setConsultaDocumento(null);
+                    setConsultaRuc(null);
                     setClienteRuc('');
-                    setClienteRazonSocial('');
-                    setClienteDireccion('');
                     setError('');
                   }}
                   className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
@@ -1001,7 +1088,7 @@ export default function VentasPage() {
                   <option value="Factura">Factura</option>
                 </select>
                 <p className="mt-1 text-xs text-slate-600">
-                  PDF interno sin valor tributario. Usa solo datos ficticios.
+                  PDF de demostración sin valor tributario. El DNI/RUC se consulta mediante APIs externas.
                 </p>
               </div>
 
@@ -1020,14 +1107,16 @@ export default function VentasPage() {
                     onChange={(e) => {
                       setTipoDocumento(e.target.value);
                       setNumeroDocumento('');
-                      setNombreDocumento('');
+                      setFechaNacimientoCE('');
+                      setConsultaDocumento(null);
                     }}
                     className="mb-3 w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                   >
-                    {Object.entries(TIPOS_DOCUMENTO).map(([clave, { etiqueta }]) => (
+                    {Object.entries(TIPOS_DOCUMENTO).filter(([clave]) => ['DNI', 'CE'].includes(clave)).map(([clave, { etiqueta }]) => (
                       <option key={clave} value={clave}>{etiqueta}</option>
                     ))}
                   </select>
+                  <p className="-mt-2 text-xs text-slate-600">Pasaporte, PTP, CPP y otros no se aceptan porque no hay una API conectada para validarlos.</p>
                 </div>
               )}
 
@@ -1040,25 +1129,46 @@ export default function VentasPage() {
                     value={numeroDocumento}
                     onChange={(e) => {
                       setNumeroDocumento(e.target.value);
-                      setNombreDocumento('');
+                      setConsultaDocumento(null);
                     }}
                     placeholder={tipoDocumento === 'DNI' ? 'DNI de 8 dígitos' : 'Número de documento'}
                     className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                   />
-                  {numeroDocumento && !documentoValido(tipoDocumento, numeroDocumento) && (
+                  {numeroDocumento && !documentoValido(tipoDocumento, numeroDocumentoNormalizado) && (
                     <p className="text-xs text-red-600">{tipoDocumento === 'DNI' ? 'Ingresa 8 dígitos y evita un DNI de solo ceros.' : tipoDocumento === 'CE' ? 'Usa entre 9 y 12 letras o dígitos.' : tipoDocumento === 'PASAPORTE' ? 'Usa entre 6 y 12 letras o dígitos.' : 'Usa entre 6 y 15 letras o dígitos.'}</p>
+                  )}
+                  {tipoDocumento === 'CE' && (
+                    <input
+                      type="date"
+                      aria-label="Fecha de nacimiento del titular"
+                      value={fechaNacimientoCE}
+                      onChange={(e) => {
+                        setFechaNacimientoCE(e.target.value);
+                        setConsultaDocumento(null);
+                      }}
+                      max={new Date().toISOString().slice(0, 10)}
+                      className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                    />
                   )}
                   <input
                     type="text"
                     aria-label="Apellidos y nombres"
                     value={nombreDocumento}
-                    onChange={(e) => setNombreDocumento(e.target.value)}
-                    placeholder="Apellidos y nombres"
-                    className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                    readOnly
+                    placeholder="El nombre aparecerá al validar el documento"
+                    className="w-full rounded-lg border border-gray-200 bg-gray-50 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                   />
-                  <p className="text-xs text-slate-600">El nombre y el documento se guardan con la venta.</p>
-                  {nombreDocumento && !nombreValido(nombreDocumento) && (
-                    <p className="text-xs text-red-600">Escribe nombres y apellidos separados por espacios, sin números ni signos repetidos.</p>
+                  {consultaDocumentoActual?.estado === 'cargando' && (
+                    <p className="text-xs text-indigo-600">Consultando {tipoDocumento === 'DNI' ? 'RENIEC' : 'Migraciones'}…</p>
+                  )}
+                  {consultaDocumentoActual?.estado === 'fecha-requerida' && (
+                    <p className="text-xs text-slate-600">Ingresa la fecha de nacimiento para consultar el carné de extranjería.</p>
+                  )}
+                  {consultaDocumentoActual?.estado === 'ok' && (
+                    <p className="text-xs text-emerald-700">Identidad validada automáticamente. El nombre no se puede editar.</p>
+                  )}
+                  {consultaDocumentoActual?.estado === 'error' && (
+                    <p className="text-xs text-red-600">{consultaDocumentoActual.mensaje}</p>
                   )}
                 </div>
               )}
@@ -1072,8 +1182,7 @@ export default function VentasPage() {
                     value={clienteRuc}
                     onChange={(e) => {
                       setClienteRuc(e.target.value);
-                      setClienteRazonSocial('');
-                      setClienteDireccion('');
+                      setConsultaRuc(null);
                     }}
                     placeholder="RUC del comprador (11 dígitos)"
                     className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
@@ -1083,26 +1192,28 @@ export default function VentasPage() {
                   )}
                   <input
                     type="text"
-                    aria-label={clienteRuc.startsWith('10') ? 'Apellidos y nombres' : 'Razón social'}
-                    value={clienteRazonSocial}
-                    onChange={(e) => setClienteRazonSocial(e.target.value)}
-                    placeholder="Nombre completo o razón social"
-                    className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                    aria-label={clienteRuc.startsWith('10') ? 'Nombres y apellidos consultados' : 'Razón social consultada'}
+                    value={identidadRuc?.razon_social || ''}
+                    readOnly
+                    placeholder="El nombre aparecerá al validar el RUC"
+                    className="w-full rounded-lg border border-gray-200 bg-gray-50 px-4 py-2 text-sm"
                   />
-                  {clienteRazonSocial && !titularValido(clienteRuc, clienteRazonSocial) && (
-                    <p className="text-xs text-red-600">{clienteRuc.startsWith('10') ? 'Escribe los apellidos y nombres de la persona con RUC.' : 'Ingresa una razón social de 2 a 150 caracteres que incluya letras.'}</p>
-                  )}
                   <input
                     type="text"
-                    aria-label="Dirección del comprador"
-                    value={clienteDireccion}
-                    onChange={(e) => setClienteDireccion(e.target.value)}
-                    placeholder="Dirección (opcional)"
-                    className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                    aria-label="Dirección fiscal consultada"
+                    value={identidadRuc?.direccion || ''}
+                    readOnly
+                    placeholder="Dirección fiscal (si la consulta la devuelve)"
+                    className="w-full rounded-lg border border-gray-200 bg-gray-50 px-4 py-2 text-sm"
                   />
-                  <p className="text-xs text-slate-600">Para personas o empresas con RUC. Solo se comprueba el formato.</p>
-                  {clienteDireccion.trim() && !direccionValida(clienteDireccion) && (
-                    <p className="text-xs text-red-600">Si ingresas una dirección, debe incluir letras y al menos 3 caracteres.</p>
+                  {consultaRucActual?.estado === 'cargando' && (
+                    <p className="text-xs text-indigo-600">Consultando la identidad y los datos fiscales del RUC…</p>
+                  )}
+                  {consultaRucActual?.estado === 'ok' && (
+                    <p className="text-xs text-emerald-700">Datos consultados automáticamente. No se pueden editar.</p>
+                  )}
+                  {consultaRucActual?.estado === 'error' && (
+                    <p className="text-xs text-red-600">{consultaRucActual.mensaje}</p>
                   )}
                 </div>
               )}
