@@ -48,6 +48,7 @@ function simularModulo(ruta, exports) {
 
 simularModulo('../models', modelos);
 simularModulo('../services/consulta.service', {
+  fechaNacimientoValida: require('../services/consulta.service').fechaNacimientoValida,
   consultarDniReniec: async dni => {
     if (dni !== '00112233') throw { status: 503, mensaje: 'Servicio no disponible' };
     return { dni, nombre_completo: 'Ana Pérez' };
@@ -468,4 +469,34 @@ test('Un vendedor no anula ventas de un turno ya cerrado', async (t) => {
   const res = { status(c) { this.codigo = c; return this; }, json(d) { this.datos = d; return this; } };
   await anular({ body: { motivo: 'Cambio de producto', detalles: [] }, params: { id: 10 }, usuario: { id: 1, rol: 'Vendedor' } }, res);
   assert.equal(res.codigo, 403);
+});
+
+test('Cada reintento con CE exige la misma fecha de nacimiento', async (t) => {
+  const base = {
+    metodo_pago: 'Efectivo', monto_recibido: 0.3, items,
+    operacion_id: '123e4567-e89b-42d3-a456-426614170008',
+    cliente_tipo_documento: 'CE', cliente_numero_documento: '001234567', cliente_fecha_nacimiento: '1993-08-16',
+  };
+  t.mock.method(modelos.Venta, 'findOne', async ({ where }) => {
+    const venta = ventas.find(v => v.operacion_id === where?.operacion_id);
+    return venta ? { ...venta, usuario: { id: 1 }, detalles: [] } : null;
+  });
+  const cantidadVentas = ventas.length;
+  assert.equal((await ejecutar(registrar, base)).codigo, 201);
+  assert.equal((await ejecutar(registrar, base)).codigo, 200);
+  assert.equal((await ejecutar(registrar, { ...base, cliente_fecha_nacimiento: '1993-08-17' })).codigo, 409);
+  assert.equal((await ejecutar(registrar, { ...base, cliente_fecha_nacimiento: undefined })).codigo, 400);
+  assert.equal(ventas.length, cantidadVentas + 1);
+});
+
+test('El nombre confirmado en una venta nueva no modifica la ficha que usa el historial', async (t) => {
+  const cliente = { id: 1, nombre: 'Nombre Histórico', async update(datos) { Object.assign(this, datos); } };
+  t.mock.method(modelos.Cliente, 'findOrCreate', async () => [cliente, false]);
+  const cobro = await ejecutar(registrar, {
+    metodo_pago: 'Efectivo', monto_recibido: 0.3, items,
+    cliente_tipo_documento: 'DNI', cliente_numero_documento: '00112233',
+  });
+  assert.equal(cobro.codigo, 201);
+  assert.equal(cobro.datos.cliente_nombre, 'Ana Pérez');
+  assert.equal(cliente.nombre, 'Nombre Histórico');
 });

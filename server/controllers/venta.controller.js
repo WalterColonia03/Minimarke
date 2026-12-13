@@ -8,7 +8,7 @@ const { sequelize, Venta, DetalleVenta, Producto, Usuario, Cliente, Turno, Movim
 const { presentarVenta, presentarLista } = require('../presenters/venta.presenter');
 const { consumirStockFIFO, revertirConsumo, calcularStockVigente } = require('../services/inventario.service');
 const { calcularEsperados, planReembolso, METODOS_DIGITALES } = require('../services/caja.service');
-const { consultarDniReniec, consultarRucSunat, consultarCeVerifik } = require('../services/consulta.service');
+const { consultarDniReniec, consultarRucSunat, consultarCeVerifik, fechaNacimientoValida } = require('../services/consulta.service');
 const {
   rucValido, razonSocialValida,
   UMBRAL_IDENTIFICACION, NOMBRE_VALIDO, normalizarNumeroDocumento, normalizarNombre, validarDocumento, exigeIdentificacion,
@@ -32,7 +32,7 @@ const leerReferencia = (valor) => (typeof valor === 'string' ? valor.trim().toUp
 const MSG_REINTENTO_DISTINTO = 'Este identificador ya corresponde a una solicitud de venta con otros datos. Verifica el historial antes de iniciar un cobro nuevo.';
 
 function hashSolicitudVenta({ turno_id, metodo_pago, montoRecibido, totalEsperado, items, tipo_comprobante, cliente_ruc,
-  cliente_tipo_documento, cliente_numero_documento, cliente_dni, cliente_nombre, esDigital, montosDigitales,
+  cliente_tipo_documento, cliente_numero_documento, cliente_dni, cliente_nombre, cliente_fecha_nacimiento, esDigital, montosDigitales,
   referencias, depositos, efectivo, devolucion, razonSocialFinal, direccionFinal }) {
   const normalizado = {
     turno_id,
@@ -46,6 +46,7 @@ function hashSolicitudVenta({ turno_id, metodo_pago, montoRecibido, totalEsperad
     cliente_tipo_documento: cliente_tipo_documento || (cliente_dni ? 'DNI' : null),
     cliente_numero_documento: normalizarNumeroDocumento(cliente_numero_documento || cliente_dni || ''),
     cliente_nombre: normalizarNombre(cliente_nombre || ''),
+    ...(cliente_tipo_documento === 'CE' && { cliente_fecha_nacimiento }),
     ...(tipo_comprobante === 'Factura' && { cliente_razon_social: razonSocialFinal, cliente_direccion: direccionFinal }),
     pagos_digitales: esDigital ? {
       depositos: depositos.map((deposito, i) => ({
@@ -229,6 +230,9 @@ const registrar = async (req, res) => {
       }
       const errorDocumento = validarDocumento(tipoDocFinal, cliente_numero_documento || cliente_dni);
       if (errorDocumento) return res.status(400).json({ mensaje: errorDocumento });
+      if (tipoDocFinal === 'CE' && !fechaNacimientoValida(cliente_fecha_nacimiento)) {
+        return res.status(400).json({ mensaje: 'Ingresa una fecha de nacimiento válida para consultar el carné de extranjería.' });
+      }
       if (tipoDocFinal === 'DNI' && presente(cliente_fecha_nacimiento)) {
         return res.status(400).json({ mensaje: 'La fecha de nacimiento solo se usa para consultar el carné de extranjería.' });
       }
@@ -239,7 +243,7 @@ const registrar = async (req, res) => {
       turno_id,
       razonSocialFinal: normalizarNombre(cliente_razon_social), direccionFinal: normalizarNombre(cliente_direccion) || null,
       metodo_pago, montoRecibido, totalEsperado, items, tipo_comprobante, cliente_ruc,
-      cliente_tipo_documento, cliente_numero_documento, cliente_dni, cliente_nombre,
+      cliente_tipo_documento, cliente_numero_documento, cliente_dni, cliente_nombre, cliente_fecha_nacimiento,
       esDigital, montosDigitales, referencias, depositos, efectivo, devolucion,
     });
     const ventaRegistrada = await buscarOperacion();
@@ -462,9 +466,7 @@ const registrar = async (req, res) => {
           defaults: { ...documento, nombre, dni: tipo === 'DNI' ? numero : null },
           transaction: t,
         });
-        if (normalizarNombre(clienteRow.nombre).toUpperCase() !== nombre.toUpperCase()) {
-          await clienteRow.update({ nombre }, { transaction: t });
-        }
+        // Las ventas anteriores pueden depender del nombre de la ficha.
         clienteFinalId = clienteRow.id;
       }
 

@@ -91,7 +91,7 @@ const proveedoresConfigurados = () => {
     .filter((proveedor) => proveedor === 'decolecta' ? Boolean(DECOLECTA_API_KEY) : Boolean(APIS_PERU_TOKEN));
 };
 
-const consultarProveedor = async (tipo, numero) => {
+const consultarProveedor = async (tipo, numero, validarRespuesta) => {
   const proveedores = proveedoresConfigurados();
   if (!proveedores.length) {
     throw { status: 503, mensaje: 'Configura DECOLECTA_API_KEY o APIS_PERU_TOKEN para consultar documentos.' };
@@ -100,7 +100,8 @@ const consultarProveedor = async (tipo, numero) => {
   let ultimoError;
   for (const proveedor of proveedores) {
     try {
-      return await consultarUnProveedor(tipo, numero, proveedor);
+      const datos = await consultarUnProveedor(tipo, numero, proveedor);
+      return validarRespuesta(datos, numero);
     } catch (err) {
       if (![502, 503].includes(err.status)) throw err;
       ultimoError = err;
@@ -119,7 +120,10 @@ const normalizarDocumentoDevuelto = (valor) =>
 
 const consultarDniReniec = async (dni) => {
   if (!/^\d{8}$/.test(dni)) throw { status: 400, mensaje: 'El DNI debe tener 8 dígitos.' };
-  const data = await consultarProveedor('dni', dni);
+  return consultarProveedor('dni', dni, validarDniConsultado);
+};
+
+const validarDniConsultado = (data, dni) => {
   const dniDevuelto = normalizarDocumentoDevuelto(data.dni || data.numero_documento || data.document_number);
   if (!dniDevuelto || dniDevuelto !== dni) {
     throw { status: 502, mensaje: 'La consulta devolvió datos asociados a otro DNI.' };
@@ -136,8 +140,7 @@ const consultarDniReniec = async (dni) => {
     nombres && apellidoPaterno && [apellidoPaterno, apellidoMaterno, nombres].filter(Boolean).join(' '),
   ).replace(/\s+/g, ' ');
 
-  if (nombreCompleto && !NOMBRE_VALIDO.test(nombreCompleto)) throw { status: 502, mensaje: 'La consulta no confirmó el nombre completo.' };
-  if (!nombreCompleto) throw { status: 404, mensaje: 'DNI no encontrado en la consulta RENIEC.' };
+  if (!NOMBRE_VALIDO.test(nombreCompleto)) throw { status: 502, mensaje: 'La consulta no confirmó el nombre completo.' };
   return {
     dni: dniDevuelto,
     nombres,
@@ -149,17 +152,19 @@ const consultarDniReniec = async (dni) => {
 
 const consultarRucSunat = async (ruc) => {
   if (!/^\d{11}$/.test(ruc)) throw { status: 400, mensaje: 'El RUC debe tener 11 dígitos.' };
-  const data = await consultarProveedor('ruc', ruc);
+  return consultarProveedor('ruc', ruc, validarRucConsultado);
+};
+
+const validarRucConsultado = (data, ruc) => {
   const rucDevuelto = normalizarDocumentoDevuelto(data.ruc || data.numero_documento || data.document_number);
   if (rucDevuelto !== ruc) {
     throw { status: 502, mensaje: 'La consulta no confirmó el mismo número de RUC.' };
   }
 
   const razonSocial = texto(data.razon_social, data.razonSocial, data.business_name, data.display_name, data.name);
-  if (razonSocial && (!razonSocialValida(razonSocial) || (ruc.startsWith('10') && !NOMBRE_VALIDO.test(razonSocial.replace(/\s+/g, ' '))))) {
+  if (!razonSocialValida(razonSocial) || (ruc.startsWith('10') && !NOMBRE_VALIDO.test(razonSocial.replace(/\s+/g, ' ')))) {
     throw { status: 502, mensaje: 'La consulta no confirmó el titular del RUC.' };
   }
-  if (!razonSocial) throw { status: 404, mensaje: 'RUC no encontrado en la consulta SUNAT.' };
 
   return {
     ruc: rucDevuelto,
@@ -173,7 +178,7 @@ const consultarRucSunat = async (ruc) => {
   };
 };
 
-const fechaValida = (fecha) => {
+const fechaNacimientoValida = (fecha) => {
   if (typeof fecha !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return false;
   const [anio, mes, dia] = fecha.split('-').map(Number);
   const fechaReal = new Date(Date.UTC(anio, mes - 1, dia));
@@ -186,7 +191,7 @@ const consultarCeVerifik = async (documento, fechaNacimiento) => {
   if (!/^[A-Z0-9]{9,12}$/.test(numero)) {
     throw { status: 400, mensaje: 'El carné de extranjería debe tener entre 9 y 12 letras o dígitos.' };
   }
-  if (!fechaValida(fechaNacimiento)) {
+  if (!fechaNacimientoValida(fechaNacimiento)) {
     throw { status: 400, mensaje: 'Ingresa una fecha de nacimiento válida para consultar el carné de extranjería.' };
   }
   if (!VERIFIK_API_TOKEN) {
@@ -251,4 +256,4 @@ const consultarCeVerifik = async (documento, fechaNacimiento) => {
   return { numero_documento: numero, nombre_completo: nombreCompleto };
 };
 
-module.exports = { consultarDniReniec, consultarRucSunat, consultarCeVerifik };
+module.exports = { fechaNacimientoValida, consultarDniReniec, consultarRucSunat, consultarCeVerifik };
