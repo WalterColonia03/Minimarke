@@ -32,8 +32,8 @@ const leerReferencia = (valor) => (typeof valor === 'string' ? valor.trim().toUp
 const MSG_REINTENTO_DISTINTO = 'Este identificador ya corresponde a una solicitud de venta con otros datos. Verifica el historial antes de iniciar un cobro nuevo.';
 
 function hashSolicitudVenta({ turno_id, metodo_pago, montoRecibido, totalEsperado, items, tipo_comprobante, cliente_ruc,
-  cliente_tipo_documento, cliente_numero_documento, cliente_dni, cliente_fecha_nacimiento, esDigital, montosDigitales,
-  referencias, depositos, efectivo, devolucion }) {
+  cliente_tipo_documento, cliente_numero_documento, cliente_dni, cliente_nombre, esDigital, montosDigitales,
+  referencias, depositos, efectivo, devolucion, razonSocialFinal, direccionFinal }) {
   const normalizado = {
     turno_id,
     metodo_pago,
@@ -45,7 +45,8 @@ function hashSolicitudVenta({ turno_id, metodo_pago, montoRecibido, totalEsperad
     cliente_ruc: typeof cliente_ruc === 'string' ? cliente_ruc.trim() : null,
     cliente_tipo_documento: cliente_tipo_documento || (cliente_dni ? 'DNI' : null),
     cliente_numero_documento: normalizarNumeroDocumento(cliente_numero_documento || cliente_dni || ''),
-    cliente_fecha_nacimiento: typeof cliente_fecha_nacimiento === 'string' ? cliente_fecha_nacimiento.trim() : null,
+    cliente_nombre: normalizarNombre(cliente_nombre || ''),
+    ...(tipo_comprobante === 'Factura' && { cliente_razon_social: razonSocialFinal, cliente_direccion: direccionFinal }),
     pagos_digitales: esDigital ? {
       depositos: depositos.map((deposito, i) => ({
         monto: montosDigitales[i],
@@ -239,8 +240,9 @@ const registrar = async (req, res) => {
 
     hashSolicitud = hashSolicitudVenta({
       turno_id,
+      razonSocialFinal: normalizarNombre(cliente_razon_social), direccionFinal: normalizarNombre(cliente_direccion) || null,
       metodo_pago, montoRecibido, totalEsperado, items, tipo_comprobante, cliente_ruc,
-      cliente_tipo_documento, cliente_numero_documento, cliente_dni, cliente_fecha_nacimiento,
+      cliente_tipo_documento, cliente_numero_documento, cliente_dni, cliente_nombre,
       esDigital, montosDigitales, referencias, depositos, efectivo, devolucion,
     });
     const ventaRegistrada = await buscarOperacion();
@@ -267,8 +269,7 @@ const registrar = async (req, res) => {
       return res.status(400).json({ mensaje: `Tu turno lleva más de ${HORAS_MAXIMAS_TURNO} horas abierto. Ciérralo y abre uno nuevo para seguir vendiendo.` });
     }
 
-    // Segunda barrera: la venta toma la identidad recién consultada en el
-    // servidor. Aunque el navegador envíe un nombre distinto, se ignora.
+    // La identidad guardada procede de la segunda consulta.
     if (esFactura) {
       const identidad = await consultarRucSunat(cliente_ruc);
       razonSocialFinal = normalizarNombre(identidad.razon_social);
@@ -284,6 +285,11 @@ const registrar = async (req, res) => {
       if (!NOMBRE_VALIDO.test(nombreFinal)) {
         return res.status(502).json({ mensaje: 'La consulta no devolvió nombres y apellidos verificables para ese documento.' });
       }
+    }
+
+    const cambio = (recibido, actual) => recibido !== undefined && normalizarNombre(recibido) !== normalizarNombre(actual);
+    if (cambio(cliente_nombre, nombreFinal) || cambio(cliente_razon_social, razonSocialFinal) || cambio(cliente_direccion, direccionFinal)) {
+      return res.status(409).json({ codigo: 'IDENTIDAD_CAMBIO', mensaje: 'Los datos cambiaron. Vuelve a consultar el documento antes de cobrar.' });
     }
 
     // ─── Validaciones previas (fuera de transacción) ──────────────────────────

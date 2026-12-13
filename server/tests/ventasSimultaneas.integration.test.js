@@ -42,6 +42,7 @@ test('Ventas y turnos simultáneos con PostgreSQL', { skip: !urlPruebas }, async
   } = require('../models');
   conexion = sequelize;
   await sequelize.sync();
+  t.mock.method(require('../services/consulta.service'), 'consultarRucSunat', async ruc => ({ ruc, razon_social: 'Comercial Demo SAC', direccion: 'Jr. Uno 125' }));
   const app = express();
   app.use(express.json());
   app.use('/inventario', require('../routes/inventario.routes'));

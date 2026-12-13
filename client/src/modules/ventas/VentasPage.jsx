@@ -183,6 +183,7 @@ export default function VentasPage() {
   const inputCodigoRef = useRef(null);
   const buscarRef = useRef(null);
   const enviandoVentaRef = useRef(false);
+  const [intento, reintentar] = useState(0);
   const consultaDocumentoRef = useRef(0);
   const consultaRucRef = useRef(0);
 
@@ -247,7 +248,7 @@ export default function VentasPage() {
       cancelado = true;
       clearTimeout(temporizador);
     };
-  }, [tipoComprobante, tipoDocumento, numeroDocumentoNormalizado, fechaNacimientoCE, claveConsultaDocumento]);
+  }, [tipoComprobante, tipoDocumento, numeroDocumentoNormalizado, fechaNacimientoCE, claveConsultaDocumento, intento]);
 
   useEffect(() => {
     const solicitud = ++consultaRucRef.current;
@@ -280,7 +281,7 @@ export default function VentasPage() {
       cancelado = true;
       clearTimeout(temporizador);
     };
-  }, [tipoComprobante, claveConsultaRuc]);
+  }, [tipoComprobante, claveConsultaRuc, intento]);
 
   const cargarProductos = () => {
     const lectura = ++lecturaProductos.current;
@@ -689,10 +690,13 @@ export default function VentasPage() {
           ...(tipoComprobante === 'BoletaDocumento' && {
             cliente_tipo_documento: tipoDocumento,
             cliente_numero_documento: numeroDocumentoNormalizado,
+            cliente_nombre: nombreDocumento,
             ...(tipoDocumento === 'CE' && { cliente_fecha_nacimiento: fechaNacimientoCE }),
           }),
           ...(tipoComprobante === 'Factura' && {
             cliente_ruc: clienteRuc.trim(),
+            cliente_razon_social: identidadRuc.razon_social,
+            cliente_direccion: identidadRuc.direccion ?? null,
           }),
         };
 
@@ -710,6 +714,11 @@ export default function VentasPage() {
       } catch (err) {
         cargarProductos();
         cargarTurno();
+        if (err.response?.data?.codigo === 'IDENTIDAD_CAMBIO') {
+          setConsultaDocumento(null);
+          setConsultaRuc(null);
+          reintentar(n => n + 1);
+        }
         if (!err.response) {
           setError('Sin respuesta del servidor. Verifique si la venta fue registrada antes de reintentar.');
         } else {
@@ -1128,14 +1137,17 @@ export default function VentasPage() {
                     inputMode={tipoDocumento === 'DNI' ? 'numeric' : 'text'}
                     value={numeroDocumento}
                     onChange={(e) => {
-                      setNumeroDocumento(e.target.value);
+                      const valor = e.target.value.toUpperCase();
+                      if (!(tipoDocumento === 'DNI' ? /^\d{0,8}$/ : /^[A-Z0-9]{0,12}$/).test(valor) || valor === numeroDocumento) return;
+                      setNumeroDocumento(valor);
+                      setFechaNacimientoCE('');
                       setConsultaDocumento(null);
                     }}
                     placeholder={tipoDocumento === 'DNI' ? 'DNI de 8 dígitos' : 'Número de documento'}
                     className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                   />
                   {numeroDocumento && !documentoValido(tipoDocumento, numeroDocumentoNormalizado) && (
-                    <p className="text-xs text-red-600">{tipoDocumento === 'DNI' ? 'Ingresa 8 dígitos y evita un DNI de solo ceros.' : tipoDocumento === 'CE' ? 'Usa entre 9 y 12 letras o dígitos.' : tipoDocumento === 'PASAPORTE' ? 'Usa entre 6 y 12 letras o dígitos.' : 'Usa entre 6 y 15 letras o dígitos.'}</p>
+                    <p className="text-xs text-red-600">{tipoDocumento === 'DNI' ? 'Ingresa 8 dígitos y evita un DNI de solo ceros.' : 'Usa entre 9 y 12 letras o dígitos.'}</p>
                   )}
                   {tipoDocumento === 'CE' && (
                     <input
@@ -1146,7 +1158,7 @@ export default function VentasPage() {
                         setFechaNacimientoCE(e.target.value);
                         setConsultaDocumento(null);
                       }}
-                      max={new Date().toISOString().slice(0, 10)}
+                      max={new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' }).format(new Date())}
                       className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                     />
                   )}
@@ -1181,6 +1193,7 @@ export default function VentasPage() {
                     aria-label="RUC del comprador"
                     value={clienteRuc}
                     onChange={(e) => {
+                      if (!/^\d{0,11}$/.test(e.target.value)) return;
                       setClienteRuc(e.target.value);
                       setConsultaRuc(null);
                     }}
@@ -1218,6 +1231,9 @@ export default function VentasPage() {
                 </div>
               )}
 
+              {(consultaDocumentoActual?.estado === 'error' || consultaRucActual?.estado === 'error') && (
+                <button type="button" className="mb-3 text-sm text-indigo-700 underline" onClick={() => reintentar(n => n + 1)}>Reintentar consulta</button>
+              )}
               <select
                 value={metodoPago}
                 aria-label="Método de pago"

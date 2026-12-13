@@ -1,3 +1,5 @@
+const { hoyPeru } = require('../utils/fechas');
+const { NOMBRE_VALIDO, razonSocialValida } = require('../utils/documentos');
 // Consultas de identidad a través de Decolecta o APIs Perú. Las credenciales
 // son de servidor; APIS_PERU_TOKEN nunca se envía a la base URL de Decolecta.
 // Si existen ambas credenciales se prioriza Decolecta, salvo que
@@ -79,6 +81,7 @@ const consultarUnProveedor = async (tipo, numero, proveedor) => {
     }
     throw { status: 502, mensaje: `El servicio de consulta ${servicio} no devolvió una identidad válida.` };
   }
+  if (!body || typeof body !== 'object') throw { status: 502, mensaje: 'Respuesta de identidad incompleta.' };
   return body?.data && typeof body.data === 'object' ? body.data : body;
 };
 
@@ -99,6 +102,7 @@ const consultarProveedor = async (tipo, numero) => {
     try {
       return await consultarUnProveedor(tipo, numero, proveedor);
     } catch (err) {
+      if (![502, 503].includes(err.status)) throw err;
       ultimoError = err;
     }
   }
@@ -111,7 +115,7 @@ const texto = (...valores) => {
 };
 
 const normalizarDocumentoDevuelto = (valor) =>
-  typeof valor === 'string' || typeof valor === 'number' ? String(valor).replace(/\D/g, '') : '';
+  typeof valor === 'string' || typeof valor === 'number' ? String(valor).trim() : '';
 
 const consultarDniReniec = async (dni) => {
   if (!/^\d{8}$/.test(dni)) throw { status: 400, mensaje: 'El DNI debe tener 8 dígitos.' };
@@ -129,9 +133,10 @@ const consultarDniReniec = async (dni) => {
     data.full_name,
     data.fullName,
     data.nombreCompleto,
-    [apellidoPaterno, apellidoMaterno, nombres].filter(Boolean).join(' '),
+    nombres && apellidoPaterno && [apellidoPaterno, apellidoMaterno, nombres].filter(Boolean).join(' '),
   ).replace(/\s+/g, ' ');
 
+  if (nombreCompleto && !NOMBRE_VALIDO.test(nombreCompleto)) throw { status: 502, mensaje: 'La consulta no confirmó el nombre completo.' };
   if (!nombreCompleto) throw { status: 404, mensaje: 'DNI no encontrado en la consulta RENIEC.' };
   return {
     dni: dniDevuelto,
@@ -151,6 +156,9 @@ const consultarRucSunat = async (ruc) => {
   }
 
   const razonSocial = texto(data.razon_social, data.razonSocial, data.business_name, data.display_name, data.name);
+  if (razonSocial && (!razonSocialValida(razonSocial) || (ruc.startsWith('10') && !NOMBRE_VALIDO.test(razonSocial.replace(/\s+/g, ' '))))) {
+    throw { status: 502, mensaje: 'La consulta no confirmó el titular del RUC.' };
+  }
   if (!razonSocial) throw { status: 404, mensaje: 'RUC no encontrado en la consulta SUNAT.' };
 
   return {
@@ -170,11 +178,11 @@ const fechaValida = (fecha) => {
   const [anio, mes, dia] = fecha.split('-').map(Number);
   const fechaReal = new Date(Date.UTC(anio, mes - 1, dia));
   return fechaReal.getUTCFullYear() === anio && fechaReal.getUTCMonth() === mes - 1 &&
-    fechaReal.getUTCDate() === dia && fechaReal <= new Date();
+    fechaReal.getUTCDate() === dia && fecha <= hoyPeru();
 };
 
 const consultarCeVerifik = async (documento, fechaNacimiento) => {
-  const numero = String(documento ?? '').trim().toUpperCase().replace(/[\s-]/g, '');
+  const numero = (typeof documento === 'string' ? documento : '').trim().toUpperCase().replace(/[\s-]/g, '');
   if (!/^[A-Z0-9]{9,12}$/.test(numero)) {
     throw { status: 400, mensaje: 'El carné de extranjería debe tener entre 9 y 12 letras o dígitos.' };
   }
@@ -220,31 +228,27 @@ const consultarCeVerifik = async (documento, fechaNacimiento) => {
   }
 
   const data = body?.data && typeof body.data === 'object' ? body.data : body;
+  if (!data || data.dateOfBirth !== url.searchParams.get('dateOfBirth')) {
+    throw { status: 422, mensaje: 'No se pudo confirmar la fecha de nacimiento del titular.' };
+  }
   const numeroDevuelto = typeof data.documentNumber === 'string'
     ? data.documentNumber.trim().toUpperCase().replace(/[\s-]/g, '')
     : '';
   const nombreCompleto = texto(data.fullName, data.full_name, data.nombre_completo).replace(/\s+/g, ' ');
-  if (numeroDevuelto !== numero || !nombreCompleto) {
+  if (numeroDevuelto !== numero || !NOMBRE_VALIDO.test(nombreCompleto)) {
     throw { status: 502, mensaje: 'La consulta no confirmó el mismo carné de extranjería o no devolvió un nombre verificable.' };
   }
   const venceDocumento = texto(data.foreignerIdExpiration) || null;
   const vencimiento = venceDocumento?.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
-  if (vencimiento) {
-    const [, diaVence, mesVence, anioVence] = vencimiento;
-    const fechaVence = new Date(Date.UTC(Number(anioVence), Number(mesVence) - 1, Number(diaVence)));
-    const hoy = new Date();
-    const inicioHoyUtc = Date.UTC(hoy.getUTCFullYear(), hoy.getUTCMonth(), hoy.getUTCDate());
-    if (fechaVence.getTime() < inicioHoyUtc) {
-      throw { status: 422, mensaje: 'El carné de extranjería figura vencido en la consulta de Migraciones.' };
-    }
+  if (!vencimiento) throw { status: 502, mensaje: 'No se pudo verificar la vigencia del carné.' };
+  const [, diaVence, mesVence, anioVence] = vencimiento;
+  const vence = [anioVence, mesVence, diaVence].join('-');
+  const fecha = new Date(vence);
+  if (!Number.isFinite(fecha.getTime()) || fecha.toISOString().slice(0, 10) !== vence) {
+    throw { status: 502, mensaje: 'Fecha de vencimiento inválida en la consulta.' };
   }
-  return {
-    numero_documento: numero,
-    nombre_completo: nombreCompleto,
-    fecha_nacimiento: fechaNacimiento,
-    estado_migratorio: texto(data.immigrationStatus) || null,
-    vence_documento: venceDocumento,
-  };
+  if (vence < hoyPeru()) throw { status: 422, mensaje: 'El carné de extranjería figura vencido.' };
+  return { numero_documento: numero, nombre_completo: nombreCompleto };
 };
 
 module.exports = { consultarDniReniec, consultarRucSunat, consultarCeVerifik };

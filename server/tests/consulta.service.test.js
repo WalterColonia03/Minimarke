@@ -67,6 +67,7 @@ test('consulta CE con fecha de nacimiento y confirma exactamente el documento re
     assert.equal(options.headers.Authorization, 'Bearer test-verifik-token');
     return new Response(JSON.stringify({ data: {
       documentNumber: 'CE005015372',
+      dateOfBirth: '16/08/1993',
       fullName: 'ANA RENE CORDERO SANCHEZ',
       foreignerIdExpiration: '31/12/2099',
     } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -80,6 +81,7 @@ test('consulta CE con fecha de nacimiento y confirma exactamente el documento re
 test('rechaza una respuesta de CE asociada a otro número de documento', async () => {
   global.fetch = async () => new Response(JSON.stringify({ data: {
     documentNumber: 'CE005015373',
+    dateOfBirth: '16/08/1993',
     fullName: 'ANA RENE CORDERO SANCHEZ',
   } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
 
@@ -87,4 +89,13 @@ test('rechaza una respuesta de CE asociada a otro número de documento', async (
     consultarCeVerifik('CE005015372', '1993-08-16'),
     (error) => error.status === 502 && /no confirmó el mismo carné/.test(error.mensaje),
   );
+});
+
+test('CE exige fecha coincidente y vigencia comprobable', async () => {
+  for (const [dateOfBirth, foreignerIdExpiration, status] of [
+    ['17/08/1993', '31/12/2099', 422], ['16/08/1993', '31/02/2099', 502], ['16/08/1993', '01/01/2000', 422],
+  ]) {
+    global.fetch = async () => Response.json({ data: { documentNumber: '001234567', fullName: 'Ana Pérez', dateOfBirth, foreignerIdExpiration } });
+    await assert.rejects(consultarCeVerifik('001234567', '1993-08-16'), e => e.status === status);
+  }
 });
