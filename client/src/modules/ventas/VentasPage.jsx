@@ -1088,7 +1088,7 @@ export default function VentasPage() {
                   <option value="Factura">Factura</option>
                 </select>
                 <p className="mt-1 text-xs text-slate-600">
-                  PDF de demostración sin valor tributario. El DNI/RUC se consulta mediante APIs externas.
+                  PDF de demostración sin valor tributario. La identidad se consulta mediante APIs externas.
                 </p>
               </div>
 
