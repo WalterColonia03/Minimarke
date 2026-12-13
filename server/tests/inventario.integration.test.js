@@ -113,7 +113,7 @@ test('Recepciones, saldos y mermas con PostgreSQL', { skip: !urlPruebas }, async
     assert.equal((await previo.reload()).stock, 2);
   });
 
-  await t.test('reintentar una entrada con código automático devuelve su mismo lote', async () => {
+  await t.test('reintentar una entrada sin lote conserva el identificador interno', async () => {
     const p = await producto('Recepción sin código manual');
     const datos = { clave_recepcion: randomUUID() };
     const primera = await entrada(p, datos, 'Almacenero');
@@ -121,7 +121,8 @@ test('Recepciones, saldos y mermas con PostgreSQL', { skip: !urlPruebas }, async
     assert.equal(primera.estado, 201);
     assert.equal(segunda.estado, 200, JSON.stringify(segunda));
     assert.equal(primera.datos.id, segunda.datos.id);
-    assert.ok(segunda.datos.codigo_lote);
+    assert.equal(segunda.datos.codigo_lote, null);
+    assert.match(segunda.datos.codigo_entrada, /^ENT-\d{6,}$/);
     assert.equal((await entrada(p, { ...datos, codigo_lote: 'OTRO' }, 'Almacenero')).estado, 409);
     assert.equal((await p.reload()).stock, 5);
   });
@@ -216,6 +217,7 @@ test('Recepciones, saldos y mermas con PostgreSQL', { skip: !urlPruebas }, async
     const p = await producto('Ajuste');
     const ajustar = (cantidad_contada, stock_esperado) => llamar('POST', '/inventario/ajustes', {
       producto_id: p.id, cantidad_contada, stock_esperado, observaciones: 'Conteo verificado',
+      codigo_lote: cantidad_contada > stock_esperado ? 'SOBRANTE-01' : null,
     });
     assert.equal((await ajustar(9, 0)).estado, 409);
     assert.equal((await entrada(p, { cantidad: 5 })).estado, 201);
@@ -223,6 +225,7 @@ test('Recepciones, saldos y mermas con PostgreSQL', { skip: !urlPruebas }, async
     assert.equal((await ajustar(4, 5)).estado, 409);
     assert.equal((await ajustar(4, 9)).estado, 201);
     const lotes = await EntradaMercaderia.findAll({ where: { producto_id: p.id } });
+    assert.equal(lotes.find(l => l.ajuste_id).codigo_lote, 'SOBRANTE-01');
     assert.deepEqual(lotes.map((lote) => lote.cantidad_restante).sort(), [0, 4]);
     assert.equal((await p.reload()).stock, 4);
   });

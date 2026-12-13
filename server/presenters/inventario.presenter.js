@@ -1,5 +1,9 @@
 const presentarEntrada = (entrada) => ({
   id: entrada.id,
+  codigo_entrada: 'ENT-' + String(entrada.id).padStart(6, '0'),
+  historico: !entrada.origen_registrado,
+  bloqueado: entrada.bloqueado,
+  historial_bloqueo: entrada.historial_bloqueo,
   producto: {
     id:     entrada.producto.id,
     nombre: entrada.producto.nombre,

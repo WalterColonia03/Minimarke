@@ -24,6 +24,7 @@ const presentarProducto = (producto) => ({
   maneja_vencimiento: producto.maneja_vencimiento !== false,
   codigo_barras: producto.codigo_barras || null,
   proxima_fecha_vencimiento: producto.proxima_fecha_vencimiento || null,
+  stock_vencido: producto.stock_vencido ?? null,
   stock_vigente: producto.stock_vigente ?? null,
   proveedor: producto.proveedor ? {
     id:     producto.proveedor.id,

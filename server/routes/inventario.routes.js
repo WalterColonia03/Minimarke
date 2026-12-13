@@ -8,6 +8,8 @@ router.param('id', require('../middlewares/id'));
 router.use(verificarToken);
 
 // Entradas
+router.get('/entradas/:id/ventas', verificarRol('Almacenero', 'Administrador'), inventarioController.ventasLote);
+router.patch('/entradas/:id/bloqueo', verificarRol('Almacenero', 'Administrador'), inventarioController.cambiarBloqueo);
 router.post(
   '/entradas',
   verificarRol('Almacenero', 'Administrador'),

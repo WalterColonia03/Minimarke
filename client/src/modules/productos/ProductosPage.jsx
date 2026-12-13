@@ -457,6 +457,8 @@ function ModalLotes({ abierto, onCerrar, producto }) {
     return new Date(a.createdAt) - new Date(b.createdAt) || a.id - b.id;
   });
 
+  const inmovilizadoSinVencer = lotes.reduce((s, l) =>
+    s + (l.bloqueado && (!l.fecha_vencimiento || l.fecha_vencimiento > hoy) ? l.cantidad_restante : 0), 0);
   const totalRestante = lotes.reduce((s, l) => s + l.cantidad_restante, 0);
   const totalVencido = lotes.reduce((s, l) =>
     s + (l.fecha_vencimiento && l.fecha_vencimiento <= hoy ? l.cantidad_restante : 0), 0);
@@ -505,7 +507,7 @@ function ModalLotes({ abierto, onCerrar, producto }) {
                         key={l.id}
                         className={`border-t border-gray-50 ${l.cantidad_restante === 0 ? 'text-gray-300' : 'text-gray-700'}`}
                       >
-                        <td className="px-3 py-2">{l.codigo_lote || '—'}</td>
+                        <td className="px-3 py-2">{l.codigo_entrada} · {l.codigo_lote || 'Sin lote informado'}{l.historico && ' (registro anterior)'}</td>
                         <td className="px-3 py-2">{l.fecha_vencimiento ? formatFecha(l.fecha_vencimiento) : '—'}</td>
                         <td className="px-3 py-2 font-medium">{l.cantidad_restante}</td>
                         <td className="px-3 py-2 text-gray-400">{l.cantidad}</td>
@@ -513,7 +515,7 @@ function ModalLotes({ abierto, onCerrar, producto }) {
                         <td className="px-3 py-2">{formatFecha(l.createdAt)}</td>
                         <td className="px-3 py-2">
                           <span className={`inline-block rounded-full px-2 py-0.5 text-xs font-medium ${est.clase}`}>
-                            {est.texto}
+                            {est.texto}{l.bloqueado && ' · Inmovilizado'}
                           </span>
                         </td>
                       </tr>
@@ -522,7 +524,7 @@ function ModalLotes({ abierto, onCerrar, producto }) {
                 </tbody>
               </table>
               <p className="mt-3 text-right text-xs text-gray-400">
-                <span className="font-semibold text-gray-700">{totalRestante} en almacén · {totalRestante - totalVencido} vigentes · {totalVencido} vencidas</span>
+                <span className="font-semibold text-gray-700">{totalRestante} en almacén · {totalRestante - totalVencido - inmovilizadoSinVencer} disponibles · {totalVencido} vencidas · {inmovilizadoSinVencer} inmovilizadas sin vencer</span>
                 <span className="block">Para vender solo se usan lotes vigentes, empezando por los que vencen antes.</span>
               </p>
             </div>
@@ -934,7 +936,7 @@ export default function ProductosPage() {
                     <td className="px-4 py-3 text-gray-600">
                       {formatStock(p.stock)}
                       {p.stock_vigente != null && p.stock_vigente < p.stock && (
-                        <span className="block text-xs text-red-700">{p.stock_vigente} vigentes · {p.stock - p.stock_vigente} vencidas</span>
+                        <span className="block text-xs text-red-700">{p.stock_vigente} disponibles · {p.stock_vencido} vencidas · {p.stock - p.stock_vigente - p.stock_vencido} inmovilizadas sin vencer</span>
                       )}
                     </td>
                     <td className="px-4 py-3 text-gray-600">{p.stock_minimo != null ? p.stock_minimo : '—'}</td>

@@ -77,7 +77,11 @@ const INCLUDE_VENTA = [
   { association: 'anulador', attributes: ['id', 'nombre'] },
   {
     association: 'detalles',
-    include: [{ association: 'producto', attributes: ['id', 'nombre', 'marca', 'codigo_barras'] }],
+    include: [
+      { association: 'producto', attributes: ['id', 'nombre', 'marca', 'codigo_barras'] },
+      { association: 'consumos', separate: true, order: [['id', 'ASC']],
+        include: [{ association: 'lote', attributes: ['id', 'codigo_lote', 'fecha_vencimiento', 'bloqueado', 'origen_registrado'] }] },
+    ],
   },
 ];
 
@@ -284,7 +288,7 @@ const registrar = async (req, res) => {
       // ya vencidos, aunque el stock total del producto los siga contando.
       const stockVigente = await calcularStockVigente(item.producto_id);
       if (stockVigente < cantidadBase) {
-        return res.status(400).json({ mensaje: `"${producto.nombre}" tiene stock vencido: solo hay ${stockVigente} unidad(es) vigente(s) disponible(s). Da de baja el lote vencido para continuar.` });
+        return res.status(400).json({ mensaje: `"${producto.nombre}" solo tiene ${stockVigente} unidades disponibles. Revisa los lotes vencidos o inmovilizados.` });
       }
       totalPrevioDecimos += cantidadBase * precioEnDecimos(producto);
     }
@@ -837,7 +841,8 @@ const anular = async (req, res) => {
             venta_id: venta.id,
           }, { transaction: t });
         }
-        await revertirConsumo({
+        linea.lotes = await revertirConsumo({
+          lotes: decision.lotes,
           tipo: 'Venta', referencia_id: detalle.id, reponerStock: perdida === 0,
           bajaId: bajaCreada?.id, cantidadPerdida: perdida, cantidadVendida: linea.disponible, cantidadDevuelta: linea.cantidad, productoVenta: producto,
         }, t);

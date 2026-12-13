@@ -1,3 +1,5 @@
+import { useAuth } from '../../context/AuthContext';
+import ControlLote from './ControlLote';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Loader2, Filter, X, AlertTriangle } from 'lucide-react';
@@ -13,17 +15,11 @@ import { filtrarMovimientos } from './historialInventario.js';
 const DIAS_ALERTA_VENCIMIENTO_CERCANO = 7;
 const MOTIVOS_BAJA = ['Vencido', 'Dañado', 'Robo o faltante', 'Consumo interno', 'Error de registro', 'Otro'];
 
-// Código de lote legible generado con fecha y hora locales del navegador —
-// obligatorio y no editable por el usuario.
-const generarCodigoLote = () => {
-  const ahora = new Date();
-  const pad = (n) => String(n).padStart(2, '0');
-  const fecha = `${ahora.getFullYear()}${pad(ahora.getMonth() + 1)}${pad(ahora.getDate())}`;
-  const hora = `${pad(ahora.getHours())}${pad(ahora.getMinutes())}${pad(ahora.getSeconds())}`;
-  return `L-${fecha}-${hora}`;
-};
-
 export default function InventarioPage() {
+  const { usuario } = useAuth();
+  const [control, setControl] = useState(null);
+  const [filtroLote, setFiltroLote] = useState('');
+  const [loteAjuste, setLoteAjuste] = useState('');
   const [searchParams, setSearchParams] = useSearchParams();
   const solicitudId = searchParams.get('solicitud');
   const solicitudFiltro = /^[1-9]\d{0,9}$/.test(solicitudId || '') && Number(solicitudId) <= 2147483647 ? Number(solicitudId) : null;
@@ -51,7 +47,7 @@ export default function InventarioPage() {
   const [costoUnitario, setCostoUnitario] = useState('');
   const claveRecepcion = useRef(null);
   const enviandoEntrada = useRef(false);
-  const [codigoLote, setCodigoLote] = useState(() => generarCodigoLote());
+  const [codigoLote, setCodigoLote] = useState('');
   const [loteId, setLoteId] = useState('');
   const [errorCarga, setErrorCarga] = useState('');
   const [cantidadContada, setCantidadContada] = useState('');
@@ -127,7 +123,8 @@ export default function InventarioPage() {
 
   const entradasMostradas = useMemo(() => filtrarMovimientos(
     entradas, filtroEntradaDesde, filtroEntradaHasta, filtroEntradaProducto, solicitudFiltro
-  ), [entradas, filtroEntradaDesde, filtroEntradaHasta, filtroEntradaProducto, solicitudFiltro]);
+  ).filter(e => [e.codigo_entrada, e.codigo_lote].some(c => c?.toLowerCase().includes(filtroLote.trim().toLowerCase()))),
+    [filtroLote, entradas, filtroEntradaDesde, filtroEntradaHasta, filtroEntradaProducto, solicitudFiltro]);
   const bajasMostradas = useMemo(() => filtrarMovimientos(
     bajas, filtroBajaDesde, filtroBajaHasta, filtroBajaProducto
   ), [bajas, filtroBajaDesde, filtroBajaHasta, filtroBajaProducto]);
@@ -146,6 +143,7 @@ export default function InventarioPage() {
   }, [productos, entradas, bajas, ajustes]);
 
   const limpiarFiltrosEntradas = () => {
+    setFiltroLote('');
     setFiltroEntradaDesde('');
     setFiltroEntradaHasta('');
     setFiltroEntradaProducto('');
@@ -192,7 +190,7 @@ export default function InventarioPage() {
       setCantidad('');
       setFechaVencimiento('');
       setCostoUnitario('');
-      setCodigoLote(generarCodigoLote());
+      setCodigoLote('');
       notificarCambioStock();
       mostrarExito('Entrada registrada correctamente');
     } catch (err) {
@@ -203,7 +201,7 @@ export default function InventarioPage() {
         setFechaVencimiento('');
         setCostoUnitario('');
         claveRecepcion.current = null;
-        setCodigoLote(generarCodigoLote());
+        setCodigoLote('');
         notificarCambioStock();
       }
       mostrarError(err.response?.data?.mensaje || 'No se pudo confirmar la entrada. Reintenta para consultar el resultado.');
@@ -308,18 +306,11 @@ export default function InventarioPage() {
     ? lotesConEstado.filter((l) => l.vencido)
     : lotesConEstado.filter((l) => !l.vencido);
 
-  // Productos (de los ya cargados) que tienen stock vencido: stock total
-  // menos el vigente (stock_vigente ya excluye vencidos y "vence hoy"). Se
-  // muestra en Bajas para ver de un vistazo qué hay para dar de baja, sin
-  // tener que ir primero a Productos a buscarlo.
+  // Una inmovilización preventiva no implica que el producto haya vencido.
   const productosConVencido = productos
-    .map((p) => ({ ...p, stockVencido: p.stock - (p.stock_vigente ?? p.stock) }))
-    .filter((p) => p.stockVencido > 0);
-
-  // Total vencido del producto elegido en Bajas.
-  const stockVencidoProducto = productoSeleccionado
-    ? productoSeleccionado.stock - (productoSeleccionado.stock_vigente ?? productoSeleccionado.stock)
-    : 0;
+    .map(p => ({ ...p, stockVencido: p.stock_vencido }))
+    .filter(p => p.stockVencido > 0);
+  const stockVencidoProducto = productoSeleccionado?.stock_vencido ?? 0;
 
   // Con motivo "Vencido" no tiene sentido dar de baja una parte: siempre es
   // todo lo vencido (del producto entero, o del lote elegido si se
@@ -341,6 +332,7 @@ export default function InventarioPage() {
   const diferenciaAjuste = conteoBase && cantidadContada !== '' ? Number(cantidadContada) - conteoBase.stock : null;
   const reiniciarConteo = (id) => {
     const producto = productos.find((p) => String(p.id) === id);
+    setLoteAjuste('');
     setProductoId(id);
     setObservaciones('');
     setConteoBase(producto ? { stock: producto.stock, version: producto.version } : null);
@@ -383,6 +375,7 @@ export default function InventarioPage() {
         cantidad_contada: Number(cantidadContada),
         stock_esperado: conteoBase.stock,
         version_esperada: conteoBase.version,
+        codigo_lote: diferenciaAjuste > 0 ? loteAjuste : null,
         fecha_vencimiento: diferenciaAjuste > 0 && manejaVencimientoAjuste ? fechaVencimientoAjuste : null,
         observaciones: observaciones.trim(),
       });
@@ -469,7 +462,7 @@ export default function InventarioPage() {
                   <label className="mb-1 block text-sm font-medium text-gray-700">Producto</label>
                   <select
                     value={productoId}
-                    onChange={(e) => setProductoId(e.target.value)}
+                    onChange={(e) => { setProductoId(e.target.value); setCodigoLote(''); setFechaVencimiento(''); }}
                     required
                     className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                   >
@@ -553,16 +546,10 @@ export default function InventarioPage() {
                 </div>
                 <div>
                   <label className="mb-1 block text-sm font-medium text-gray-700">
-                    Código de lote
+                    Lote del fabricante (opcional)
+                    <input value={codigoLote} onChange={e => setCodigoLote(e.target.value)} maxLength={100}
+                      placeholder="Código del envase" className="mt-1 w-full rounded-lg border px-4 py-2" />
                   </label>
-                  <input
-                    type="text"
-                    value={codigoLote}
-                    readOnly
-                    required
-                    maxLength={100}
-                    className="w-full cursor-not-allowed rounded-lg border border-gray-200 bg-gray-50 px-4 py-2 text-sm font-mono text-gray-600 focus:outline-none"
-                  />
                 </div>
               </div>
               {error && (
@@ -634,7 +621,11 @@ export default function InventarioPage() {
                     ))}
                   </select>
                 </div>
-                {(filtroEntradaDesde || filtroEntradaHasta || filtroEntradaProducto) && (
+                <label className="text-xs font-medium text-gray-500">Entrada o lote
+                  <input type="search" value={filtroLote} maxLength={100} onChange={e => setFiltroLote(e.target.value)}
+                    className="mt-1 block w-44 rounded-lg border px-3 py-1.5 text-sm" />
+                </label>
+                {(filtroLote || filtroEntradaDesde || filtroEntradaHasta || filtroEntradaProducto) && (
                   <button
                     onClick={limpiarFiltrosEntradas}
                     className="flex items-center gap-1.5 rounded-lg border border-gray-200 px-3 py-1.5 text-sm text-gray-500 transition-colors hover:bg-gray-100"
@@ -646,6 +637,8 @@ export default function InventarioPage() {
               </div>
             </div>
 
+            {control && <ControlLote entrada={control} rol={usuario.rol} cerrar={() => setControl(null)}
+              actualizar={() => { setControl(null); notificarCambioStock(); cargarDatos(); }} />}
             {entradasMostradas.length === 0 ? (
               <div className="flex h-32 items-center justify-center text-sm text-gray-400">
                 No hay entradas registradas
@@ -682,7 +675,13 @@ export default function InventarioPage() {
                           )}
                         </td>
                         <td className="px-4 py-3 text-gray-500">
-                          {e.codigo_lote || <span className="text-gray-300">—</span>}
+                          <button type="button" onClick={() => setControl(e)} className="text-left text-xs text-indigo-700 hover:underline">
+                            <strong className="whitespace-nowrap">{e.codigo_entrada}</strong>
+                            <span className="block max-w-44 break-all">{e.codigo_lote || 'Sin lote informado'}</span>
+                            {e.historico && <span className="block text-gray-500">Registro anterior</span>}
+                            {e.bloqueado && <span className="block font-semibold text-red-700">Inmovilizado</span>}
+                            <span className="block underline">Revisar lote</span>
+                          </button>
                         </td>
                         <td className="px-4 py-3 text-gray-500">
                           {e.proveedor?.nombre || e.proveedor_nombre || <span className="text-gray-300">—</span>}
@@ -799,7 +798,7 @@ export default function InventarioPage() {
                     </option>
                     {lotesOpcionesBaja.map((l) => (
                       <option key={l.id} value={l.id}>
-                        {l.vencido ? '⚠ VENCIDO — ' : ''}
+                        {l.codigo_entrada} · {l.bloqueado && 'Inmovilizado · '}{l.vencido ? '⚠ VENCIDO — ' : ''}
                         {l.codigo_lote ? `${l.codigo_lote} — ` : ''}
                         {l.fecha_vencimiento ? `Vence ${l.fecha_vencimiento}` : 'Sin vencimiento'}
                         {' '}(restante: {l.cantidad_restante})
@@ -995,7 +994,7 @@ export default function InventarioPage() {
                             <div className="flex flex-col gap-0.5">
                               {b.lotes.map((l, idx) => (
                                 <span key={l.id ?? idx} className="text-xs">
-                                  {l.codigo_lote || (l.fecha_vencimiento ? `Vence ${l.fecha_vencimiento}` : 'Sin código')}
+                                  ENT-{String(l.id).padStart(6, '0')} · {l.codigo_lote || (l.fecha_vencimiento ? `Vence ${l.fecha_vencimiento}` : 'Sin código')}
                                   <span className="text-gray-400"> ({l.cantidad})</span>
                                 </span>
                               ))}
@@ -1073,6 +1072,12 @@ export default function InventarioPage() {
                     className="w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                   />
                 </div>
+                {diferenciaAjuste > 0 && (
+                  <label className="text-sm font-medium text-gray-700">Lote del sobrante (opcional)
+                    <input value={loteAjuste} onChange={e => setLoteAjuste(e.target.value)} maxLength={100}
+                      placeholder="Código del envase" className="mt-1 w-full rounded-lg border px-4 py-2" />
+                  </label>
+                )}
                 {diferenciaAjuste > 0 && (
                   <div>
                     <label className="mb-1 block text-sm font-medium text-gray-700">

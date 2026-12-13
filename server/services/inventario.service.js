@@ -3,22 +3,28 @@ const { EntradaMercaderia, ConsumoLote, Producto, SolicitudReposicion } = requir
 const { hoyPeru } = require('../utils/fechas');
 const { planificarReversionConsumos } = require('../utils/reversionConsumos');
 
-// Respaldo por si un lote llega sin código propio (el formulario de Entradas
-// ya genera uno solo, pero esto cubre cualquier otro camino que cree un lote
-// — solicitudes recibidas, ajustes positivos — para que ninguno quede sin
-// forma de identificarlo).
-const generarCodigoLote = () => {
-  const fecha = hoyPeru().replace(/-/g, '');
-  const sufijo = Math.random().toString(36).slice(2, 6).toUpperCase();
-  return `L-${fecha}-${sufijo}`;
-};
+const grupoLote = (entrada) => entrada.codigo_lote && entrada.origen_registrado
+  ? { producto_id: entrada.producto_id, codigo_lote: entrada.codigo_lote, origen_registrado: true }
+  : { id: entrada.id };
 
 // ─── Crear lote (entrada de mercadería) ───────────────────────────────────────
-const crearLote = async ({ producto, proveedor_id, cantidad, fecha_vencimiento, usuario_id, solicitud_id, costo_unitario, ajuste_id, codigo_lote, clave_recepcion }, t) => {
+const insertarEntrada = async ({ producto, proveedor_id, cantidad, fecha_vencimiento, usuario_id, solicitud_id, costo_unitario, ajuste_id, codigo_lote, clave_recepcion }, t) => {
   if (producto.stock > 2147483647 - cantidad) {
     throw { status: 400, mensaje: 'La entrada supera el stock máximo permitido' };
   }
 
+  if (codigo_lote) {
+    const grupo = grupoLote({ producto_id: producto.id, codigo_lote, origen_registrado: true });
+    const anteriores = await EntradaMercaderia.findAll({
+      where: grupo, attributes: ['fecha_vencimiento', 'bloqueado'], transaction: t,
+    });
+    if (anteriores.some(e => e.bloqueado)) {
+      throw { status: 409, mensaje: 'Este lote está inmovilizado. Separa la mercadería y consulta al administrador.' };
+    }
+    if (anteriores.some(e => e.fecha_vencimiento !== (fecha_vencimiento || null))) {
+      throw { status: 409, mensaje: 'El lote ' + codigo_lote + ' ya figura con otro vencimiento. Verifica el envase antes de recibirlo.' };
+    }
+  }
   const lote = await EntradaMercaderia.create({
     producto_id: producto.id,
     proveedor_id: proveedor_id || null,
@@ -29,26 +35,40 @@ const crearLote = async ({ producto, proveedor_id, cantidad, fecha_vencimiento, 
     ajuste_id: ajuste_id || null,
     fecha_vencimiento: fecha_vencimiento || null,
     costo_unitario: costo_unitario ?? null,
-    codigo_lote: codigo_lote?.trim() || generarCodigoLote(),
+    codigo_lote: codigo_lote || null,
+    origen_registrado: true,
     clave_recepcion,
   }, { transaction: t });
 
-  if (costo_unitario != null) {
-    const stockActual = producto.stock;
-    if (stockActual > 0 && producto.costo_promedio != null) {
-      producto.costo_promedio = parseFloat(
-        ((stockActual * parseFloat(producto.costo_promedio) + cantidad * parseFloat(costo_unitario)) / (stockActual + cantidad)).toFixed(4)
-      );
-    } else {
-      producto.costo_promedio = parseFloat(costo_unitario);
-    }
-  }
-
-  producto.stock += cantidad;
-  await producto.save({ transaction: t });
-
   return lote;
 };
+
+// Un solo promedio por recepción. Los lotes sin costo aportan stock físico,
+// pero no alteran el peso de los importes conocidos dentro de esta operación.
+async function crearLotes(producto, filas, t) {
+  const cantidad = filas.reduce((s, f) => s + f.cantidad, 0);
+  if (producto.stock > 2147483647 - cantidad) throw { status: 400, mensaje: 'La entrada supera el stock máximo permitido' };
+  const entradas = [];
+  let unidades = producto.costo_promedio == null ? 0 : producto.stock;
+  const centimos = importe => BigInt(Math.round(Number(importe) * 100));
+  let valor = BigInt(unidades) * centimos(producto.costo_promedio ?? 0);
+  for (const fila of filas) {
+    entradas.push(await insertarEntrada({ ...fila, producto }, t));
+    if (fila.costo_unitario != null) {
+      valor += BigInt(fila.cantidad) * centimos(fila.costo_unitario);
+      unidades += fila.cantidad;
+    }
+  }
+  if (unidades) {
+    const promedio = (valor + BigInt(unidades) / 2n) / BigInt(unidades);
+    producto.costo_promedio = (Number(promedio) / 100).toFixed(2);
+  }
+  producto.stock += cantidad;
+  await producto.save({ transaction: t });
+  return entradas;
+}
+
+const crearLote = async ({ producto, ...fila }, t) => (await crearLotes(producto, [fila], t))[0];
 
 // ─── Consumir stock de lotes en orden FEFO (primero vence, primero sale) ─────
 // soloVigente=true excluye lotes ya vencidos de la selección (usado por
@@ -67,6 +87,7 @@ const crearLote = async ({ producto, proveedor_id, cantidad, fecha_vencimiento, 
 const consumirStockFIFO = async ({ producto_id, cantidad, tipo, referencia = {}, soloVigente = false, soloVencido = false, entrada_id = null }, t) => {
   const producto = await Producto.findByPk(producto_id, { transaction: t, lock: t.LOCK.NO_KEY_UPDATE });
   const where = { producto_id, cantidad_restante: { [Op.gt]: 0 } };
+  if (tipo === 'Venta') where.bloqueado = false;
   if (entrada_id) {
     where.id = entrada_id;
   } else if (soloVencido) {
@@ -123,7 +144,7 @@ const consumirStockFIFO = async ({ producto_id, cantidad, tipo, referencia = {},
       ? `Solo existen ${disponible} unidad(es) vencida(s) disponible(s) para dar de baja. Modifica la cantidad seleccionada.`
       : soloVigente
       ? (tipo === 'Venta'
-        ? 'Stock insuficiente: parte o todo el stock de este producto está vencido. Da de baja el lote vencido antes de venderlo.'
+        ? 'Stock insuficiente. Revisa las unidades vendidas, vencidas o inmovilizadas.'
         : `Solo existen ${disponible} unidad(es) vigente(s) disponible(s) para este motivo. Lo vencido se da de baja aparte con el motivo "Vencido".`)
       : 'Stock insuficiente en los lotes registrados (descuadre de inventario, contactar al administrador)';
     throw { status: 400, mensaje };
@@ -137,10 +158,41 @@ const consumirStockFIFO = async ({ producto_id, cantidad, tipo, referencia = {},
   return consumosData;
 };
 
+// Solo se puede inferir el reparto si hay una entrada o se devuelve todo con el mismo destino.
+function planificarPorLote(consumos, baja, cantidad, lotes) {
+  const invalido = { status: 400, mensaje: 'Indica las unidades devueltas y retiradas de cada lote vendido.' };
+  if (lotes === undefined) {
+    if (cantidad !== undefined && consumos.length > 1 &&
+        (cantidad !== consumos.reduce((s, c) => s + c.cantidad, 0) || (baja && baja !== cantidad))) throw invalido;
+    return planificarReversionConsumos(consumos, baja, cantidad);
+  }
+  if (!Array.isArray(lotes) || lotes.length > consumos.length) throw invalido;
+  const porEntrada = new Map();
+  let total = 0;
+  let retirado = 0;
+  for (const fila of lotes) {
+    if (!Number.isSafeInteger(fila?.entrada_id) || porEntrada.has(fila.entrada_id) ||
+        !Number.isSafeInteger(fila.cantidad) || fila.cantidad < 1 ||
+        !Number.isSafeInteger(fila.baja) || fila.baja < 0 || fila.baja > fila.cantidad) throw invalido;
+    porEntrada.set(fila.entrada_id, fila);
+    total += fila.cantidad;
+    retirado += fila.baja;
+  }
+  if (total !== cantidad || retirado !== baja) throw invalido;
+  const plan = consumos.map(c => {
+    const fila = porEntrada.get(c.entrada_id);
+    if (fila?.cantidad > c.cantidad) throw invalido;
+    porEntrada.delete(c.entrada_id);
+    return planificarReversionConsumos([c], fila?.baja ?? 0, fila?.cantidad ?? 0)[0];
+  });
+  if (porEntrada.size) throw invalido;
+  return plan;
+}
+
 // ─── Revertir un consumo (anulación de venta o baja) ──────────────────────────
 // Si parte de la devolución se pierde, solo esas unidades se convierten en
 // ConsumoLote de tipo Baja; las restantes vuelven al lote del que salieron.
-const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaId = null, cantidadPerdida = 0, cantidadVendida, cantidadDevuelta, productoVenta }, t) => {
+const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaId = null, cantidadPerdida = 0, cantidadVendida, cantidadDevuelta, lotes, productoVenta }, t) => {
   const where = tipo === 'Venta'
     ? { tipo: 'Venta', detalle_venta_id: referencia_id }
     : { tipo: 'Baja', baja_id: referencia_id };
@@ -156,7 +208,9 @@ const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaI
   }
   if (!consumos.length) return;
 
-  const plan = planificarReversionConsumos(consumos, reponerStock ? 0 : cantidadPerdida, cantidadDevuelta);
+  const baja = reponerStock ? 0 : cantidadPerdida;
+  const plan = planificarPorLote(consumos, baja, cantidadDevuelta, lotes);
+  const movimientos = [];
   let totalDevuelto = 0;
   let producto_id = null;
 
@@ -164,15 +218,21 @@ const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaI
     const { consumo, cantidadPerdida: perdida, cantidadRepuesta: devuelta } = fila;
 
     if (!perdida && !devuelta) continue;
+    const lote = await EntradaMercaderia.findByPk(consumo.entrada_id, { transaction: t, lock: t.LOCK.UPDATE });
+    if (!lote || (productoVenta && lote.producto_id !== productoVenta.id)) {
+      throw { status: 409, mensaje: 'No se pudo verificar la entrada de este producto. Consulta a almacén.' };
+    }
+    movimientos.push({
+      entrada_id: consumo.entrada_id, codigo_lote: lote.codigo_lote ?? null,
+      cantidad: devuelta + perdida, baja: perdida, bloqueado: lote.bloqueado,
+    });
     if (devuelta > 0) {
-      const lote = await EntradaMercaderia.findByPk(consumo.entrada_id, { transaction: t, lock: t.LOCK.UPDATE });
-      if (!lote) throw new Error(`No se encontró el lote ${consumo.entrada_id} para revertir una venta`);
       // La ficha puede haber cambiado después de vender la última unidad.
       // Nunca inventar una fecha ni devolver como vigente un lote sin fecha obligatoria.
       if (productoVenta && productoVenta.maneja_vencimiento !== Boolean(lote.fecha_vencimiento)) {
         throw { status: 409, mensaje: `El control de vencimiento de "${productoVenta.nombre}" no coincide con el lote original. Revisa la ficha antes de reponerlo.` };
       }
-      if (productoVenta && (lote.producto_id !== productoVenta.id || lote.cantidad_restante + devuelta > lote.cantidad)) {
+      if (productoVenta && lote.cantidad_restante + devuelta > lote.cantidad) {
         throw { status: 409, mensaje: 'El lote original no coincide con la devolución. Consulta a almacén.' };
       }
       if (productoVenta && lote.fecha_vencimiento && lote.fecha_vencimiento <= hoyPeru()) {
@@ -213,6 +273,7 @@ const revertirConsumo = async ({ tipo, referencia_id, reponerStock = true, bajaI
     producto.stock += totalDevuelto;
     await producto.save({ transaction: t });
   }
+  return movimientos;
 };
 
 // ─── Stock realmente vigente (no vencido) de un producto ──────────────────────
@@ -223,6 +284,7 @@ const calcularStockVigente = async (producto_id) => {
   const lotes = await EntradaMercaderia.findAll({
     where: {
       producto_id,
+      bloqueado: false,
       cantidad_restante: { [Op.gt]: 0 },
       [Op.or]: [
         { fecha_vencimiento: null },
@@ -241,4 +303,4 @@ const buscarSolicitudAbierta = (productoId, transaction) => SolicitudReposicion.
   transaction,
 });
 
-module.exports = { buscarSolicitudAbierta, crearLote, consumirStockFIFO, revertirConsumo, calcularStockVigente };
+module.exports = { crearLotes, grupoLote, buscarSolicitudAbierta, crearLote, consumirStockFIFO, revertirConsumo, calcularStockVigente };

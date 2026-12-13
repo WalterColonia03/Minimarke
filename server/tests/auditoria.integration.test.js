@@ -308,4 +308,12 @@ test('regresiones de inventario, reportes y sesiones en PostgreSQL', {
     assert.equal((await api('GET', '/auth/me')).status, 401);
     assert.equal((await request('GET', '/auth/me', undefined, nueva.data.token)).status, 200);
   });
+
+  await t.test('los accesos correctos de la tienda no agotan el límite de fallos de sesión', async () => {
+    for (let i = 0; i < 11; i++) assert.equal((await login()).status, 200);
+    const vacio = () => request('POST', '/auth/login', {});
+    for (let i = 0; i < 10; i++) assert.equal((await vacio()).status, 401);
+    assert.equal((await vacio()).status, 429);
+    assert.equal((await request('POST', '/auth/forgot-password', {})).status, 200);
+  });
 });
