@@ -115,3 +115,10 @@ test('usa el respaldo cuando el HTTP 200 principal no confirma el DNI o el titul
     assert.deepEqual(visitas, ['api.decolecta.com', 'dniruc.apisperu.com']);
   }
 });
+
+test('reintenta con el respaldo si el cuerpo del HTTP 200 se corta', async () => {
+  global.fetch = async url => new URL(url).hostname === 'api.decolecta.com'
+    ? new Response(new ReadableStream({ start(controller) { controller.error(new TypeError('Conexión interrumpida')); } }))
+    : Response.json({ dni: '12345678', full_name: 'NOMBRE OFICIAL' });
+  assert.equal((await consultarDniReniec('12345678')).nombre_completo, 'NOMBRE OFICIAL');
+});

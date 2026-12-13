@@ -29,7 +29,12 @@ const obtenerToken = (proveedor) => {
 };
 
 const leerJson = async (response, servicio, documento) => {
-  const rawText = await response.text();
+  let rawText;
+  try {
+    rawText = await response.text();
+  } catch {
+    throw { status: 502, mensaje: 'La respuesta del servicio de validación se interrumpió.' };
+  }
   if ([400, 404, 422].includes(response.status)) {
     throw { status: 404, mensaje: `${documento} no encontrado en la consulta ${servicio}.` };
   }
