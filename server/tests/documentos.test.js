@@ -25,23 +25,18 @@ test('S/ 700.00 exactos no exigen identificación; S/ 700.10 sí', () => {
   assert.equal(exigeIdentificacion('1500'), true);
 });
 
-test('documentos: DNI, carné de extranjería y pasaporte', () => {
+test('documentos: DNI y carné de extranjería', () => {
   assert.equal(validarDocumento('DNI', '12345678'), null);
   assert.notEqual(validarDocumento('DNI', '1234567'), null);
   assert.notEqual(validarDocumento('DNI', 'A2345678'), null);
   assert.equal(validarDocumento('CE', '001234567'), null);
   assert.equal(validarDocumento('CE', ' 00-1234567 '.trim()), null);
   assert.notEqual(validarDocumento('CE', '12345'), null);
-  assert.equal(validarDocumento('PASAPORTE', 'ab123456'), null);
+  assert.notEqual(validarDocumento('PASAPORTE', 'ab123456'), null);
   assert.notEqual(validarDocumento('PASAPORTE', 'AB1'), null);
   assert.notEqual(validarDocumento('INVENTADO', '12345678'), null);
   assert.equal(normalizarNumeroDocumento(' ab-12 34 '), 'AB1234');
-  assert.equal(TIPOS_DOCUMENTO.PTP.codigo, 'F');
-  assert.equal(TIPOS_DOCUMENTO.CPP.codigo, 'H');
-  assert.equal(TIPOS_DOCUMENTO.OTRO.codigo, 'B');
-  assert.notEqual(validarDocumento('PTP', '12345'), null);
-  assert.equal(validarDocumento('PTP', 'ABC123456'), null);
-  assert.equal(validarDocumento('CPP', 'ABC123456'), null);
+  assert.deepEqual(Object.keys(TIPOS_DOCUMENTO), ['DNI', 'CE']);
 });
 
 test('nombres con tildes, ñ y apóstrofe; rechaza vacío y símbolos', () => {

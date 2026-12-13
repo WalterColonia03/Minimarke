@@ -3,11 +3,16 @@ const assert = require('node:assert/strict');
 const servidor = require('../utils/documentos');
 const filtros = require('../middlewares/filtros');
 
-test('Los seis documentos aplican las mismas reglas en caja y servidor', async () => {
+test('DNI y CE aplican las mismas reglas en caja y servidor', async () => {
   const caja = await import('../../client/src/utils/documentos.js');
+  assert.deepEqual(Object.keys(caja.TIPOS_DOCUMENTO), ['DNI', 'CE']);
+  for (const tipo of ['PASAPORTE', 'PTP', 'CPP', 'OTRO']) {
+    assert.equal(caja.documentoValido(tipo, 'ABC123456'), false);
+    assert.notEqual(servidor.validarDocumento(tipo, 'ABC123456'), null);
+    assert.equal(caja.documentoHistoricoValido(tipo, 'ABC123456'), true);
+  }
   for (const [tipo, ejemplo, max] of [
-    ['DNI', '00112233', 8], ['CE', '001234567', 12], ['PASAPORTE', 'ABC123', 12],
-    ['PTP', 'TMP123', 15], ['CPP', 'CPP123', 15], ['OTRO', 'RES123', 15],
+    ['DNI', '00112233', 8], ['CE', '001234567', 12],
   ]) {
     for (const valor of [ejemplo, '1'.repeat(max), '', '1'.repeat(max + 1), ejemplo + '@', null, 12345678]) {
       const esperado = valor === ejemplo || valor === '1'.repeat(max);

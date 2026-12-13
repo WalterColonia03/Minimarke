@@ -1121,11 +1121,10 @@ export default function VentasPage() {
                     }}
                     className="mb-3 w-full rounded-lg border border-gray-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
                   >
-                    {Object.entries(TIPOS_DOCUMENTO).filter(([clave]) => ['DNI', 'CE'].includes(clave)).map(([clave, { etiqueta }]) => (
+                    {Object.entries(TIPOS_DOCUMENTO).map(([clave, { etiqueta }]) => (
                       <option key={clave} value={clave}>{etiqueta}</option>
                     ))}
                   </select>
-                  <p className="-mt-2 text-xs text-slate-600">Pasaporte, PTP, CPP y otros no se aceptan porque no hay una API conectada para validarlos.</p>
                 </div>
               )}
 

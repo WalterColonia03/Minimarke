@@ -229,9 +229,6 @@ const registrar = async (req, res) => {
       }
       const errorDocumento = validarDocumento(tipoDocFinal, cliente_numero_documento || cliente_dni);
       if (errorDocumento) return res.status(400).json({ mensaje: errorDocumento });
-      if (!['DNI', 'CE'].includes(tipoDocFinal)) {
-        return res.status(400).json({ mensaje: 'Por ahora solo se puede validar DNI o carné de extranjería. No se acepta ingresar nombres manualmente.' });
-      }
       if (tipoDocFinal === 'DNI' && presente(cliente_fecha_nacimiento)) {
         return res.status(400).json({ mensaje: 'La fecha de nacimiento solo se usa para consultar el carné de extranjería.' });
       }
