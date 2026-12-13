@@ -47,6 +47,14 @@ function simularModulo(ruta, exports) {
 }
 
 simularModulo('../models', modelos);
+simularModulo('../services/consulta.service', {
+  consultarDniReniec: async dni => {
+    if (dni !== '00112233') throw { status: 503, mensaje: 'Servicio no disponible' };
+    return { dni, nombre_completo: 'Ana Pérez' };
+  },
+  consultarCeVerifik: async () => ({ nombre_completo: 'John Smith' }),
+  consultarRucSunat: async ruc => ({ ruc, razon_social: 'Mercado Ejemplo S.A.C.', direccion: ruc === '20999999990' ? 'Av. Ejemplo 123, Lima' : null }),
+});
 simularModulo('../services/inventario.service', {
   calcularStockVigente: async () => 10,
   consumirStockFIFO: async () => {},
@@ -244,11 +252,11 @@ test('Una boleta de más de S/ 700 exige identificar al cliente; con carné de e
     assert.equal(sinNombre.codigo, 400);
 
     const extranjero = await ejecutar(registrar, {
-      ...base, cliente_tipo_documento: 'PASAPORTE', cliente_numero_documento: 'ab123456', cliente_nombre: 'John Smith',
+      ...base, cliente_tipo_documento: 'CE', cliente_numero_documento: '001234567', cliente_fecha_nacimiento: '1993-08-16',
     });
     assert.equal(extranjero.codigo, 201, extranjero.datos?.mensaje);
-    assert.equal(ventas.at(-1).cliente_tipo_documento, 'PASAPORTE');
-    assert.equal(ventas.at(-1).cliente_numero_documento, 'AB123456');
+    assert.equal(ventas.at(-1).cliente_tipo_documento, 'CE');
+    assert.equal(ventas.at(-1).cliente_numero_documento, '001234567');
     assert.equal(ventas.at(-1).cliente_dni, null);
   } finally {
     precios[0] = anterior;
@@ -266,7 +274,7 @@ test('S/ 700.0 exactos se vende como boleta simple', async () => {
   }
 });
 
-test('Factura simulada valida los datos manuales y detecta cambios en un reintento', async (t) => {
+test('Factura simulada contrasta el titular con la consulta y detecta cambios en un reintento', async (t) => {
   const base = {
     metodo_pago: 'Efectivo', monto_recibido: 0.3, items, tipo_comprobante: 'Factura',
     operacion_id: '123e4567-e89b-42d3-a456-426614170005',
@@ -274,10 +282,12 @@ test('Factura simulada valida los datos manuales y detecta cambios en un reinten
     cliente_direccion: 'Av. Ejemplo 123, Lima',
   };
   const cantidadVentas = ventas.length;
+  assert.equal((await ejecutar(registrar, { ...base, cliente_razon_social: 'Otra empresa' })).codigo, 409);
+  assert.equal((await ejecutar(registrar, { ...base, cliente_direccion: 'Otra calle' })).codigo, 409);
   for (const cambio of [
-    { cliente_ruc: '20999999991' }, { cliente_razon_social: ' ' },
+    { cliente_ruc: '20999999991' },
     { cliente_nombre: 'Nombre' }, { cliente_direccion: 123 },
-    { cliente_direccion: 'A'.repeat(201) }, { cliente_tipo_documento: 'DNI' },
+    { cliente_tipo_documento: 'DNI' },
     { tipo_comprobante: 'Boleta' }, { tipo_comprobante: 'Otro' },
   ]) {
     assert.equal((await ejecutar(registrar, { ...base, ...cambio })).codigo, 400);
@@ -295,26 +305,29 @@ test('Factura simulada valida los datos manuales y detecta cambios en un reinten
   const sinDireccion = await ejecutar(registrar, {
     ...base,
     operacion_id: '123e4567-e89b-42d3-a456-426614170006',
-    cliente_direccion: null,
+    cliente_ruc: '20100047218', cliente_direccion: null,
   });
   assert.equal(sinDireccion.codigo, 201, sinDireccion.datos?.mensaje);
   assert.equal(sinDireccion.datos.cliente_direccion, null);
   assert.equal(ventas.length, cantidadVentas + 2);
 });
 
-test('Boleta con DNI local exige nombre y rechaza documentos o clientes contradictorios', async (t) => {
+test('Boleta con DNI consulta el nombre y rechaza documentos o clientes contradictorios', async (t) => {
   const base = {
     metodo_pago: 'Efectivo', monto_recibido: 0.3, items,
     cliente_tipo_documento: 'DNI', cliente_numero_documento: '00112233', cliente_nombre: 'Ana Pérez',
   };
   for (const cambio of [
     { cliente_dni: '00998877' }, { cliente_tipo_documento: 'constructor' },
-    { cliente_nombre: 'A..' }, { cliente_numero_documento: '000000009' },
+    { cliente_numero_documento: '000000009' },
     { monto_digital: 1 }, { referencia_digital: 'OP1234' },
-    { cliente_nombre: '' }, { cliente_nombre: 12345 }, { cliente_numero_documento: '123' },
+    { cliente_nombre: 12345 }, { cliente_numero_documento: '123' },
   ]) {
     assert.equal((await ejecutar(registrar, { ...base, ...cambio })).codigo, 400);
   }
+  const antes = ventas.length;
+  assert.equal((await ejecutar(registrar, { ...base, cliente_numero_documento: '12345678' })).codigo, 503);
+  assert.equal(ventas.length, antes);
   t.mock.method(modelos.Cliente, 'findOrCreate', async () => [{ id: 1, nombre: 'ANA PÉREZ' }, false]);
   const cobro = await ejecutar(registrar, base);
   assert.equal(cobro.codigo, 201, cobro.datos.mensaje);

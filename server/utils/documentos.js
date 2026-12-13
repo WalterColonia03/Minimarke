@@ -8,10 +8,6 @@ const UMBRAL_IDENTIFICACION = 700;
 const TIPOS_DOCUMENTO = {
   DNI:       { codigo: '1', etiqueta: 'DNI',                     patron: /^(?!0{8}$)\d{8}$/ },
   CE:        { codigo: '4', etiqueta: 'Carné de extranjería',    patron: /^[A-Z0-9]{9,12}$/ },
-  PASAPORTE: { codigo: '7', etiqueta: 'Pasaporte',               patron: /^[A-Z0-9]{6,12}$/ },
-  PTP:       { codigo: 'F', etiqueta: 'Permiso Temporal de Permanencia (PTP)', patron: /^[A-Z0-9]{6,15}$/ },
-  CPP:       { codigo: 'H', etiqueta: 'Carné de Permiso Temporal de Permanencia (CPP)', patron: /^[A-Z0-9]{6,15}$/ },
-  OTRO:      { codigo: 'B', etiqueta: 'Documento de identidad del país de residencia (no domiciliado)', patron: /^[A-Z0-9]{6,15}$/ },
 };
 
 const normalizarNumeroDocumento = (valor) =>

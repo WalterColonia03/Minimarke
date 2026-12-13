@@ -8,8 +8,9 @@ const { sequelize, Venta, DetalleVenta, Producto, Usuario, Cliente, Turno, Movim
 const { presentarVenta, presentarLista } = require('../presenters/venta.presenter');
 const { consumirStockFIFO, revertirConsumo, calcularStockVigente } = require('../services/inventario.service');
 const { calcularEsperados, planReembolso, METODOS_DIGITALES } = require('../services/caja.service');
+const { consultarDniReniec, consultarRucSunat, consultarCeVerifik } = require('../services/consulta.service');
 const {
-  rucValido, razonSocialValida, direccionValida,
+  rucValido, razonSocialValida,
   UMBRAL_IDENTIFICACION, NOMBRE_VALIDO, normalizarNumeroDocumento, normalizarNombre, validarDocumento, exigeIdentificacion,
 } = require('../utils/documentos');
 const { inicioDiaPeru, finDiaPeruExclusivo } = require('../utils/fechas');
@@ -59,7 +60,7 @@ function hashSolicitudVenta({ turno_id, metodo_pago, montoRecibido, totalEsperad
   return crypto.createHash('sha256').update(JSON.stringify(normalizado)).digest('hex');
 }
 
-const MSG_IDENTIFICACION = `Las compras mayores a S/ ${UMBRAL_IDENTIFICACION.toFixed(2)} requieren identificar al cliente (DNI, carné de extranjería, pasaporte u otro documento) o emitir factura con RUC.`;
+const MSG_IDENTIFICACION = `Las compras mayores a S/ ${UMBRAL_IDENTIFICACION.toFixed(2)} requieren identificar al cliente con un DNI o carné de extranjería validado, o emitir factura con RUC.`;
 
 // Efectivo realmente disponible en el turno para dar vuelto: apertura +
 // movimientos en efectivo (ventas, ingresos manuales) - egresos/anulaciones.
@@ -196,10 +197,11 @@ const registrar = async (req, res) => {
       }
     }
 
-    // Los datos de demostración se validan localmente antes de reservar el cobro.
-    const { cliente_razon_social, cliente_direccion } = req.body;
+    // El nombre, la razón social y la dirección enviados por el navegador no
+    // son evidencia de identidad: el servidor los reemplaza con la consulta.
+    const { cliente_razon_social, cliente_direccion, cliente_fecha_nacimiento } = req.body;
     const esFactura = tipo_comprobante === 'Factura';
-    const datosBoleta = [cliente_tipo_documento, cliente_numero_documento, cliente_dni, cliente_nombre];
+    const datosBoleta = [cliente_tipo_documento, cliente_numero_documento, cliente_dni, cliente_nombre, cliente_fecha_nacimiento];
     const datosFactura = [cliente_ruc, cliente_razon_social, cliente_direccion];
     if (tipo_comprobante !== undefined && !['Boleta', 'Factura'].includes(tipo_comprobante)) {
       return res.status(400).json({ mensaje: 'El comprobante debe ser boleta o factura.' });
@@ -210,20 +212,14 @@ const registrar = async (req, res) => {
       return res.status(400).json({ mensaje: 'Los datos del comprador no corresponden al comprobante seleccionado.' });
     }
 
-    const razonSocialFinal = esFactura ? normalizarNombre(cliente_razon_social) : null;
-    const direccionFinal = esFactura ? (normalizarNombre(cliente_direccion) || null) : null;
+    let razonSocialFinal = null;
+    let direccionFinal = null;
     let tipoDocFinal = null;
     let numeroDocFinal = null;
     let nombreFinal = null;
     if (esFactura) {
       if (!rucValido(cliente_ruc)) {
         return res.status(400).json({ mensaje: 'Revisa los 11 dígitos del RUC, incluido el dígito verificador.' });
-      }
-      if (cliente_ruc.startsWith('10') && !NOMBRE_VALIDO.test(razonSocialFinal)) {
-        return res.status(400).json({ mensaje: 'Ingresa los apellidos y nombres de la persona con RUC.' });
-      }
-      if (!razonSocialValida(razonSocialFinal) || (direccionFinal && !direccionValida(direccionFinal))) {
-        return res.status(400).json({ mensaje: 'Revisa la razón social del comprador y, si ingresaste dirección, su formato.' });
       }
     } else if (datosBoleta.some(presente)) {
       tipoDocFinal = cliente_tipo_documento || (cliente_dni ? 'DNI' : null);
@@ -233,16 +229,15 @@ const registrar = async (req, res) => {
       }
       const errorDocumento = validarDocumento(tipoDocFinal, cliente_numero_documento || cliente_dni);
       if (errorDocumento) return res.status(400).json({ mensaje: errorDocumento });
-      nombreFinal = normalizarNombre(cliente_nombre);
-      if (!NOMBRE_VALIDO.test(nombreFinal)) {
-        return res.status(400).json({ mensaje: 'Ingresa los apellidos y nombres del comprador.' });
+      if (tipoDocFinal === 'DNI' && presente(cliente_fecha_nacimiento)) {
+        return res.status(400).json({ mensaje: 'La fecha de nacimiento solo se usa para consultar el carné de extranjería.' });
       }
     }
     const sinIdentificar = !esFactura && !numeroDocFinal;
 
     hashSolicitud = hashSolicitudVenta({
       turno_id,
-      razonSocialFinal, direccionFinal,
+      razonSocialFinal: normalizarNombre(cliente_razon_social), direccionFinal: normalizarNombre(cliente_direccion) || null,
       metodo_pago, montoRecibido, totalEsperado, items, tipo_comprobante, cliente_ruc,
       cliente_tipo_documento, cliente_numero_documento, cliente_dni, cliente_nombre,
       esDigital, montosDigitales, referencias, depositos, efectivo, devolucion,
@@ -269,6 +264,29 @@ const registrar = async (req, res) => {
     }
     if (Date.now() - new Date(turnoActivo.fecha_apertura).getTime() > HORAS_MAXIMAS_TURNO * 3600000) {
       return res.status(400).json({ mensaje: `Tu turno lleva más de ${HORAS_MAXIMAS_TURNO} horas abierto. Ciérralo y abre uno nuevo para seguir vendiendo.` });
+    }
+
+    // La identidad guardada procede de la segunda consulta.
+    if (esFactura) {
+      const identidad = await consultarRucSunat(cliente_ruc);
+      razonSocialFinal = normalizarNombre(identidad.razon_social);
+      direccionFinal = normalizarNombre(identidad.direccion) || null;
+      if (!razonSocialValida(razonSocialFinal)) {
+        return res.status(502).json({ mensaje: 'La consulta SUNAT no devolvió una razón social verificable para ese RUC.' });
+      }
+    } else if (numeroDocFinal) {
+      const identidad = tipoDocFinal === 'DNI'
+        ? await consultarDniReniec(numeroDocFinal)
+        : await consultarCeVerifik(numeroDocFinal, cliente_fecha_nacimiento);
+      nombreFinal = normalizarNombre(identidad.nombre_completo);
+      if (!NOMBRE_VALIDO.test(nombreFinal)) {
+        return res.status(502).json({ mensaje: 'La consulta no devolvió nombres y apellidos verificables para ese documento.' });
+      }
+    }
+
+    const cambio = (recibido, actual) => recibido !== undefined && normalizarNombre(recibido) !== normalizarNombre(actual);
+    if (cambio(cliente_nombre, nombreFinal) || cambio(cliente_razon_social, razonSocialFinal) || cambio(cliente_direccion, direccionFinal)) {
+      return res.status(409).json({ codigo: 'IDENTIDAD_CAMBIO', mensaje: 'Los datos cambiaron. Vuelve a consultar el documento antes de cobrar.' });
     }
 
     // ─── Validaciones previas (fuera de transacción) ──────────────────────────
@@ -430,8 +448,9 @@ const registrar = async (req, res) => {
       config[campoCorrelativo] = Number(ultimo || 0) + 1;
       await config.save({ transaction: t });
 
-      // El documento y el nombre de prueba se vinculan en la misma transacción
-      // que el cobro. Una identidad existente no se sobrescribe silenciosamente.
+      // El documento y el nombre obtenido de la API se vinculan en la misma
+      // transacción que el cobro. Actualiza clientes antiguos que se guardaron
+      // con datos manuales para mantener el nombre oficial del documento.
       let clienteFinalId = null;
       if (!sinIdentificar) {
         const tipo = esFactura ? 'RUC' : tipoDocFinal;
@@ -444,7 +463,7 @@ const registrar = async (req, res) => {
           transaction: t,
         });
         if (normalizarNombre(clienteRow.nombre).toUpperCase() !== nombre.toUpperCase()) {
-          throw { status: 409, mensaje: 'Este documento ya figura con otro nombre. Revisa los datos de prueba o utiliza otro documento.' };
+          await clienteRow.update({ nombre }, { transaction: t });
         }
         clienteFinalId = clienteRow.id;
       }

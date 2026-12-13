@@ -6,16 +6,20 @@ export const UMBRAL_IDENTIFICACION = 700;
 export const TIPOS_DOCUMENTO = {
   DNI:       { etiqueta: 'DNI',                      patron: /^(?!0{8}$)\d{8}$/ },
   CE:        { etiqueta: 'Carné de extranjería',     patron: /^[A-Z0-9]{9,12}$/ },
-  PASAPORTE: { etiqueta: 'Pasaporte',                patron: /^[A-Z0-9]{6,12}$/ },
-  PTP:       { etiqueta: 'Permiso Temporal de Permanencia (PTP)', patron: /^[A-Z0-9]{6,15}$/ },
-  CPP:       { etiqueta: 'Carné de Permiso Temporal de Permanencia (CPP)', patron: /^[A-Z0-9]{6,15}$/ },
-  OTRO:      { etiqueta: 'Documento de identidad del país de residencia (no domiciliado)', patron: /^[A-Z0-9]{6,15}$/ },
 };
 
 export const normalizarDocumento = (valor) => String(valor ?? '').trim().toUpperCase().replace(/[\s-]/g, '');
 
 export const documentoValido = (tipo, numero) =>
   typeof numero === 'string' && typeof tipo === 'string' && Object.hasOwn(TIPOS_DOCUMENTO, tipo) && TIPOS_DOCUMENTO[tipo].patron.test(tipo === 'DNI' ? numero.trim() : normalizarDocumento(numero));
+
+// Solo para reimprimir ventas anteriores.
+export function documentoHistoricoValido(tipo, numero) {
+  if (typeof numero !== 'string') return false;
+  if (tipo === 'PASAPORTE') return /^[A-Z0-9]{6,12}$/.test(normalizarDocumento(numero));
+  if (['PTP', 'CPP', 'OTRO'].includes(tipo)) return /^[A-Z0-9]{6,15}$/.test(normalizarDocumento(numero));
+  return documentoValido(tipo, numero);
+}
 
 // Solo comprueba la estructura local. No acredita inscripción, estado ni domicilio.
 export const rucValido = (valor) => {

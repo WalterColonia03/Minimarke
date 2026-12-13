@@ -1,4 +1,4 @@
-import { documentoValido, exigeIdentificacion } from './documentos.js';
+import { documentoHistoricoValido, exigeIdentificacion } from './documentos.js';
 import { construirNumeroComprobante, datosEmision } from './emision.js';
 export { construirNumeroComprobante };
 
@@ -69,7 +69,7 @@ export function validarComprobante(venta) {
     if (!venta.cliente_razon_social?.trim()) return 'La factura requiere la razón social del cliente.';
   } else if (venta.cliente_numero_documento || venta.cliente_dni) {
     const tipo = venta.cliente_tipo_documento || 'DNI';
-    if (!documentoValido(tipo, venta.cliente_numero_documento || venta.cliente_dni)) {
+    if (!documentoHistoricoValido(tipo, venta.cliente_numero_documento || venta.cliente_dni)) {
       return 'El documento del cliente no es válido.';
     }
     if (!(venta.cliente_nombre || venta.cliente?.nombre)?.trim()) return 'Falta el nombre del comprador.';
